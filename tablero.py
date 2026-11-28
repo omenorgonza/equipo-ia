@@ -261,7 +261,7 @@ def cmd_siguiente(a) -> None:
            "--data-type", "TEXT")
         print(f"Campo {T.CAMPO_SIGUIENTE}: creado")
         t._campos = None
-    rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=escribir)
+    rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=escribir, solapes=cfg["solapes"]["respetar"])
     print(rec["resumen"])
     for i, ac in enumerate(rec["acciones"], 1):
         print(f"  {i}. {ac['texto']}" + (f"   → python3 equipo.py {C.PROYECTO} {ac['comando']}"
@@ -269,6 +269,10 @@ def cmd_siguiente(a) -> None:
     if rec["esperas"]:
         print("En espera:")
         for e in rec["esperas"]:
+            print(f"  #{e['numero']}: {e['texto']}")
+    if rec.get("en_cola"):
+        print("En cola de To Do (arrancan solas cuando se libere lo que comparten):")
+        for e in rec["en_cola"]:
             print(f"  #{e['numero']}: {e['texto']}")
     if rec.get("error_prs"):
         print(f"Aviso: no pude leer las PR abiertas ({rec['error_prs'][:200]}); el campo no se ha tocado.")

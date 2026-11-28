@@ -111,6 +111,38 @@ def commit_ajeno(p):
     p.setdefault("commits_ajenos", []).append(nuevo)
 
 
+def actualizar_rama(p):
+    """Merge de la base en la rama de la PR directamente en el remoto (lo que hace «Update branch»)."""
+    rem, cabeza, base = remoto(p["repo"]), head_sha(p["repo"], p["head"]), head_sha(p["repo"], p["base"])
+    arbol = subprocess.run(["git", "-C", rem, "merge-tree", "--write-tree", base, cabeza], capture_output=True,
+                           text=True, check=True).stdout.split()[0]
+    env = {**os.environ, "GIT_AUTHOR_NAME": "GitHub", "GIT_AUTHOR_EMAIL": "noreply@github.com",
+           "GIT_COMMITTER_NAME": "GitHub", "GIT_COMMITTER_EMAIL": "noreply@github.com"}
+    nuevo = subprocess.run(["git", "-C", rem, "commit-tree", arbol, "-p", cabeza, "-p", base, "-m",
+                            f"Merge branch '{p['base']}' into {p['head']}"], capture_output=True, text=True,
+                           check=True, env=env).stdout.strip()
+    subprocess.run(["git", "-C", rem, "update-ref", f"refs/heads/{p['head']}", nuevo, cabeza], check=True)
+    p.setdefault("actualizaciones", []).append(nuevo)
+
+
+def integrar_pr(s, p):
+    """Simula «Merge pull request»: merge de la rama en la base del remoto, PR MERGED e issue cerrada."""
+    rem, cabeza, base = remoto(p["repo"]), head_sha(p["repo"], p["head"]), head_sha(p["repo"], p["base"])
+    arbol = subprocess.run(["git", "-C", rem, "merge-tree", "--write-tree", base, cabeza], capture_output=True,
+                           text=True, check=True).stdout.split()[0]
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Oscar", "GIT_AUTHOR_EMAIL": "oscar@equipo-ia.local",
+           "GIT_COMMITTER_NAME": "Oscar", "GIT_COMMITTER_EMAIL": "oscar@equipo-ia.local"}
+    nuevo = subprocess.run(["git", "-C", rem, "commit-tree", arbol, "-p", base, "-p", cabeza, "-m",
+                            f"Merge pull request #{p['number']}"], capture_output=True, text=True, check=True,
+                           env=env).stdout.strip()
+    subprocess.run(["git", "-C", rem, "update-ref", f"refs/heads/{p['base']}", nuevo, base], check=True)
+    p["state"], p["merged"], p["merge_oid"] = "MERGED", True, nuevo
+    for n in p.get("closes", []):
+        i = s["issues"].get(clave(p["repo"], n))
+        if i:
+            i["state"] = "CLOSED"
+
+
 def checks(s, p):
     if en_conflicto(p):
         return []  # con conflictos GitHub no lanza los workflows de pull_request
@@ -287,6 +319,18 @@ def api(s, a):
         if metodo == "PUT":
             return None
         print("HTTP/2.0 204 No Content"); return None
+    m = re.fullmatch(r"pulls/(\d+)/update-branch", sub)
+    if m and metodo == "PUT":  # «Update branch»: la base entra en la rama de la PR con un merge (como GitHub)
+        p = next((p for p in s["prs"] if p["repo"] == repo and p["number"] == int(m.group(1))), None)
+        if not p or p["state"] != "OPEN":
+            print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
+        if en_conflicto(p):
+            print("HTTP 422: merge conflict between base and head", file=sys.stderr); sys.exit(1)
+        if os.path.isdir(remoto(repo)):
+            actualizar_rama(p)
+        else:  # repo sin remoto simulado (p. ej. el del piloto, en $S/remoto.git): solo se anota
+            p.setdefault("actualizaciones", []).append("simulada")
+        return {"message": "Updating pull request branch.", "url": p["url"]}
     m = re.fullmatch(r"pulls/(\d+)", sub)
     if m:
         p = next((p for p in s["prs"] if p["repo"] == repo and p["number"] == int(m.group(1))), None)
@@ -485,6 +529,11 @@ elif a[:2] == ["pr", "edit"]:
     # gh 2.45 falla aquí por projectCards: el coordinador debe editar por la API REST.
     print("GraphQL: Projects (classic) is being deprecated (repository.pullRequest.projectCards)", file=sys.stderr)
     sys.exit(1)
+elif a[:2] == ["pr", "merge"]:  # Óscar integra la PR (el ensayo lo usa para simular la integración)
+    p = next(p for p in s["prs"] if str(p["number"]) == a[2] and p["repo"] == repo_de(a))
+    if p["state"] != "OPEN" or en_conflicto(p):
+        print("Pull request is not mergeable", file=sys.stderr); sys.exit(1)
+    integrar_pr(s, p)
 elif a[:2] == ["pr", "ready"]:
     for p in s["prs"]:
         if str(p["number"]) == a[2] and p["repo"] == repo_de(a):

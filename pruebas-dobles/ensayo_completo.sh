@@ -1215,6 +1215,147 @@ assert C.relaciones_bloqueo([{"number": 3, "state": "closed", "repository_url": 
     == [{"repo": "o/r", "numero": 3, "abierta": False, "url": "https://github.com/o/r/issues/3"}]
 PY
 
+echo "== 4 decies. Varias tarjetas en To Do (#51): la cola espera solapes, distintivo 🟢/🟡 y PR al día al integrar"
+PYTHONPATH="$ORIG/repo-plantilla/.equipo-ia" python3 - <<'PY' && ok "cola de To Do: 🟢 independiente, 🟡 en cola tras #N (PR, en curso, antes en To Do), orden:libre, README/docs no cuentan, respetar=false" || mal "cola de To Do (reglas)"
+import tablero_lib as T
+R = "oscar/x"
+def card(n, estado, archivos, etiquetas=("agent:claude",)):
+    cuerpo = "### Agente\n\nclaude\n\n### Archivos permitidos\n\n" + "\n".join(archivos) + "\n\n### Comando de prueba\n\nci\n"
+    return {"item_id": f"I{n}", "numero": n, "repo": R, "titulo": f"Tarea {n}", "cuerpo": cuerpo,
+            "creada": f"2026-01-{n:02d}", "abierta": True, "etiquetas": list(etiquetas), "estado": estado,
+            "prioridad": "P2 normal", "bloqueo": "", "siguiente": "", "url": f"https://x/{n}"}
+prs = {(R, 1): {"pr": 10, "url": "https://x/pull/10", "ci": "verde", "borrador": False, "conflicto": False,
+                "archivos": ["coordinador.py", "README.md", "docs/guia-uso.md"]}}
+items = [card(1, T.REVIEW, ["coordinador.py"]),
+         card(2, T.DOING, ["panel.py"]),
+         card(3, T.TODO, ["coordinador.py", "README.md"]),                 # comparte con la PR de #1
+         card(4, T.TODO, ["README.md", "docs/*.md", "tablero.py"]),        # solo README/docs con #1: independiente
+         card(5, T.TODO, ["panel.html", "panel.py"]),                       # comparte con #2, en curso
+         card(6, T.TODO, ["tablero.py"]),                                   # comparte con #4, que va antes
+         card(7, T.TODO, ["coordinador.py"], ("agent:claude", "orden:libre"))]
+rec = T.recomendar(items, prs)
+sig = {n: rec["tarjetas"][(R, n)] for n in range(1, 8)}
+d = rec["distintivos"]
+assert sig[3].startswith("🟡 en cola tras #1") and "coordinador.py" in sig[3] and "PR #10" in sig[3], sig[3]
+assert d[(R, 3)] == {"tipo": "en_cola", "texto": "🟡 en cola tras #1", "motivo": sig[3], "tras": 1}, d[(R, 3)]
+assert sig[4].startswith("🟢 independiente: la cogerá claude") and d[(R, 4)]["tipo"] == "independiente", sig[4]
+assert sig[5].startswith("🟡 en cola tras #2") and "en curso" in sig[5], sig[5]
+assert sig[6].startswith("🟡 en cola tras #4") and "va antes en To Do" in sig[6], sig[6]
+assert sig[7].startswith("🟢 orden libre") and d[(R, 7)]["tipo"] == "libre", sig[7]
+assert [e["numero"] for e in rec["en_cola"]] == [3, 5, 6], rec["en_cola"]
+assert (R, 1) not in d and (R, 2) not in d, d  # el distintivo es solo de To Do
+assert T.motivo_cola(R, 3, ["README.md", "docs/a.md"], T.ocupantes(items, prs)) is None
+off = T.recomendar(items, prs, solapes=False)
+assert all(off["tarjetas"][(R, n)].startswith("⏳ en cola: la cogerá") for n in (3, 4, 5, 6, 7)), off["tarjetas"]
+assert not off["distintivos"] and not off["en_cola"], off
+assert T.respetar_solapes({}) and T.respetar_solapes({"solapes": {}}) and T.respetar_solapes({"solapes": {"respetar": True}})
+assert not T.respetar_solapes({"solapes": {"respetar": False}}) and not T.respetar_solapes({"solapes": {"respetar": "false"}})
+PY
+cola_tarea() {  # cola_tarea <letra> <marcas [COLA:archivo=texto]> <archivos permitidos…> → número de la issue (P0, To Do)
+  local l=$1 marcas=$2; shift 2
+  local args=(--archivo "docs/cola-$l.md") x
+  for x in "$@"; do args+=(--archivo "$x"); done
+  python3 equipo.py demo tablero nueva "Cola $l" --agente local --prioridad P0 \
+    --objetivo "Crea el archivo docs/cola-$l.md con un título. $marcas" "${args[@]}" \
+    --criterio "existe docs/cola-$l.md" --prueba ci --todo | sed -n 's/^#\([0-9]*\) creada.*/\1/p'
+}
+resumen_de() { python3 -c "
+import json,sys; print(json.dumps(json.loads([l for l in open(sys.argv[1], encoding='utf-8').read().splitlines() if l.startswith('{')][-1])))" "$1"; }
+# A y B comparten compartido.py; C solo comparte README (con B) y el doc de A: independiente.
+QA=$(cola_tarea a "[COLA:compartido.py=A] [COLA:tabla.py=A]" compartido.py tabla.py)
+QB=$(cola_tarea b "[COLA:compartido.py=B]" compartido.py README.md)
+QC=$(cola_tarea c "[COLA:otro.py=C]" otro.py README.md docs/cola-a.md)
+[ -n "$QA" ] && [ -n "$QB" ] && [ -n "$QC" ] && ok "tres tarjetas del mismo agente en To Do (#$QA, #$QB, #$QC)" || mal "no se crearon las tarjetas de la cola"
+python3 equipo.py demo una-vez > "$S.cola1.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.cola2.log" 2>&1 || true
+QA="$QA" QB="$QB" QC="$QC" python3 - "$(resumen_de "$S.cola1.log")" "$(resumen_de "$S.cola2.log")" <<'PY' \
+  && ok "cola: A, luego C sin esperar a integrar A; B espera «🟡 en cola tras #A» (campo Siguiente)" \
+  || { tail -30 "$S.cola1.log" "$S.cola2.log"; mal "cola: orden A → C con B en espera"; }
+import json, os, sys
+r1, r2 = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+qa, qb, qc = (int(os.environ[k]) for k in ("QA", "QB", "QC"))
+assert qa in r1.get("revision", []) and qb in r1.get("en_cola_tras_solape", []) and qc in r1.get("en_espera", []), r1
+assert qc in r2.get("revision", []) and qb in r2.get("en_cola_tras_solape", []), r2
+assert qc not in r1.get("en_cola_tras_solape", []), "C solo comparte README/docs: no debe esperar"
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+pr_a = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qa}"))
+assert pr_a["state"] == "OPEN" and not pr_a.get("merged"), "C no debe esperar a que se integre A"
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+campos = lambda n: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+fb = campos(qb)
+assert fb.get("Estado") == "To Do" and not fb.get("Bloqueo"), fb
+assert (fb.get("Siguiente") or "").startswith(f"🟡 en cola tras #{qa}") and "compartido.py" in fb["Siguiente"], fb
+PY
+grep -q "#$QB: 🟡 en cola tras #$QA" "$S.cola1.log" && ok "el log explica por qué espera B" || mal "el log no explica la espera de B"
+# D (orden:libre) comparte tabla.py con la PR de A y arranca igual; F comparte otro.py con la PR de C y espera.
+QD=$(cola_tarea d "[COLA:tabla.py=D]" tabla.py)
+QF=$(cola_tarea f "[COLA:otro.py=F]" otro.py)
+QD="$QD" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+s["issues"][f"oscar/demo-app#{os.environ['QD']}"]["labels"].append("orden:libre")
+json.dump(s, open(st, "w"), indent=1)
+PY
+python3 equipo.py demo tablero siguiente > "$S.cola-sig.log" 2>&1 || true
+QB="$QB" QC="$QC" QD="$QD" QF="$QF" python3 - <<'PY' && ok "campo Siguiente: 🟢 orden libre y 🟡 en cola tras #C con su motivo" || { cat "$S.cola-sig.log"; mal "campo Siguiente con el distintivo"; }
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+sig = lambda n: next(it["fields"].get("Siguiente") or "" for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+assert sig(os.environ["QD"]).startswith("🟢 orden libre"), sig(os.environ["QD"])
+assert sig(os.environ["QF"]).startswith(f"🟡 en cola tras #{os.environ['QC']}") and "otro.py" in sig(os.environ["QF"]), sig(os.environ["QF"])
+PY
+grep -q "En cola de To Do" "$S.cola-sig.log" && grep -q "#$QB: 🟡 en cola tras" "$S.cola-sig.log" \
+  && ok "tablero siguiente lista las tarjetas en cola" || { cat "$S.cola-sig.log"; mal "tablero siguiente sin la cola"; }
+python3 equipo.py demo una-vez > "$S.cola3.log" 2>&1 || true
+QB="$QB" QD="$QD" QF="$QF" python3 - "$(resumen_de "$S.cola3.log")" <<'PY' && ok "orden:libre arranca aunque comparta archivos" || { tail -30 "$S.cola3.log"; mal "orden:libre"; }
+import json, os, sys
+r = json.loads(sys.argv[1])
+assert int(os.environ["QD"]) in r.get("revision", []), r
+assert {int(os.environ["QB"]), int(os.environ["QF"])} <= set(r.get("en_cola_tras_solape", [])), r
+PY
+# Óscar integra la PR de A: main avanza; tablero-pr.yml pasaría la tarjeta a Done.
+QA="$QA" python3 - <<'PY' > "$S.cola-pr-a"
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+print(next(p["number"] for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{os.environ['QA']}")))
+PY
+python3 "$ORIG/pruebas-dobles/fake_gh.py" pr merge "$(cat "$S.cola-pr-a")" --repo oscar/demo-app \
+  && ok "PR de A integrada en main (simulada)" || mal "no pude integrar la PR de A"
+QA="$QA" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os.environ['QA']}")["fields"]["Estado"] = "Done"
+json.dump(s, open(st, "w"), indent=1)
+PY
+reiniciar_llamadas
+python3 equipo.py demo una-vez > "$S.cola4.log" 2>&1 || true
+QA="$QA" QB="$QB" QC="$QC" QD="$QD" QF="$QF" python3 - "$(resumen_de "$S.cola4.log")" <<'PY' \
+  && ok "al integrar A, en el mismo ciclo: C actualizada sola, D con Bloqueo y la sugerencia, B arranca y F sigue en cola" \
+  || { tail -40 "$S.cola4.log"; mal "al integrar A"; }
+import json, os, sys
+r = json.loads(sys.argv[1])
+qa, qb, qc, qd, qf = (int(os.environ[k]) for k in ("QA", "QB", "QC", "QD", "QF"))
+assert qa in r.get("integradas", []), r
+assert qc in r.get("prs_actualizadas", []) and qd in r.get("prs_con_conflictos", []), r
+assert qb in r.get("revision", []) and qf in r.get("en_cola_tras_solape", []), r
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+pr = lambda n: next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}"))
+assert pr(qc).get("actualizaciones") and pr(qc)["state"] == "OPEN", pr(qc)
+assert any("update-branch" in c or c == "api -X PUT" for c in s["calls"]), s["calls"]
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+campos = lambda n: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+b = campos(qd).get("Bloqueo") or ""
+assert f"PR con conflictos con main tras integrar #{qa}" in b and "tabla.py" in b and f"reanudar {qd} --desde agente" in b, b
+assert campos(qd).get("Estado") == "To Do", campos(qd)
+assert (campos(qf).get("Siguiente") or "").startswith(f"🟡 en cola tras #{qc}"), campos(qf)
+PY
+git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QB" \
+  && [ "$(git -C "$REM" show "agente/local/issue-$QB:tabla.py")" = "A" ] \
+  && ok "B arranca desde el main nuevo (con la PR de A integrada)" || mal "B no parte del main con A integrada"
+grep -q "#$QB: ya no comparte archivos con trabajo abierto" "$S.cola4.log" && ok "el log anuncia que B sale de la cola" || mal "el log no anuncia la salida de B"
+
 echo "== 5. Panel local"
 PUERTO=8791
 python3 equipo.py panel --puerto $PUERTO --no-abrir > "$S.panel.log" 2>&1 &
@@ -1238,6 +1379,19 @@ assert any(t['siguiente'].startswith('▶ 1 · integrar') for t in ts), ts
 assert all(t['siguiente'] for t in d['demo']['tarjetas'].get('Testing / Review', [])), ts" \
   && grep -q 'id="siguiente"' panel.html && grep -q "¿Qué hago ahora?" panel.html && grep -q "t.siguiente" panel.html \
   && ok "panel: banner «¿Qué hago ahora?» y siguiente paso por tarjeta" || mal "panel: banner del siguiente paso"
+curl -sf "http://127.0.0.1:$PUERTO/api/estado" | QC="$QC" QF="$QF" python3 -c "
+import json,os,sys; d={p['nombre']: p for p in json.load(sys.stdin)['proyectos']}
+qc, qf = int(os.environ['QC']), int(os.environ['QF'])
+todo = d['demo']['tarjetas'].get('To Do', [])
+f = next(t for t in todo if t['numero'] == qf)
+assert f['distintivo']['tipo'] == 'en_cola' and f['distintivo']['texto'] == f'🟡 en cola tras #{qc}', f
+assert 'otro.py' in f['distintivo']['motivo'] and f['siguiente'].startswith(f'🟡 en cola tras #{qc}'), f
+assert any((t.get('distintivo') or {}).get('tipo') == 'independiente' and t['distintivo']['texto'] == '🟢 independiente'
+           for t in todo), todo
+assert all(not t.get('distintivo') for g, ts in d['demo']['tarjetas'].items() if g != 'To Do' for t in ts)
+assert any(e['numero'] == qf for e in d['demo']['siguiente']['en_cola']), d['demo']['siguiente']" \
+  && grep -q "htmlDistintivo(t)" panel.html && grep -q "En cola de To Do" panel.html \
+  && ok "panel: distintivo 🟢/🟡 con el motivo en las tarjetas de To Do y la cola en el banner" || mal "panel: distintivo de la cola"
 curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
 import json,sys; d={p['nombre']: p for p in json.load(sys.stdin)['proyectos']}
 aviso = lambda p: [a for a in d[p]['atencion'] if a['tipo'] == 'instalacion' and 'Column by' in a['texto']]
@@ -1676,6 +1830,42 @@ for trozo in (opciones, plantilla):
 assert not p.pila, p.pila
 assert {"input", "select", "option", "button", "label"} <= p.vistos, p.vistos
 PY
+python3 - <<'PY' && ok "HTML del distintivo de la cola bien anidado" || mal "HTML del distintivo de la cola mal anidado (span)"
+import re
+from html.parser import HTMLParser
+class P(HTMLParser):
+    def __init__(s): super().__init__(); s.pila = []; s.clases = []
+    def handle_starttag(s, t, a):
+        if t in ("span", "div"): s.pila.append(t); s.clases.append(dict(a).get("class", ""))
+    def handle_endtag(s, t):
+        if t in ("span", "div"):
+            assert s.pila and s.pila.pop() == t, (t, s.getpos())
+h = open("panel.html", encoding="utf-8").read()
+cuerpo = re.search(r"function htmlDistintivo\(t\) \{(.*?)\n\}", h, re.S).group(1)
+plantilla = re.search(r"return `(.*?)`;", cuerpo, re.S).group(1)
+p = P(); p.feed(re.sub(r"\$\{[^}]*\}", "", plantilla))
+assert not p.pila and any(c.startswith("dist") for c in p.clases), (p.pila, p.clases)
+# Se pinta dentro de la fila de la tarjeta (div.tarj), como un span más, no fuera de ella
+fila = re.search(r'activas\.map\(t => `(<div class="tarj">.*?</div>)`\)', h, re.S).group(1)
+assert "${htmlDistintivo(t)}" in fila, fila
+PY
+# solapes.respetar: false → comportamiento anterior: F arranca aunque comparta otro.py con la PR de C.
+cp proyectos/demo/config.json "$S.demo-config-solapes.bak"
+python3 -c "
+import json; c=json.load(open('proyectos/demo/config.json')); c['solapes']={'respetar': False}
+json.dump(c, open('proyectos/demo/config.json','w'), indent=2)"
+python3 equipo.py demo una-vez > "$S.cola5.log" 2>&1 || true
+QF="$QF" python3 - "$(resumen_de "$S.cola5.log")" <<'PY' && ok "solapes.respetar false: comportamiento anterior (F arranca sin esperar)" || { tail -30 "$S.cola5.log"; mal "solapes.respetar false"; }
+import json, os, sys
+r = json.loads(sys.argv[1])
+assert int(os.environ["QF"]) in r.get("revision", []), r
+assert not any(k in r for k in ("en_cola_tras_solape", "integradas", "prs_actualizadas", "prs_con_conflictos")), r
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+todo = [it["fields"] for it in p["items"].values() if it["fields"].get("Estado") == "To Do" and not it["fields"].get("Bloqueo")]
+assert todo and all(not (f.get("Siguiente") or "").startswith(("🟢", "🟡")) for f in todo), todo
+PY
+cp "$S.demo-config-solapes.bak" proyectos/demo/config.json
 
 echo "== 5d. Palabras de normativa por proyecto (mantenimiento.json + variable NORMATIVA_PALABRAS)"
 MANT_DIR="$ORIG/repo-plantilla/.equipo-ia" python3 - <<'PY' || FALLOS=$((FALLOS + 1))

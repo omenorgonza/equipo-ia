@@ -75,6 +75,11 @@ Cada tarea avanza por `PASOS` (en `coordinador.py`); el registro guarda el últi
   configurado**; las demás se ignoran.
 - Reserva atómica en `estado/registro.db` (repo + issue) y cerrojo `estado/coordinador.lock`: un único
   coordinador; un trabajador por proveedor; máximo 5 (`max_trabajadores`).
+- Con el tablero y `solapes.respetar` (por defecto), una tarjeta de To Do que comparte archivos (salvo README,
+  `docs/` y ensayos) con una PR abierta, una tarea en Doing o una tarjeta anterior de la cola espera en To Do
+  (`estado/cola-solapes.json`) y arranca desde el `main` actual cuando se libera; `orden:libre` se la salta. Al
+  integrarse una PR del equipo, en ese ciclo se actualizan las demás (Update branch) o, si chocan, quedan con
+  Bloqueo. Ver [Dejar varias tareas en To Do](guia-uso.md#dejar-varias-tareas-en-to-do).
 - El texto de la issue es **dato**: va al agente por stdin (Claude) o como archivo adjunto (OpenCode),
   nunca a un shell. `Comando de prueba` es una clave de `config.json → pruebas`.
 - Antes de publicar: archivos cambiados ⊆ `Archivos permitidos`, diff guardado en `estado/logs`, pruebas.

@@ -246,7 +246,10 @@ def cargar_config() -> dict:
     rev["tarjeta_flecos"] = normalizar_bool(rev.get("tarjeta_flecos", AUSENTE), rev["criterio"] != "estricto",
                                             "revision.tarjeta_flecos")
     cfg["revision"] = rev
-    autores = cfg.get("autores_autorizados") or [cfg.get("autor_autorizado", "")]
+    # varias tarjetas en To Do: las que chocarían con trabajo abierto esperan en cola (false: comportamiento anterior)
+    sol = cfg.get("solapes") if isinstance(cfg.get("solapes"), dict) else {}
+    cfg["solapes"] = {**sol, "respetar": normalizar_bool(sol.get("respetar", AUSENTE), True, "solapes.respetar")}
+    autores =cfg.get("autores_autorizados") or [cfg.get("autor_autorizado", "")]
     cfg["autores_autorizados"] = [a.lower() for a in autores if a]
     for k in ("git_bin", "gh_bin"):
         if isinstance(cfg[k], str):
@@ -987,6 +990,7 @@ class ColaTablero:
         self.cfg, self.gh = cfg, gh
         tb = cfg["tablero"]
         self.t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
+        self.items: list[dict] = []
 
     def _item(self, numero: int) -> dict | None:
         return self.t.item_de_issue(self.cfg["repo"], numero)
@@ -1000,7 +1004,8 @@ class ColaTablero:
 
     def candidatos(self) -> list[dict]:
         """To Do del repo permitido, abiertas, sin bloqueo; P0→P3 y después antigüedad."""
-        items = [it for it in self.t.items()
+        self.items = self.t.items()  # la misma lectura sirve para ver qué hay en Doing (solapes de la cola)
+        items = [it for it in self.items
                  if it["repo"].lower() == self.cfg["repo"].lower() and it["abierta"]
                  and it["estado"] == T.TODO and not it["bloqueo"]]
         items.sort(key=lambda it: (T.rango_prioridad(it["prioridad"]), it["creada"], it["numero"]))
@@ -1060,7 +1065,8 @@ def actualizar_siguiente(cfg: dict) -> dict | None:
     tb = cfg["tablero"]
     try:
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
-        rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=True)
+        rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=True,
+                          solapes=(cfg.get("solapes") or {}).get("respetar", True))
     except Exception as e:  # noqa: BLE001
         log(f"Siguiente paso: no pude actualizarlo ({str(e)[:200]})")
         return None
@@ -1811,6 +1817,85 @@ class Procesador:
         """Dependencias pendientes: las de este repo que no están en review ni cerradas y las abiertas de otro repo."""
         return [d for d in deps if isinstance(d, str) or not self.cola.dependencia_lista(d)]
 
+    # ---- varias tarjetas en To Do (solapes.respetar): PR abiertas, integraciones y PR al día
+    def prs_abiertas(self) -> dict | None:
+        """PR abiertas del repo por (repo, issue) con sus archivos cambiados; None si GitHub no responde."""
+        try:
+            return {(self.repo.lower(), n): info for n, info in T.prs_abiertas(self.repo, self.cfg["gh_bin"]).items()}
+        except T.ErrorTablero as e:
+            log(f"Cola: no pude leer las PR abiertas ({_corto(str(e), 200)}); las tarjetas que no son «orden:libre» "
+                "esperan a la próxima vuelta para no arrancar a ciegas")
+            return None
+
+    def al_integrar(self, con, prs: dict, resumen: dict) -> list[int]:
+        """Detecta las PR del equipo que se han integrado desde la vuelta anterior y, en ese mismo ciclo, pone al día
+        las demás PR abiertas del equipo: sin conflictos, «Update branch» (la base entra en la rama y la CI vuelve a
+        correr); con conflictos, la tarjeta queda con Bloqueo y la sugerencia de reintentar con el agente.
+        Devuelve los números de issue integrados."""
+        filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='revision' AND pr_numero IS NOT NULL",
+                            (self.repo,)).fetchall()
+        integradas = []
+        for f in filas:
+            t = json.loads(f["tiempos"] or "{}")
+            if t.get("integrada") or (self.repo.lower(), f["issue"]) in prs:
+                continue
+            try:
+                pr = json.loads(self.gh.run("pr", "view", str(f["pr_numero"]), "--repo", self.repo,
+                                            "--json", "state,mergedAt") or "{}")
+            except RuntimeError as e:
+                log(f"#{f['issue']}: no pude ver la PR #{f['pr_numero']} ({_corto(str(e), 160)})")
+                continue
+            if pr.get("state") == "OPEN":
+                continue  # la lista de PR abiertas no la trajo (límite, retraso de GitHub): se mira en otra vuelta
+            t["integrada"] = bool(pr.get("mergedAt")) or pr.get("state") == "MERGED"
+            t["pr_cerrada"] = True
+            actualizar(con, self.repo, f["issue"], tiempos=json.dumps(t))
+            if t["integrada"]:
+                integradas.append(f["issue"])
+                log(f"#{f['issue']}: PR #{f['pr_numero']} integrada; pongo al día las demás PR abiertas del equipo")
+        if not integradas:
+            return []
+        resumen.setdefault("integradas", []).extend(integradas)
+        tras = ", ".join(f"#{n}" for n in integradas)
+        with self.git_lock:
+            self.git.run("fetch", "origin", "--prune")
+        for f in filas:
+            if f["issue"] in integradas or (self.repo.lower(), f["issue"]) not in prs or not f["rama"]:
+                continue
+            n, pr, rama = f["issue"], f["pr_numero"], f["rama"]
+            base = f["rama_base"] or self.git.rama_por_defecto()
+            al_dia = ejecutar(self.cfg["git_bin"] + ["merge-base", "--is-ancestor", f"origin/{base}", f"origin/{rama}"],
+                              cwd=self.git.clon, timeout=120)
+            if al_dia.returncode == 0:
+                continue
+            r = ejecutar(self.cfg["git_bin"] + ["-c", "core.quotepath=false", "merge-tree", "--write-tree",
+                                                "--name-only", "--no-messages", f"origin/{base}", f"origin/{rama}"],
+                         cwd=self.git.clon, timeout=120)
+            archivos = [l.strip() for l in (r.stdout or "").splitlines()[1:] if l.strip()] if r.returncode == 1 else []
+            if r.returncode != 1:
+                try:
+                    self.gh.run("api", "-X", "PUT", f"repos/{self.repo}/pulls/{pr}/update-branch")
+                    log(f"#{n}: PR #{pr} actualizada con {base} tras integrar {tras} (Update branch); la CI vuelve a correr")
+                    resumen.setdefault("prs_actualizadas", []).append(n)
+                    continue
+                except RuntimeError as e:
+                    if "conflict" not in str(e).lower():  # permisos, rama protegida…: aviso, sin bloquear la tarea
+                        log(f"#{n}: GitHub no pudo actualizar la PR #{pr} ({_corto(str(e), 200)}); pulsa «Update "
+                            "branch» en la PR")
+                        resumen.setdefault("prs_sin_actualizar", []).append(n)
+                        continue
+                    log(f"#{n}: GitHub no puede actualizar la PR #{pr}: tiene conflictos con {base}")
+            t = json.loads(f["tiempos"] or "{}")
+            t["conflicto"] = {"base": base, "archivos": archivos, "pr": pr}
+            actualizar(con, self.repo, n, tiempos=json.dumps(t))
+            self._bloquear(con, n, Bloqueo(
+                f"PR con conflictos con {base} tras integrar {tras} (PR #{pr})"
+                + (f": {', '.join(archivos)}" if archivos else ""),
+                "«Reintentar con el agente» en el panel o "
+                f"`reanudar {n} --desde agente`: el agente parte de {base} actualizada y recibe los archivos en conflicto."))
+            resumen.setdefault("prs_con_conflictos", []).append(n)
+        return integradas
+
     def procesar(self, issue_gh: dict) -> str:
         con = db()
         numero = issue_gh["number"]
@@ -2061,7 +2146,9 @@ class Procesador:
             with self.git_lock:
                 self.git.run("fetch", "origin", "--prune")
                 base = datos["rama_base"] or self.git.rama_por_defecto()
-                commit = f["commit_base"] or datos["commit_base"] or self.git.run("rev-parse", f"origin/{base}")
+                # tras esperar en cola por un solape, el commit base de la issue es anterior a la PR que esperaba
+                commit = f["commit_base"] or ("" if issue_gh.get("_tras_solape") else datos["commit_base"]) \
+                    or self.git.run("rev-parse", f"origin/{base}")
                 commit = self.git.run("rev-parse", "--verify", f"{commit}^{{commit}}")
                 self.git.run("worktree", "prune", comprobar=False)
                 if wt.exists():
@@ -2949,6 +3036,24 @@ def liberar(con: sqlite3.Connection, repo: str, numero: int, previa) -> None:
         actualizar(con, repo, numero, estado=previa["estado"], pid=previa["pid"])
 
 
+COLA_SOLAPES_PATH = ESTADO / "cola-solapes.json"  # tarjetas de To Do que esperan por solape: {n: {tras, texto}}
+
+
+def leer_cola_solapes() -> dict:
+    try:
+        d = json.loads(COLA_SOLAPES_PATH.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_cola_solapes(d: dict) -> None:
+    ESTADO.mkdir(parents=True, exist_ok=True)
+    tmp = COLA_SOLAPES_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, COLA_SOLAPES_PATH)
+
+
 def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
     proc = Procesador(cfg, detener_tras)
     cola = proc.cola
@@ -2956,6 +3061,14 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
     resumen: dict[str, list[int]] = {}
     candidatos: list[dict] = []
     vistos: set[int] = set()
+    # Varias tarjetas en To Do: con el tablero y solapes.respetar, primero se ponen al día las PR si se ha integrado
+    # alguna y después una tarjeta que comparte archivos con una PR abierta o con trabajo por delante espera en cola.
+    respetar = cola.nombre == "tablero" and cfg["solapes"]["respetar"]
+    prs = None
+    if respetar:
+        prs = proc.prs_abiertas()
+        if prs is not None and proc.al_integrar(con, prs, resumen):
+            prs = proc.prs_abiertas()  # las PR bloqueadas por conflictos siguen abiertas: cuentan igual
 
     # a) tareas huérfanas del registro (caída tras reservar) y reanudaciones pedidas a mano
     for f in con.execute("SELECT * FROM tareas WHERE repo=? AND estado IN ('en_curso','pendiente')", (cfg["repo"],)):
@@ -2977,6 +3090,9 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
 
     seleccion: list[tuple[dict, str]] = []
     por_proveedor: dict[str, int] = {}
+    ocupado = T.ocupantes(getattr(cola, "items", []) or [], prs) if respetar and prs is not None else []
+    por_delante: list[dict] = []  # tarjetas que van antes en la cola (elegidas o esperando su turno)
+    en_cola = leer_cola_solapes() if respetar else {}
     for issue in candidatos:
         n = issue["number"]
         etq = {l["name"] for l in issue.get("labels", [])}
@@ -2996,6 +3112,23 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
             if deps and proc.dependencias_listas(deps):
                 resumen.setdefault("esperando_dependencias", []).append(n)
                 continue
+        if respetar:
+            archivos = parsear_issue(issue.get("body", ""))["archivos"]
+            empezada = huerfana or (f is not None and f["estado"] != "revision" and paso_hecho(f, "agente"))
+            if not empezada and not T.orden_libre(etq):
+                if prs is None:
+                    resumen.setdefault("en_cola_sin_comprobar", []).append(n)
+                    continue
+                m = T.motivo_cola(cfg["repo"], n, archivos, ocupado, por_delante)
+                por_delante.append({"repo": cfg["repo"], "numero": n, "archivos": archivos})
+                if m:
+                    if (en_cola.get(str(n)) or {}).get("texto") != m["texto"]:
+                        log(f"#{n}: {m['texto']}")
+                    en_cola[str(n)] = {"tras": m["tras"], "texto": m["texto"]}
+                    resumen.setdefault("en_cola_tras_solape", []).append(n)
+                    continue
+            else:
+                por_delante.append({"repo": cfg["repo"], "numero": n, "archivos": archivos})
         prov = (ag or {}).get("proveedor", "?")
         if por_proveedor.get(prov, 0) >= cfg["max_por_proveedor"] or len(seleccion) >= cfg["max_trabajadores"]:
             resumen.setdefault("en_espera", []).append(n)
@@ -3018,8 +3151,13 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
             resumen.setdefault("no_confirmadas", []).append(n)
             continue
         por_proveedor[prov] = por_proveedor.get(prov, 0) + 1
+        if en_cola.pop(str(n), None):
+            issue["_tras_solape"] = True  # esperó a otra PR: parte del main actual, no de un commit base viejo
+            log(f"#{n}: ya no comparte archivos con trabajo abierto; sale de la cola y arranca desde el main actual")
         seleccion.append((issue, agente))
     con.close()
+    if respetar:  # solo las que siguen en To Do: una tarjeta que Óscar ha sacado de la cola no se recuerda
+        guardar_cola_solapes({k: v for k, v in en_cola.items() if int(k) in vistos})
 
     # Siguiente paso en el tablero: ya con las tarjetas elegidas en Doing y otra vez al terminar el trabajo.
     actualizar_siguiente(cfg)
