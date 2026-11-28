@@ -83,9 +83,23 @@ if "=== REVISIÓN ENTRE AGENTES" in prompt:
         else:
             evento({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "Edit", "input": {"file_path": ruta}}]}}, f"Edit {ruta}")
-    falla = {"corrige": ronda == 1, "escala": ronda <= 2, "agota": True}.get(guion, False)
-    hallazgos = [{"gravedad": "bloqueante", "archivo": ruta, "detalle": f"Falta la explicación ({guion}, ronda {ronda}), @oscar #1"}] \
-        if falla else [{"gravedad": "menor", "archivo": ruta, "detalle": "El título podría ser más claro"}]
+    # Criterio de revisión (#53): sinrepro (bloqueante sin como_reproducir en la ronda 1), nuevo (bloqueante real en la
+    # ronda 1 y, en la 2, otro bloqueante nuevo en otro archivo que no es pendiente ni regresión), limpio (sin hallazgos).
+    falla = {"corrige": ronda == 1, "escala": ronda <= 2, "agota": True, "sinrepro": ronda == 1,
+             "nuevo": ronda <= 2}.get(guion, False)
+    bloq = {"gravedad": "bloqueante", "archivo": ruta, "detalle": f"Falta la explicación ({guion}, ronda {ronda}), @oscar #1",
+            "como_reproducir": f"Abre {ruta}: no explica qué hace (criterio de la tarea)"}
+    if ronda > 1:
+        bloq["relacion"] = "pendiente"
+    if guion == "sinrepro":
+        del bloq["como_reproducir"]
+    if guion == "nuevo" and ronda == 2:
+        bloq = {"gravedad": "bloqueante", "archivo": "docs/otro-archivo.md", "relacion": "nuevo",
+                "detalle": "Caso rarísimo (nuevo, ronda 2): carrera con una escritura parcial de GitHub",
+                "como_reproducir": "Corta la red justo entre dos escrituras de GitHub"}
+    hallazgos = [bloq] if falla else [{"gravedad": "menor", "archivo": ruta, "detalle": "El título podría ser más claro"}]
+    if guion == "limpio":
+        hallazgos = []
     responder("He revisado el cambio.\n```json\n" + json.dumps(
         {"veredicto": "cambios" if falla else "aprobada", "hallazgos": hallazgos,
          "riesgos": ["Sin prueba de carga"]}, ensure_ascii=False) + "\n```")

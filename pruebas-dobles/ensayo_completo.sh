@@ -185,6 +185,12 @@ campos = [it["fields"] for it in tablero["items"].values() if it.get("issue") ==
 def lecciones(agente):
     p = f"lecciones/{agente}.md"
     return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+# Tarjetas de flecos de la tarea (#53) y sus campos en el tablero.
+flecos = [i for i in s["issues"].values() if i["repo"] == "oscar/demo-app" and i["title"].startswith(f"Flecos de #{n}:")]
+def campos_de(i):
+    return [it["fields"] for it in tablero["items"].values() if it.get("issue") == f"oscar/demo-app#{i['number']}"]
+def prompt_revision(k):
+    return open(f"proyectos/demo/estado/prompts/issue-{n}-revision-{k}.md", encoding="utf-8").read()
 PY
 nueva_rev() {  # nueva_rev <nombre> <agente> <guion> <prueba> → número de la issue (el guion lo lee fake_agente como revisor)
   python3 equipo.py demo tablero nueva "Revisión $1" --agente "$2" \
@@ -277,6 +283,124 @@ assert not os.path.exists(wt + "/escrito-por-el-revisor.txt")
 assert not any("Cambiado por el revisor" in open(f"{wt}/docs/{f}", encoding="utf-8").read() for f in os.listdir(wt + "/docs"))
 PY
 done
+
+echo "== 4 quinquies bis. Criterio de revisión (#53): bloquean solo fallos reales; los menores, a una tarjeta de flecos"
+criterio_demo() {  # criterio_demo <criterio|-> <tarjeta_flecos|-> ('-' = sin la clave)
+  CRIT="$1" FLEC="$2" python3 - <<'PY'
+import json, os
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+r = c.setdefault("revision", {})
+for k, v in (("criterio", os.environ["CRIT"]), ("tarjeta_flecos", os.environ["FLEC"])):
+    r.pop(k, None)
+    if v != "-":
+        r[k] = json.loads(v) if v in ("true", "false") else v
+if not r:
+    del c["revision"]
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+}
+python3 - <<'PY' && ok "criterio por defecto normal con flecos; estricto sin flecos salvo que se pidan; valores raros → normal" || mal "criterio: valores por defecto"
+import coordinador as C
+assert C.REVISION_DEFECTO["criterio"] == "normal" and "tarjeta_flecos" not in C.REVISION_DEFECTO
+assert C.normalizar_criterio(" Estricto ") == "estricto" and C.normalizar_criterio("laxo") == "normal"
+assert C.normalizar_criterio(None) == "normal"
+h = [{"gravedad": "bloqueante", "archivo": "a.py", "detalle": "x"},
+     {"gravedad": "bloqueante", "archivo": "./b.py:12", "detalle": "y", "como_reproducir": "z", "relacion": "nuevo"},
+     {"gravedad": "bloqueante", "archivo": "c.py", "detalle": "w", "como_reproducir": "z", "relacion": "regresion"},
+     {"gravedad": "bloqueante", "archivo": "d.py", "detalle": "v", "como_reproducir": "z", "relacion": "regresion"},
+     {"gravedad": "bloqueante", "archivo": "(pruebas)", "detalle": "rojo", "origen": "pruebas"}]
+import copy
+r = C.aplicar_criterio(copy.deepcopy(h), "normal", "regresiones", {"b.py"}, {"c.py"})
+assert [x["gravedad"] for x in r] == ["menor", "bloqueante", "bloqueante", "menor", "bloqueante"], r
+assert r[0]["rebajado"] == C.REBAJA_SIN_REPRO and r[3]["rebajado"] == C.REBAJA_NUEVO, r
+r = C.aplicar_criterio(copy.deepcopy(h), "normal", "cambios", set(), None)
+assert [x["gravedad"] for x in r] == ["menor", "bloqueante", "bloqueante", "bloqueante", "bloqueante"], r
+assert C.aplicar_criterio(copy.deepcopy(h), "estricto", "regresiones", set(), set()) == h
+v = C.extraer_veredicto('{"veredicto": "cambios", "hallazgos": [{"gravedad": "bloqueante", "archivo": "a", '
+                        '"detalle": "d", "como_reproducir": ["paso 1", "paso 2"], "relacion": "Regresión"}]}')
+assert v["hallazgos"][0]["como_reproducir"] == "paso 1 · paso 2" and v["hallazgos"][0]["relacion"] == "regresion", v
+p = C.prompt_revisor(1, "t", {"objetivo": "", "archivos": ["a"], "criterios": ""}, "local", 1, 2, "cambios", "", "", {}, 2)
+assert "como_reproducir" in p and "SOLO si es un fallo real" in p and "relacion" not in p, p
+p2 = C.prompt_revisor(1, "t", {"objetivo": "", "archivos": ["a"], "criterios": ""}, "local", 2, 2, "regresiones", "", "", {}, 2)
+assert '"relacion": "pendiente" | "regresion" | "nuevo"' in p2, p2
+pe = C.prompt_revisor(1, "t", {"objetivo": "", "archivos": ["a"], "criterios": ""}, "local", 2, 2, "regresiones", "", "",
+                      {}, 2, "estricto")
+assert "como_reproducir" not in pe and "deja sin\nprobar lo que la tarea exige" in pe, pe
+PY
+
+criterio_demo - -
+N=$(nueva_rev rev-sinrepro local sinrepro ci)
+python3 equipo.py demo una-vez > "$S.rev-sinrepro.log" 2>&1 || true
+comprobar_rev "$N" "bloqueante sin como_reproducir: cuenta como menor, la PR lo indica y la tarea se aprueba en 2 rondas" <<'PY' || cat "$S.rev-sinrepro.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review", campos
+assert len(com) == 2 and "aprobada" in com[0] and "cuenta como menor: sin cómo reproducirlo" in com[0], com
+assert "1 rebajado(s) de bloqueante a menor" in com[0], com[0]
+assert "cuentan como menores" in pr["body"] and "Criterio de revisión: normal" in pr["body"], pr["body"]
+p = prompt_revision(1)
+assert "SOLO si es un fallo real" in p and "como_reproducir" in p and "Un bloqueante sin `como_reproducir` cuenta como menor" in p, p
+assert "relacion" in prompt_revision(2)
+assert "(sinrepro" not in lecciones("local"), "lección de un hallazgo rebajado"
+PY
+comprobar_rev "$N" "PR aprobada con menores: una sola tarjeta de flecos en Planning con la lista, enlazada desde la PR" <<'PY' || true
+from revlib import *
+assert len(flecos) == 1, [i["title"] for i in flecos]
+f = flecos[0]; b = f["body"]
+assert "Falta la explicación (sinrepro, ronda 1)" in b and "El título podría ser más claro" in b, b
+assert b.count("El título podría ser más claro") == 2, b   # una vez en la lista y otra en los criterios, sin repetir rondas
+assert f"### Dependencias\n\n#{n}" in b and "### Agente\n\nlocal" in b and f["labels"] == ["agent:local"], (b, f["labels"])
+c = campos_de(f)
+assert len(c) == 1 and c[0]["Estado"] == "Planning" and c[0]["Prioridad"].startswith("P3"), c
+assert f"tarjeta #{f['number']} (Planning)" in pr["body"], pr["body"]
+PY
+python3 equipo.py demo reanudar "$N" --desde revision-agentes > /dev/null
+python3 equipo.py demo una-vez > "$S.rev-sinrepro2.log" 2>&1 || true
+comprobar_rev "$N" "rondas nuevas sobre una tarea con flecos: no crea otra tarjeta" <<'PY' || cat "$S.rev-sinrepro2.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and len(com) > 2, (campos, com)
+assert len(flecos) == 1, [i["title"] for i in flecos]
+PY
+
+N=$(nueva_rev rev-nuevo local nuevo ci)
+python3 equipo.py demo una-vez > "$S.rev-nuevo.log" 2>&1 || true
+comprobar_rev "$N" "ronda 2: un bloqueante nuevo que no es pendiente ni regresión cuenta como menor" <<'PY' || cat "$S.rev-nuevo.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review", campos
+assert len(com) == 2 and "1 bloqueante(s)" in com[0] and "Cómo reproducirlo" in com[0], com
+assert "aprobada" in com[1] and "cuenta como menor: nuevo en esta ronda" in com[1], com[1]
+assert len(flecos) == 1 and "Caso rarísimo (nuevo, ronda 2)" in flecos[0]["body"], flecos
+assert "Cómo reproducirlo: Abre docs/rev-nuevo.md" in open(f"proyectos/demo/estado/prompts/issue-{n}-correccion-1.md",
+                                                          encoding="utf-8").read()
+PY
+
+N=$(nueva_rev rev-limpio local limpio ci)
+python3 equipo.py demo una-vez > "$S.rev-limpio.log" 2>&1 || true
+comprobar_rev "$N" "PR aprobada sin menores: no crea tarjeta de flecos" <<'PY' || cat "$S.rev-limpio.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not flecos, (campos, flecos)
+assert "Flecos:" not in pr["body"], pr["body"]
+PY
+
+criterio_demo - false
+N=$(nueva_rev rev-sinflecos local ok ci)
+python3 equipo.py demo una-vez > "$S.rev-sinflecos.log" 2>&1 || true
+comprobar_rev "$N" "tarjeta_flecos: false → aprobada con menores y sin tarjeta de flecos" <<'PY' || cat "$S.rev-sinflecos.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and "menor(es)" in com[0] and not flecos, (campos, com, flecos)
+PY
+
+criterio_demo estricto -
+N=$(nueva_rev rev-estricto local sinrepro ci)
+python3 equipo.py demo una-vez > "$S.rev-estricto.log" 2>&1 || true
+comprobar_rev "$N" "criterio estricto: el bloqueante sin como_reproducir bloquea (comportamiento anterior) y no hay flecos" <<'PY' || cat "$S.rev-estricto.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review", campos
+assert len(com) == 2 and "1 bloqueante(s)" in com[0] and "cuenta como menor" not in com[0] and "aprobada" in com[1], com
+assert "como_reproducir" not in prompt_revision(1) and "deja sin\nprobar lo que la tarea exige" in prompt_revision(1)
+assert "(sinrepro, ronda 1)" in lecciones("local") and not flecos, flecos
+assert "Criterio de revisión: estricto" in pr["body"], pr["body"]
+PY
+criterio_demo - -
 
 revision_demo() {  # revision_demo <pruebas_locales separadas por comas> <intensiva_cada>
   LOCALES="$1" CADA="$2" python3 - <<'PY'

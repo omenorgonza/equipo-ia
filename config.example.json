@@ -121,6 +121,8 @@
     "reservas": {
       "codex": "claude"
     },
-    "senior": "claude"
+    "senior": "claude",
+    "criterio": "normal",
+    "tarjeta_flecos": true
   }
 }

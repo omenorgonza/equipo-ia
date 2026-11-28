@@ -46,6 +46,47 @@ sigue en borrador (proyectos con `--prueba ci`) hasta que la revisión la aprueb
   `lecciones/<autor>.md` y a su skill.
 - La descripción de la PR lleva la sección «Revisión entre agentes» con rondas, revisores y resultado.
 
+### Qué bloquea: solo fallos reales (`criterio`)
+
+La revisión no debe alargar cada tarea con casos rarísimos ni con mejoras que la tarjeta no pide (en la #35 se agotaron
+las tres rondas con una tarea que cumplía sus criterios). Con `"criterio": "normal"` (por defecto), un hallazgo
+**bloquea solo** si es de una de estas tres clases:
+
+1. **Incumple un criterio de aceptación** de la tarjeta (o deja sin probar lo que la tarea exige probar).
+2. **Rompe el uso normal**: algo que falla usando el cambio como se espera, con datos y pasos habituales.
+3. **Seguridad o privacidad**: secretos, permisos, datos personales, ejecución no prevista.
+
+No bloquean (van como **menores**): carreras con escrituras parciales de GitHub, combinaciones improbables de agentes
+inactivos, caídas justo entre dos pasos, mejoras, estilo, deuda, y lo que la plataforma no permite (p. ej. configurar
+una vista del tablero que la API de Projects no expone). El coordinador lo comprueba, no solo se lo pide al revisor:
+
+- Cada bloqueante debe traer **`como_reproducir`** (pasos de uso normal, o el criterio exacto, y qué se ve mal). Sin él,
+  **cuenta como menor**.
+- Desde la ronda 2 (rondas de regresiones), el revisor indica la `relacion` de cada bloqueante: `pendiente`, `regresion`
+  o `nuevo`. Solo siguen bloqueando los **pendientes** (el archivo ya tenía un bloqueante en una ronda anterior del
+  ciclo) y las **regresiones** (marcadas así y en un archivo que las correcciones han tocado). Un bloqueante **nuevo**
+  cuenta como menor. La ronda intensiva (`intensiva_cada`) sí puede abrir bloqueantes nuevos, con `como_reproducir`.
+- Las pruebas en rojo bloquean siempre.
+- La PR lo dice: el comentario de la ronda marca cada uno con «el revisor lo marcó bloqueante; cuenta como menor:
+  _motivo_», y la sección «Revisión entre agentes» indica el criterio y cuántos se han rebajado. Los rebajados no
+  generan lecciones (el autor no tuvo que corregirlos).
+
+`"criterio": "estricto"` deja el comportamiento anterior: cualquier bloqueante del revisor bloquea, sin
+`como_reproducir` ni `relacion`, y sin tarjeta de flecos (salvo que pongas `"tarjeta_flecos": true`).
+
+### Tarjeta de flecos (`tarjeta_flecos`)
+
+Los menores no se pierden. Cuando la PR queda aprobada y hay hallazgos menores (también los rebajados) en las rondas
+del ciclo, el coordinador crea **una sola** issue «Flecos de #N: …» en **Planning** (prioridad P3), con la etiqueta
+del autor, la lista sin repetir, los archivos permitidos, un criterio por fleco y la dependencia de #N. Óscar borra
+los que no merecen arreglo y la pasa a To Do si quiere. La sección de la PR enlaza la tarjeta. Sin menores no crea
+nada; con `"tarjeta_flecos": false`, tampoco. Una por tarea: rondas nuevas después no crean otra. Si GitHub falla al
+crearla, la tarea sigue (ya está aprobada) y el log lo dice.
+
+```json
+"revision": {"criterio": "normal", "tarjeta_flecos": true}
+```
+
 **Revisión previa obligatoria (p. ej. AcademIA)**, en el `config.json` del proyecto:
 
 ```json
