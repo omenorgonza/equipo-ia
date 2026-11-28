@@ -62,7 +62,14 @@ REVISION_DEFECTO = {
     "pruebas_locales": [],     # con antes_de_pr: claves de `pruebas` que forman toda la batería
     "intensiva_cada": 0,       # con antes_de_pr: ronda intensiva antes de cada N.ª PR del proyecto (0 = nunca)
     "reservas": {},            # revisor sin cuota → quién revisa en su lugar (p. ej. {"codex": "claude"})
+    # "normal": bloquean solo criterios incumplidos, fallos del uso normal y seguridad, con cómo reproducirlos; los
+    # bloqueantes nuevos de la ronda 2+ que no son pendientes ni regresiones cuentan como menores.
+    # "estricto": cualquier bloqueante del revisor bloquea (comportamiento anterior a la #53).
+    "criterio": "normal",
+    # tarjeta_flecos (true/false): PR aprobada con menores → una tarjeta de flecos en Planning. Sin la clave: true con
+    # criterio normal y false con estricto.
 }
+CRITERIOS_REVISION = ("normal", "estricto")
 ESTADO = PD / "estado"
 DB_PATH = ESTADO / "registro.db"
 LOCK_PATH = ESTADO / "coordinador.lock"
@@ -177,6 +184,19 @@ def normalizar_cadena(valor) -> list[str]:
     return list(dict.fromkeys(x.strip() for x in valor if isinstance(x, str) and x.strip()))
 
 
+def normalizar_criterio(valor) -> str:
+    """revision.criterio: "normal" o "estricto" (mayúsculas y espacios dan igual). Otro valor → "normal", con aviso."""
+    c = valor.strip().lower() if isinstance(valor, str) else valor
+    if c in CRITERIOS_REVISION:
+        return c
+    marca = f"revision.criterio={valor!r}"
+    if marca not in _avisos_bool:
+        _avisos_bool.add(marca)
+        log(f"⚠ revision.criterio: valor no válido {json.dumps(valor, ensure_ascii=False)} en el config.json; "
+            "uso \"normal\" (escribe \"normal\" o \"estricto\")")
+    return "normal"
+
+
 def recargar_escalado(cfg: dict) -> None:
     """Relee del config.json las claves del escalado (las cambia el panel) sin reiniciar `vigilar`.
     Si el archivo no se puede leer en ese instante, se mantienen los valores anteriores."""
@@ -222,6 +242,9 @@ def cargar_config() -> dict:
     rev["rondas_minimas"] = max(2, int(rev["rondas_minimas"]))  # nunca menos de dos rondas
     rev["rondas_maximas"] = max(rev["rondas_minimas"], int(rev["rondas_maximas"]))
     rev["antes_de_pr"] = normalizar_bool(rev.get("antes_de_pr", AUSENTE), False, "revision.antes_de_pr")
+    rev["criterio"] = normalizar_criterio(rev.get("criterio"))
+    rev["tarjeta_flecos"] = normalizar_bool(rev.get("tarjeta_flecos", AUSENTE), rev["criterio"] != "estricto",
+                                            "revision.tarjeta_flecos")
     cfg["revision"] = rev
     autores = cfg.get("autores_autorizados") or [cfg.get("autor_autorizado", "")]
     cfg["autores_autorizados"] = [a.lower() for a in autores if a]
@@ -897,8 +920,8 @@ class GH:
         self.run("pr", "comment", str(numero), "--repo", self.repo, "--body-file", "-", stdin_text=cuerpo)
 
     def crear_issue(self, titulo: str, etiqueta: str, cuerpo: str) -> int:
-        url = self.run("issue", "create", "--repo", self.repo, "--title", titulo, "--label", etiqueta,
-                       "--body-file", "-", stdin_text=cuerpo)
+        url = self.run("issue", "create", "--repo", self.repo, "--title", titulo,
+                       *(["--label", etiqueta] if etiqueta else []), "--body-file", "-", stdin_text=cuerpo)
         return int(url.strip().rstrip("/").split("/")[-1])
 
     def pr_de_rama(self, rama: str) -> dict | None:
@@ -1443,8 +1466,17 @@ def extraer_veredicto(texto: str) -> dict | None:
         if not isinstance(h, dict) or not str(h.get("detalle") or "").strip():
             return None
         gravedad = str(h.get("gravedad") or "").strip().lower()
-        hallazgos.append({"gravedad": "menor" if gravedad == "menor" else "bloqueante",  # ante la duda, bloqueante
-                          "archivo": _corto(h.get("archivo") or "-", 200), "detalle": _corto(h["detalle"], 1200)})
+        x = {"gravedad": "menor" if gravedad == "menor" else "bloqueante",  # ante la duda, bloqueante
+             "archivo": _corto(h.get("archivo") or "-", 200), "detalle": _corto(h["detalle"], 1200)}
+        repro = h.get("como_reproducir")
+        if isinstance(repro, list):
+            repro = " · ".join(str(p) for p in repro if str(p).strip())
+        if isinstance(repro, (str, int, float)) and str(repro).strip():
+            x["como_reproducir"] = _corto(str(repro), 800)
+        relacion = str(h.get("relacion") or "").strip().lower()
+        if relacion in ("pendiente", "regresion", "regresión", "nuevo"):
+            x["relacion"] = relacion.replace("ó", "o")
+        hallazgos.append(x)
     if veredicto == "cambios" and not hallazgos:
         return None
     riesgos = obj.get("riesgos") if isinstance(obj.get("riesgos"), list) else []
@@ -1455,6 +1487,55 @@ def bloqueantes(ronda: dict | None) -> list[dict]:
     return [h for h in (ronda or {}).get("hallazgos", []) if h["gravedad"] == "bloqueante"]
 
 
+def _ruta_hallazgo(archivo: str) -> str:
+    """Ruta comparable de un hallazgo: sin «./», comillas ni «:línea» al final."""
+    r = str(archivo or "").strip().strip("`'\"").replace("\\", "/")
+    r = re.sub(r":\d+(?:[-:]\d+)?$", "", r)
+    return r[2:] if r.startswith("./") else r
+
+
+REBAJA_SIN_REPRO = "sin cómo reproducirlo"
+REBAJA_NUEVO = "nuevo en esta ronda: no es un pendiente de una ronda anterior ni una regresión de las correcciones"
+REBAJA_SIN_RELACION = "sin `relacion` con las rondas anteriores: no consta que sea un pendiente ni una regresión"
+
+
+def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str]) -> list[dict]:
+    """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir` y, en una ronda de
+    regresiones, si el revisor lo declara (campo `relacion`) como pendiente de un archivo con un bloqueante de una
+    ronda anterior del ciclo (`pendientes`) o como regresión, en cualquier archivo (una corrección puede romper a un
+    consumidor que no edita). Sin `relacion`, con "nuevo" o con un "pendiente" sin bloqueante anterior en ese archivo,
+    pasa a «menor» con el motivo en `rebajado`. Las pruebas en rojo bloquean siempre. "estricto": tal cual."""
+    if criterio == "estricto":
+        return hallazgos
+    for h in hallazgos:
+        if h["gravedad"] != "bloqueante" or h.get("origen") == "pruebas":
+            continue
+        motivo = ""
+        if not h.get("como_reproducir"):
+            motivo = REBAJA_SIN_REPRO
+        elif tipo == "regresiones":
+            relacion = h.get("relacion")
+            if not relacion:
+                motivo = REBAJA_SIN_RELACION
+            elif relacion == "nuevo" or (relacion == "pendiente" and _ruta_hallazgo(h["archivo"]) not in pendientes):
+                motivo = REBAJA_NUEVO
+        if motivo:
+            h["gravedad"], h["rebajado"] = "menor", motivo
+    return hallazgos
+
+
+def menores_del_ciclo(rev: dict) -> list[dict]:
+    """Hallazgos menores (también los rebajados) de las rondas del ciclo, sin repetir archivo y detalle."""
+    vistos, salida = set(), []
+    for r in rev.get("rondas", []):
+        for h in r.get("hallazgos", []):
+            k = (_ruta_hallazgo(h["archivo"]), h["detalle"].strip())
+            if h["gravedad"] == "menor" and k not in vistos:
+                vistos.add(k)
+                salida.append(h)
+    return salida
+
+
 def publicable(texto) -> str:
     """Texto escrito por un agente listo para GitHub: sin secretos, sin avisar a nadie ni enlazar o cerrar issues."""
     texto = redactar(str(texto)).replace("<!--", "<!​--")
@@ -1463,16 +1544,22 @@ def publicable(texto) -> str:
 
 def linea_hallazgo(h: dict) -> str:
     archivo = h["archivo"].replace("`", "'")
-    return f"- **{h['gravedad']}** `{archivo}`: {h['detalle']}"
+    rebaja = f" (el revisor lo marcó bloqueante; cuenta como menor: {h['rebajado']})" if h.get("rebajado") else ""
+    linea = f"- **{h['gravedad']}**{rebaja} `{archivo}`: {h['detalle']}"
+    if h.get("como_reproducir"):
+        linea += f"\n  - Cómo reproducirlo: {h['como_reproducir']}"
+    return linea
 
 
 def texto_ronda(r: dict, minimas: int) -> str:
     bloq = len(bloqueantes(r))
     resultado = f"cambios: {bloq} bloqueante(s)" if bloq else "aprobada"
     menores = len(r["hallazgos"]) - bloq
+    rebajados = sum(1 for h in r["hallazgos"] if h.get("rebajado"))
     return (f"Revisión {r['n']}/{max(r['n'], minimas)} · revisor: {r['revisor']} · {TIPOS_REVISION[r['tipo']][0]} · "
             f"autor: {r['autor']} · commit `{r['sha'][:10]}` → **{resultado}**"
             + (f", {menores} menor(es)" if menores else "")
+            + (f" ({rebajados} rebajado(s) de bloqueante a menor por el criterio de revisión)" if rebajados else "")
             + "".join("\n" + linea_hallazgo(h) for h in r["hallazgos"]))
 
 
@@ -1481,7 +1568,7 @@ def historial_revision(rev: dict, minimas: int, limite: int = 8000) -> str:
 
 
 def prompt_revisor(numero: int, titulo: str, datos: dict, autor: str, n: int, total: int, tipo: str, diff: str,
-                   pruebas: str, rev: dict, minimas: int) -> str:
+                   pruebas: str, rev: dict, minimas: int, criterio: str = "normal") -> str:
     """Contexto limpio: issue, diff, pruebas, lecciones del autor y hallazgos anteriores. Nada de la conversación."""
     m = secrets.token_hex(4)  # el contenido no puede cerrar su propio bloque
     lecc = "\n".join(f"- {l}" for l in lecciones_de(autor)) or "(ninguna)"
@@ -1516,11 +1603,42 @@ Criterios de aceptación:
 {diff}{cortado}
 [{m} FIN]
 
-Un hallazgo es «bloqueante» si incumple un criterio, rompe algo, abre un problema de seguridad o privacidad, o deja sin
+{criterio_revisor(criterio, tipo)}"""
+
+
+def criterio_revisor(criterio: str, tipo: str) -> str:
+    """Qué cuenta como bloqueante y forma de la respuesta (revision.criterio)."""
+    if criterio == "estricto":
+        return """Un hallazgo es «bloqueante» si incumple un criterio, rompe algo, abre un problema de seguridad o privacidad, o deja sin
 probar lo que la tarea exige. Lo demás es «menor». Cita el archivo y explica qué falla y cómo se nota, en una frase.
 Responde SOLO con un objeto JSON de esta forma (hallazgos vacío si no hay ninguno; riesgos: lo que queda sin cubrir):
+{"veredicto": "aprobada" | "cambios", "hallazgos": [{"gravedad": "bloqueante" | "menor", "archivo": "ruta", \
+"detalle": "qué falla"}], "riesgos": ["riesgo residual"]}
+"""
+    ronda2, relacion = "", ""
+    if tipo == "regresiones":
+        relacion = ', "relacion": "pendiente" | "regresion" | "nuevo"'
+        ronda2 = """
+En esta ronda indica en cada bloqueante su `relacion` con las rondas anteriores: "pendiente" (un bloqueante anterior
+que sigue sin corregir), "regresion" (algo que funcionaba y las correcciones han roto, aunque se note en un archivo
+que no han tocado) o "nuevo". Un bloqueante nuevo que no es pendiente ni regresión cuenta como menor: si lo ves ahora,
+anótalo como menor. Un bloqueante sin `relacion` también cuenta como menor.
+"""
+    return f"""Un hallazgo es «bloqueante» SOLO si es un fallo real de una de estas tres clases:
+1. Incumple un criterio de aceptación de la tarea (o deja sin probar lo que la tarea exige probar).
+2. Rompe el uso normal: algo que fallará al usar el cambio como se espera, con datos y pasos habituales.
+3. Abre un problema de seguridad o privacidad (secretos, permisos, datos personales, ejecución no prevista).
+Todo lo demás es «menor» y no bloquea: casos rarísimos o muy improbables (carreras con escrituras parciales de GitHub,
+combinaciones de agentes inactivos, caídas justo entre dos pasos), mejoras, estilo, deuda, cosas que la tarea no pide o
+que la plataforma no permite (p. ej. configurar vistas del tablero que la API de Projects no expone). Los menores no se
+pierden: van a una tarjeta de flecos para que Óscar decida.
+Cada bloqueante DEBE llevar `como_reproducir`: pasos concretos de uso normal (o el criterio exacto) y qué se ve mal.
+Un bloqueante sin `como_reproducir` cuenta como menor.
+{ronda2}Cita el archivo y explica qué falla y cómo se nota, en una frase.
+Responde SOLO con un objeto JSON de esta forma (hallazgos vacío si no hay ninguno; riesgos: lo que queda sin cubrir):
 {{"veredicto": "aprobada" | "cambios", "hallazgos": [{{"gravedad": "bloqueante" | "menor", "archivo": "ruta", \
-"detalle": "qué falla"}}], "riesgos": ["riesgo residual"]}}
+"detalle": "qué falla", "como_reproducir": "pasos y resultado (obligatorio en los bloqueantes)"{relacion}}}], \
+"riesgos": ["riesgo residual"]}}
 """
 
 
@@ -1555,6 +1673,17 @@ def seccion_revision(tiempos: dict, cfg: dict) -> str:
     else:
         lineas.append(f"Resultado: ⏳ pendiente ({len(rondas)} de {rc['rondas_minimas']} rondas mínimas).")
     lineas += ["", publicable(historial_revision(rev, rc["rondas_minimas"], 6000)), ""]
+    if rc.get("criterio") == "estricto":
+        lineas.append("- Criterio de revisión: estricto (bloquea cualquier hallazgo bloqueante del revisor).")
+    else:
+        rebajados = sum(1 for r in rondas for h in r["hallazgos"] if h.get("rebajado"))
+        lineas.append("- Criterio de revisión: normal (bloquean solo criterios incumplidos, fallos del uso normal y "
+                      "seguridad, con cómo reproducirlos)"
+                      + (f"; {rebajados} hallazgo(s) marcados como bloqueantes cuentan como menores." if rebajados else "."))
+    flecos = meta.get("flecos")
+    if flecos and flecos.get("issue") and not rev.get("repetir"):
+        lineas.append(f"- Flecos: los {flecos['menores']} hallazgo(s) menor(es) están en la tarjeta #{flecos['issue']} "
+                      "(Planning), para que Óscar decida.")
     esc = meta.get("escalada")
     if esc:
         lineas.append(f"- Escalada de `{esc['de']}` a `{esc['a']}`: {publicable(esc['motivo'])}")
@@ -2105,6 +2234,7 @@ class Procesador:
 
         # 7. review
         self._paso(numero, "review", 120)
+        self.tarjeta_flecos(con, numero, titulo, datos, obtener(con, self.repo, numero))
         self.publicar_seccion_revision(con, numero, f["pr_numero"])
         self.pr_lista(f["pr_numero"])
         self.cola.a_review(numero)
@@ -2430,7 +2560,9 @@ class Procesador:
                                   for p in evidencia)
         else:
             pruebas = str(self._tiempos(con, numero).get("pruebas") or "")
-        prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas)
+        criterio = self.cfg["revision"].get("criterio", "normal")
+        prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas,
+                                criterio)
         intento, usados = 0, {revisor}
         while intento < 2:
             intento += 1
@@ -2474,9 +2606,12 @@ class Procesador:
                 rojas = [{"gravedad": "bloqueante", "archivo": "(pruebas)", "origen": "pruebas",
                           "detalle": _corto(f"La prueba «{p['clave']}» falla (código {p['codigo']}): {p['salida'][-600:]}", 900)}
                          for p in evidencia if p["estado"] == "rojo"]
+                hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"])
+                cambios = any(h["gravedad"] == "bloqueante" for h in hallazgos)
                 return {"n": n, "tipo": tipo, "revisor": revisor, "autor": autor, "sha": sha, "cuando": ahora(),
-                        "veredicto": "cambios" if rojas else veredicto["veredicto"],
-                        "hallazgos": rojas + veredicto["hallazgos"], "riesgos": veredicto["riesgos"],
+                        "veredicto": veredicto["veredicto"] if criterio == "estricto" and not rojas
+                        else ("cambios" if cambios else "aprobada"),
+                        "hallazgos": hallazgos, "riesgos": veredicto["riesgos"],
                         "pruebas": [{**p, "salida": p["salida"][-600:]} for p in evidencia], "publicada": False}
             motivo = motivo or "el veredicto no es un JSON válido"
             log(f"#{numero}: la revisión {n} no cuenta: {motivo}")
@@ -2486,6 +2621,14 @@ class Procesador:
                 self._publicar_rondas(con, numero, rev, meta)
         raise Bloqueo(f"Revisión entre agentes: la ronda {n} no es válida ({motivo})",
                       f"Revisa el log del revisor ({revisor}) y ejecuta `reanudar {numero}`: la ronda se repite.", f"Log: {logp}")
+
+    def _criterio(self, wt: Path, rev: dict, criterio: str, tipo: str, sha: str, hallazgos: list[dict]) -> list[dict]:
+        """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
+        bloqueante en una ronda anterior de este ciclo."""
+        if criterio == "estricto":
+            return hallazgos
+        pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
+        return aplicar_criterio(hallazgos, criterio, tipo, pendientes)
 
     def _reserva_revisor(self, revisor: str, usados: set[str], autor: str,
                          original: str | None = None) -> tuple[str | None, str]:
@@ -2718,6 +2861,69 @@ class Procesador:
             self._guardar_revision(con, numero, rev, meta)
             log(f"#{numero}: {e['a']} delega en {e['de']} la subtarea #{hija}")
             self.gh.comentar(numero, f"`{e['a']}` delega en `{e['de']}` la subtarea #{hija} (pendiente de que Óscar la autorice).")
+
+    def tarjeta_flecos(self, con, numero: int, titulo: str, datos: dict, f) -> int | None:
+        """PR aprobada con hallazgos menores → UNA tarjeta de flecos en Planning con la lista (revision.tarjeta_flecos).
+        Sin menores, o con tarjeta_flecos false, no crea nada. Una por tarea: si ya existe, no se repite. Un fallo al
+        crearla no bloquea la tarea (ya está aprobada): se anota en el log."""
+        if not self.cfg["revision"].get("tarjeta_flecos"):
+            return None
+        t = self._tiempos(con, numero)
+        rev, meta = t.get("revision") or {}, t.get("revision_meta") or {}
+        if (meta.get("flecos") or {}).get("issue") or not rev.get("completa_sha"):
+            return (meta.get("flecos") or {}).get("issue")
+        menores = menores_del_ciclo(rev)
+        if not menores:
+            return None
+        autor = (meta.get("escalada") or {}).get("de") or rev["rondas"][0]["autor"]
+        ag = self.cfg["agentes"].get(autor) or {}
+        archivos = list(dict.fromkeys(_ruta_hallazgo(h["archivo"]) for h in menores
+                                      if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
+
+        def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
+            """Cuerpo con TODOS los menores; solo se acortan los textos. largo_criterio 0 = un criterio que remite a
+            la lista (para no duplicarla cuando son muchos)."""
+            lista = []
+            for h in menores:
+                ruta = _corto(publicable(h["archivo"]), largo_ruta).replace("`", "'")
+                nota = (" (el revisor lo marcó bloqueante; cuenta como menor por el criterio de revisión)"
+                        if h.get("rebajado") else "")
+                lista.append(f"- `{ruta}`: {_corto(publicable(h['detalle']), largo_detalle)}{nota}")
+            criterios = ("\n".join(f"- Resuelto: `{_corto(publicable(h['archivo']), largo_ruta).replace('`', chr(39))}`: "
+                                   f"{_corto(publicable(h['detalle']), largo_criterio)}" for h in menores)
+                         if largo_criterio else
+                         f"- Resueltos (o borrados de la lista por Óscar) los {len(menores)} hallazgos del objetivo.")
+            return (f"### Objetivo\n\nFlecos de la revisión entre agentes de #{numero} ({_corto(publicable(titulo), 120)}): "
+                    f"{len(menores)} hallazgo(s) menor(es) que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles "
+                    "merecen arreglo (borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
+                    + f"\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{f['rama_base']}\n\n### Commit base\n\n_No response_"
+                    "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
+                    + "\n\n### Criterios de aceptación\n\n" + criterios
+                    + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
+
+        # GitHub admite cuerpos de hasta 65536 caracteres: se acortan los textos, nunca se quitan hallazgos.
+        for largos in ((600, 300, 200), (300, 150, 160), (300, 0, 160), (150, 0, 120), (60, 0, 80)):
+            cuerpo = armar(*largos)
+            if len(cuerpo) <= 60000:
+                break
+        try:
+            hija = self.gh.crear_issue(_corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
+        except Exception as e:  # noqa: BLE001
+            log(f"#{numero}: no pude crear la tarjeta de flecos ({str(e)[:160]}); la tarea sigue")
+            return None
+        meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"]}
+        self._guardar_meta(con, numero, flecos=meta["flecos"])
+        log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en Planning")
+        if isinstance(self.cola, ColaTablero):
+            try:
+                nodo = json.loads(self.gh.run("issue", "view", str(hija), "--repo", self.repo, "--json", "id"))["id"]
+                item = self.cola.t.anadir(nodo)
+                self.cola.t.mover(item, T.PLANNING)
+                self.cola.t.poner_opcion(item, T.CAMPO_PRIORIDAD, T.prioridad_por_codigo("P3"))
+            except Exception as e:  # noqa: BLE001
+                log(f"#{numero}: la tarjeta de flecos #{hija} no ha llegado a Planning ({str(e)[:160]}); "
+                    "añádela a mano al tablero")
+        return hija
 
     def cuerpo_pr(self, numero: int, agente: str, f, meta: dict) -> str:
         t = {k: v for k, v in meta.items() if isinstance(v, (int, float))}

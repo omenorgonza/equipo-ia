@@ -121,6 +121,7 @@
     "reservas": {
       "codex": "claude"
     },
-    "senior": "claude"
+    "senior": "claude",
+    "criterio": "normal"
   }
 }
