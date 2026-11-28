@@ -275,7 +275,8 @@ def cmd_siguiente(a) -> None:
         for e in rec["en_cola"]:
             print(f"  #{e['numero']}: {e['texto']}")
     if rec.get("error_prs"):
-        print(f"Aviso: no pude leer las PR abiertas ({rec['error_prs'][:200]}); el campo no se ha tocado.")
+        print(f"Aviso: no pude leer las PR abiertas ({rec['error_prs'][:200]}); solo se ha escrito el "
+              f"distintivo de To Do ({rec.get('escritas') or 0} tarjeta(s)).")
     elif escribir:
         print(f"Campo {T.CAMPO_SIGUIENTE}: {rec['escritas']} tarjeta(s) actualizada(s)")
 

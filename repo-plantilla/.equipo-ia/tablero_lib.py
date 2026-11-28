@@ -222,8 +222,13 @@ class Tablero:
                 error = str(e)
         rec = recomendar(items, prs, solapes=solapes, prs_ok=error is None)
         rec["error_prs"], rec["escritas"] = error, None
-        if escribir and not error:  # sin las PR, la recomendación de Review sería falsa: no se publica
+        if escribir and not error:
             rec["escritas"] = escribir_siguiente(self, items, rec)
+        elif escribir and rec["distintivos"]:
+            # Sin las PR, la recomendación de Review sería falsa y no se publica; pero el distintivo de To Do
+            # («🟡 sin comprobar solapes») sí: si no, el campo podría seguir diciendo 🟢 mientras el coordinador
+            # retiene la tarjeta.
+            rec["escritas"] = escribir_siguiente(self, items, rec, solo=set(rec["distintivos"]))
         return rec
 
 
@@ -313,8 +318,8 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
     Espera si comparte archivos (salvo README/docs/ensayos) con una PR abierta, una tarea en curso o una tarjeta
     que va antes en To Do (`por_delante`: [{repo, numero, archivos}]). Devuelve {tras, pr, archivos, texto}."""
     repo = repo.lower()
-    for o in ocupado:
-        if o["repo"] == repo and o["numero"] == numero:
+    for o in ocupado:  # solo el trabajo del mismo repo: un archivo con igual nombre en otro repo no es solape
+        if o["repo"].lower() != repo or o["numero"] == numero:
             continue
         c = archivos_compartidos(archivos, o["archivos"])
         if not c:
@@ -326,7 +331,7 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
             texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con esa tarea en curso"
         return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "texto": texto}
     for o in por_delante:
-        if o["repo"].lower() == repo and o["numero"] == numero:
+        if o["repo"].lower() != repo or o["numero"] == numero:
             continue
         c = archivos_compartidos(archivos, o["archivos"])
         if c:
@@ -486,6 +491,17 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             if not solapes:
                 textos[_clave(it)] = f"⏳ en cola: la cogerá {quien}{nota}"
                 continue
+            # Como el coordinador: una dependencia que aún no está en Review ni integrada la deja fuera antes de
+            # mirar solapes, así que tampoco ocupa sus archivos para las que van detrás.
+            bloquean = [(d, donde) for d, donde in faltan if not donde.startswith("en review")]
+            if bloquean:
+                motivo = f"🟡 espera dependencia #{bloquean[0][0]} ({bloquean[0][1]})"
+                textos[_clave(it)] = motivo
+                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 espera dependencia #{bloquean[0][0]}",
+                                           "motivo": motivo, "tras": bloquean[0][0]}
+                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": bloquean[0][0],
+                                "url": it.get("url")})
+                continue
             archivos = datos[_clave(it)]["archivos"]
             if orden_libre(it["etiquetas"]):
                 # como en el coordinador: arranca sin esperar, pero ocupa sus archivos para las que van detrás
@@ -569,12 +585,15 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             "distintivos": distintivos, "resumen": resumen}
 
 
-def escribir_siguiente(t: Tablero, items: list[dict], rec: dict) -> int:
-    """Rellena o vacía el campo Siguiente de cada tarjeta solo si cambia. Devuelve el número de escrituras."""
+def escribir_siguiente(t: Tablero, items: list[dict], rec: dict, solo: set | None = None) -> int:
+    """Rellena o vacía el campo Siguiente de cada tarjeta solo si cambia (con `solo`, únicamente las tarjetas de
+    esas claves). Devuelve el número de escrituras."""
     if CAMPO_SIGUIENTE not in t.campos:
         raise ErrorTablero(f"El tablero no tiene el campo {CAMPO_SIGUIENTE!r}: python3 tablero.py siguiente lo crea")
     escritas = 0
     for it in items:
+        if solo is not None and _clave(it) not in solo:
+            continue
         nuevo = rec["tarjetas"].get(_clave(it), "")
         if (it.get("siguiente") or "").strip() != nuevo.strip():
             t.poner_texto(it["item_id"], CAMPO_SIGUIENTE, nuevo)

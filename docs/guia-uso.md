@@ -66,7 +66,12 @@ El equipo las coge en el orden de la cola (prioridad y antigüedad) y decide, pa
   queda con Bloqueo por conflictos al integrar la otra (ver abajo). Mientras tanto ocupa sus archivos: las tarjetas
   que van detrás y los comparten esperan con 🟡 en cola tras ella.
 - **🟡 en cola: sin comprobar solapes**: GitHub no ha devuelto las PR abiertas. Ninguna tarjeta sin `orden:libre`
-  arranca a ciegas; se vuelve a comprobar en la próxima vuelta.
+  arranca a ciegas; se vuelve a comprobar en la próxima vuelta. Aun así, el campo Siguiente de las tarjetas de
+  To Do se actualiza con este aviso (el de las demás no se toca).
+- **🟡 espera dependencia #N**: su dependencia aún no está en Review ni integrada. El coordinador no la mira
+  todavía, así que tampoco hace esperar a las que van detrás.
+
+Solo cuentan los solapes con trabajo del **mismo repo**: un archivo con el mismo nombre en otro repo no hace esperar.
 
 README, `docs/` y los ensayos **no cuentan** como solape: casi todas las tareas los tocan y se reconcilian sin
 problema. Se comparan los archivos permitidos de la tarjeta con los archivos cambiados de verdad en cada PR
@@ -88,8 +93,10 @@ coordinador aparece la espera (`en_cola_tras_solape: [N]`) y la salida de la col
 Si el coordinador no puede traer `origin` o se corta a mitad de esta puesta al día, no da la integración por
 procesada: la repite en la vuelta siguiente (las PR que ya están al día se saltan).
 
-Si GitHub rechaza el Update branch por otro motivo (permisos, rama protegida), solo se anota en el log
-(`prs_sin_actualizar`): púlsalo tú en la PR. Solo se vigilan las PR integradas que abrió el equipo; si integras
+Si GitHub rechaza el Update branch por otro motivo (red, permisos, rama protegida), se anota en el log
+(`prs_sin_actualizar`) y se reintenta en las vueltas siguientes, aunque no se integre nada más; tras 5 intentos
+fallidos se deja: púlsalo tú en la PR. Una tarjeta que esperó en cola arranca siempre desde el `main` actual,
+aunque tuviera un commit base de un intento anterior. Solo se vigilan las PR integradas que abrió el equipo; si integras
 otra cosa en `main`, GitHub mostrará **Update branch** en las PR abiertas como siempre.
 
 **Apagarlo.** Con `"solapes": {"respetar": false}` en el `config.json` del proyecto, el equipo vuelve al

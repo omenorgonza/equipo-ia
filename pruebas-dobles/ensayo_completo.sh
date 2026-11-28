@@ -1880,6 +1880,50 @@ fila = fila.replace("${htmlDistintivo(t)}", plantilla)
 p = P(); p.feed(sin_expresiones(fila)); p.close()
 assert not p.pila, p.pila
 assert p.dist == [["div"]], p.dist
+# Y con todos los campos condicionales pintados (dependencias «espera», Siguiente, motivo del distintivo…): cada
+# ${cond ? `…` : ""} o ${lista.map(x => `…`)} se sustituye por sus plantillas internas, recursivamente.
+def saltar_expr(s, j):
+    """s[j:] empieza por «${»: índice justo después de su «}» (las plantillas internas pueden tener llaves)."""
+    prof, k = 1, j + 2
+    while prof:
+        assert k < len(s), "expresión ${ sin cerrar"
+        if s[k] == "`":
+            k = leer_plantilla(s, k)[1]
+            continue
+        prof += {"{": 1, "}": -1}.get(s[k], 0)
+        k += 1
+    return k
+def leer_plantilla(s, i):
+    """s[i] es «`»: (contenido, índice tras la «`» de cierre)."""
+    j = i + 1
+    while s[j] != "`":
+        j = saltar_expr(s, j) if s.startswith("${", j) else j + 1
+    return s[i + 1:j], j + 1
+def con_todo(txt):
+    out, i = [], 0
+    while i < len(txt):
+        if txt.startswith("${", i):
+            fin = saltar_expr(txt, i)
+            cuerpo, k = txt[i + 2:fin - 1], 0
+            while k < len(cuerpo):
+                if cuerpo[k] == "`":
+                    cont, k = leer_plantilla(cuerpo, k)
+                    out.append(con_todo(cont))
+                else:
+                    k += 1
+            i = fin
+        else:
+            out.append(txt[i]); i += 1
+    return "".join(out)
+class Q(P):
+    def __init__(s): super().__init__(); s.clases = set()
+    def handle_starttag(s, t, a):
+        s.clases.update((dict(a).get("class") or "").split())
+        super().handle_starttag(t, a)
+p = Q(); p.feed(con_todo(fila)); p.close()
+assert not p.pila, p.pila
+assert p.dist == [["div"]], p.dist
+assert {"espera", "sig-t", "dist"} <= p.clases, p.clases  # de verdad se han pintado los campos condicionales
 PY
 # solapes.respetar: false → comportamiento anterior: F arranca aunque comparta otro.py con la PR de C.
 cp proyectos/demo/config.json "$S.demo-config-solapes.bak"

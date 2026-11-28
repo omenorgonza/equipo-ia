@@ -55,6 +55,7 @@ CLAVES_COMPARTIDAS = ("agentes", "ollama_url", "gh_bin", "git_bin", "max_trabaja
 # Escalado automático al senior: el panel cambia estas claves del config.json y `vigilar` las relee en cada ciclo.
 CLAVES_ESCALADO = ("escalar_fallos", "fallos_para_escalar", "cadena_escalado")
 FALLOS_PARA_ESCALAR = (1, 2, 3, 4, 5)  # intentos del junior antes de pasar la tarea al senior
+MAX_INTENTOS_AL_DIA = 5  # vueltas que se reintenta el «Update branch» de una PR antes de dejárselo a Óscar
 # Revisión entre agentes (equipo.json → revision; cada proyecto puede cambiar claves en su config.json).
 REVISION_DEFECTO = {
     "rondas_minimas": 2, "rondas_maximas": 3, "revisores": {"local": "claude", "claude": "claude"}, "senior": "claude",
@@ -1071,7 +1072,7 @@ def actualizar_siguiente(cfg: dict) -> dict | None:
         log(f"Siguiente paso: no pude actualizarlo ({str(e)[:200]})")
         return None
     if rec.get("error_prs"):
-        log(f"Siguiente paso: sin las PR abiertas no escribo el campo ({rec['error_prs'][:200]})")
+        log(f"Siguiente paso: sin las PR abiertas solo escribo el distintivo de To Do ({rec['error_prs'][:200]})")
     texto = rec["resumen"] + (f" · {rec['escritas']} tarjeta(s) actualizada(s)" if rec.get("escritas") else "")
     if rec.get("escritas") or _ultimo_siguiente.get(cfg["repo"]) != rec["resumen"]:
         log(texto)
@@ -1856,9 +1857,13 @@ class Procesador:
                 log(f"#{f['issue']}: PR #{f['pr_numero']} integrada; pongo al día las demás PR abiertas del equipo")
             else:  # cerrada sin integrar: no hay nada que poner al día
                 actualizar(con, self.repo, f["issue"], tiempos=json.dumps(t))
-        if not integradas:
+        # PR que una vuelta anterior no pudo actualizar (fallo de GitHub): se reintentan aunque no haya integraciones
+        pendientes = [f for f in filas if f["issue"] not in integradas
+                      and json.loads(f["tiempos"] or "{}").get("al_dia_pendiente")]
+        if not integradas and not pendientes:
             return []
-        tras = ", ".join(f"#{n}" for n in integradas)
+        tras = ", ".join(f"#{n}" for n in integradas) or ", ".join(
+            sorted({json.loads(f["tiempos"])["al_dia_pendiente"].get("tras", "") for f in pendientes}))
         try:
             with self.git_lock:
                 self.git.run("fetch", "origin", "--prune")
@@ -1866,8 +1871,11 @@ class Procesador:
             log(f"Cola: integrada(s) {tras}, pero no pude traer origin ({_corto(str(e), 200)}); pongo al día las PR "
                 "en la próxima vuelta")
             return []
-        resumen.setdefault("integradas", []).extend(integradas)
-        self._poner_al_dia(con, filas, prs, integradas, tras, resumen)
+        if integradas:
+            resumen.setdefault("integradas", []).extend(integradas)
+            self._poner_al_dia(con, filas, prs, integradas, tras, resumen)
+        else:
+            self._poner_al_dia(con, pendientes, prs, integradas, tras, resumen)
         # Hecho el trabajo, ya se puede recordar: si el ciclo se corta antes, la próxima vuelta lo repite (las PR ya
         # al día se saltan por `merge-base --is-ancestor` y las bloqueadas ya no están en revisión).
         for n, t in marcar:
@@ -1875,15 +1883,33 @@ class Procesador:
         return integradas
 
     def _poner_al_dia(self, con, filas, prs: dict, integradas: list[int], tras: str, resumen: dict) -> None:
-        """Update branch en las PR abiertas del equipo sin conflictos; Bloqueo con sugerencia en las que chocan."""
+        """Update branch en las PR abiertas del equipo sin conflictos; Bloqueo con sugerencia en las que chocan.
+        Si GitHub falla al actualizar una, se anota en su registro (`al_dia_pendiente`) y se reintenta en las vueltas
+        siguientes, hasta MAX_INTENTOS_AL_DIA; luego se deja para que Óscar pulse «Update branch»."""
+        def pendiente(n: int, valor: dict | None) -> None:
+            fila = obtener(con, self.repo, n)
+            t = json.loads((fila["tiempos"] if fila else None) or "{}")
+            if valor is None and "al_dia_pendiente" not in t:
+                return
+            if valor is None:
+                t.pop("al_dia_pendiente", None)
+            else:
+                t["al_dia_pendiente"] = valor
+            actualizar(con, self.repo, n, tiempos=json.dumps(t))
+
         for f in filas:
-            if f["issue"] in integradas or (self.repo.lower(), f["issue"]) not in prs or not f["rama"]:
+            if f["issue"] in integradas or not f["rama"]:
+                continue
+            if (self.repo.lower(), f["issue"]) not in prs:
+                pendiente(f["issue"], None)  # ya no está abierta: nada que poner al día
                 continue
             n, pr, rama = f["issue"], f["pr_numero"], f["rama"]
+            previo = json.loads(f["tiempos"] or "{}").get("al_dia_pendiente") or {}
             base = f["rama_base"] or self.git.rama_por_defecto()
             al_dia = ejecutar(self.cfg["git_bin"] + ["merge-base", "--is-ancestor", f"origin/{base}", f"origin/{rama}"],
                               cwd=self.git.clon, timeout=120)
             if al_dia.returncode == 0:
+                pendiente(n, None)
                 continue
             r = ejecutar(self.cfg["git_bin"] + ["-c", "core.quotepath=false", "merge-tree", "--write-tree",
                                                 "--name-only", "--no-messages", f"origin/{base}", f"origin/{rama}"],
@@ -1894,15 +1920,25 @@ class Procesador:
                     self.gh.run("api", "-X", "PUT", f"repos/{self.repo}/pulls/{pr}/update-branch")
                     log(f"#{n}: PR #{pr} actualizada con {base} tras integrar {tras} (Update branch); la CI vuelve a correr")
                     resumen.setdefault("prs_actualizadas", []).append(n)
+                    pendiente(n, None)
                     continue
-                except RuntimeError as e:
-                    if "conflict" not in str(e).lower():  # permisos, rama protegida…: aviso, sin bloquear la tarea
-                        log(f"#{n}: GitHub no pudo actualizar la PR #{pr} ({_corto(str(e), 200)}); pulsa «Update "
-                            "branch» en la PR")
+                except (RuntimeError, Transitorio) as e:
+                    if "conflict" not in str(e).lower():  # red, permisos, rama protegida…: aviso, sin bloquear la tarea
+                        intentos = int(previo.get("intentos") or 0) + 1
                         resumen.setdefault("prs_sin_actualizar", []).append(n)
+                        if intentos >= MAX_INTENTOS_AL_DIA:
+                            log(f"#{n}: GitHub no pudo actualizar la PR #{pr} tras {intentos} intentos "
+                                f"({_corto(str(e), 200)}); pulsa «Update branch» en la PR")
+                            pendiente(n, None)
+                        else:
+                            log(f"#{n}: GitHub no pudo actualizar la PR #{pr} ({_corto(str(e), 200)}); lo reintento "
+                                "en la próxima vuelta")
+                            pendiente(n, {"tras": tras, "intentos": intentos})
                         continue
                     log(f"#{n}: GitHub no puede actualizar la PR #{pr}: tiene conflictos con {base}")
-            t = json.loads(f["tiempos"] or "{}")
+            pendiente(n, None)
+            fila = obtener(con, self.repo, n)
+            t = json.loads((fila["tiempos"] if fila else f["tiempos"]) or "{}")
             t["conflicto"] = {"base": base, "archivos": archivos, "pr": pr}
             actualizar(con, self.repo, n, tiempos=json.dumps(t))
             self._bloquear(con, n, Bloqueo(
@@ -2162,9 +2198,10 @@ class Procesador:
             with self.git_lock:
                 self.git.run("fetch", "origin", "--prune")
                 base = datos["rama_base"] or self.git.rama_por_defecto()
-                # tras esperar en cola por un solape, el commit base de la issue es anterior a la PR que esperaba
+                # tras esperar en cola por un solape, cualquier commit base guardado (el de la issue o el de un
+                # intento anterior en el registro) es anterior a la PR que esperaba: se parte del main actual
                 tras_solape = issue_gh.get("_tras_solape") or json.loads(f["tiempos"] or "{}").get("tras_solape")
-                commit = f["commit_base"] or ("" if tras_solape else datos["commit_base"]) \
+                commit = ("" if tras_solape else (f["commit_base"] or datos["commit_base"])) \
                     or self.git.run("rev-parse", f"origin/{base}")
                 commit = self.git.run("rev-parse", "--verify", f"{commit}^{{commit}}")
                 self.git.run("worktree", "prune", comprobar=False)
@@ -2174,7 +2211,9 @@ class Procesador:
                     self.git.run("worktree", "add", str(wt), rama)
                 else:
                     self.git.run("worktree", "add", "-b", rama, str(wt), commit)
-            actualizar(con, self.repo, numero, rama_base=base, commit_base=commit)
+            t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
+            t_reg.pop("tras_solape", None)  # ya consumida: el commit base nuevo queda en el registro
+            actualizar(con, self.repo, numero, rama_base=base, commit_base=commit, tiempos=json.dumps(t_reg))
             self._marcar(con, numero, "worktree", t0)
             log(f"#{numero}: worktree {wt} rama {rama} base {commit[:10]}")
         f = obtener(con, self.repo, numero)
