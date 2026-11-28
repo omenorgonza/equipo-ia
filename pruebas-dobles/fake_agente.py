@@ -84,7 +84,8 @@ if "=== REVISIÓN ENTRE AGENTES" in prompt:
             evento({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "Edit", "input": {"file_path": ruta}}]}}, f"Edit {ruta}")
     # Criterio de revisión (#53): sinrepro (bloqueante sin como_reproducir en la ronda 1), nuevo (bloqueante real en la
-    # ronda 1 y, en la 2, otro bloqueante nuevo en otro archivo que no es pendiente ni regresión), limpio (sin hallazgos).
+    # ronda 1 y, en la 2, otro bloqueante «nuevo» en EL MISMO archivo: no es pendiente ni regresión aunque el archivo
+    # tuviera un bloqueante en la ronda 1), limpio (sin hallazgos).
     falla = {"corrige": ronda == 1, "escala": ronda <= 2, "agota": True, "sinrepro": ronda == 1,
              "nuevo": ronda <= 2}.get(guion, False)
     bloq = {"gravedad": "bloqueante", "archivo": ruta, "detalle": f"Falta la explicación ({guion}, ronda {ronda}), @oscar #1",
@@ -94,7 +95,7 @@ if "=== REVISIÓN ENTRE AGENTES" in prompt:
     if guion == "sinrepro":
         del bloq["como_reproducir"]
     if guion == "nuevo" and ronda == 2:
-        bloq = {"gravedad": "bloqueante", "archivo": "docs/otro-archivo.md", "relacion": "nuevo",
+        bloq = {"gravedad": "bloqueante", "archivo": ruta, "relacion": "nuevo",
                 "detalle": "Caso rarísimo (nuevo, ronda 2): carrera con una escritura parcial de GitHub",
                 "como_reproducir": "Corta la red justo entre dos escrituras de GitHub"}
     hallazgos = [bloq] if falla else [{"gravedad": "menor", "archivo": ruta, "detalle": "El título podría ser más claro"}]

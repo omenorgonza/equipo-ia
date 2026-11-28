@@ -1503,6 +1503,7 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
     """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir` y, en una ronda de
     regresiones, si es un pendiente (archivo con un bloqueante de una ronda anterior del ciclo) o una regresión
     (relacion "regresion" en un archivo que las correcciones han tocado; `tocados` None = no se sabe, se acepta).
+    Un bloqueante con relacion "nuevo" en una ronda de regresiones es menor aunque su archivo esté en `pendientes`.
     Los demás pasan a «menor» con el motivo en `rebajado`. Las pruebas en rojo bloquean siempre. "estricto": tal cual."""
     if criterio == "estricto":
         return hallazgos
@@ -1514,8 +1515,10 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
             motivo = REBAJA_SIN_REPRO
         elif tipo == "regresiones":
             ruta = _ruta_hallazgo(h["archivo"])
-            regresion = h.get("relacion") == "regresion" and (tocados is None or ruta in tocados)
-            if ruta not in pendientes and not regresion:
+            relacion = h.get("relacion")
+            regresion = relacion == "regresion" and (tocados is None or ruta in tocados)
+            # «nuevo» declarado por el revisor no bloquea aunque el archivo tuviera ya un bloqueante en otra ronda.
+            if relacion == "nuevo" or (ruta not in pendientes and not regresion):
                 motivo = REBAJA_NUEVO
         if motivo:
             h["gravedad"], h["rebajado"] = "menor", motivo
@@ -2883,23 +2886,35 @@ class Procesador:
             return None
         autor = (meta.get("escalada") or {}).get("de") or rev["rondas"][0]["autor"]
         ag = self.cfg["agentes"].get(autor) or {}
-        lista = []
-        for h in menores[:30]:
-            ruta = _corto(publicable(h["archivo"]), 200).replace("`", "'")
-            nota = (" (el revisor lo marcó bloqueante; cuenta como menor por el criterio de revisión)"
-                    if h.get("rebajado") else "")
-            lista.append(f"- `{ruta}`: {_corto(publicable(h['detalle']), 600)}{nota}")
         archivos = list(dict.fromkeys(_ruta_hallazgo(h["archivo"]) for h in menores
                                       if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
-        cuerpo = (f"### Objetivo\n\nFlecos de la revisión entre agentes de #{numero} ({_corto(publicable(titulo), 120)}): "
-                  f"hallazgos menores que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles merecen arreglo "
-                  "(borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
-                  + f"\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{f['rama_base']}\n\n### Commit base\n\n_No response_"
-                  "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
-                  + "\n\n### Criterios de aceptación\n\n"
-                  + "\n".join(f"- Resuelto: `{_corto(publicable(h['archivo']), 200).replace('`', chr(39))}`: "
-                              f"{_corto(publicable(h['detalle']), 300)}" for h in menores[:30])
-                  + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
+
+        def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
+            """Cuerpo con TODOS los menores; solo se acortan los textos. largo_criterio 0 = un criterio que remite a
+            la lista (para no duplicarla cuando son muchos)."""
+            lista = []
+            for h in menores:
+                ruta = _corto(publicable(h["archivo"]), largo_ruta).replace("`", "'")
+                nota = (" (el revisor lo marcó bloqueante; cuenta como menor por el criterio de revisión)"
+                        if h.get("rebajado") else "")
+                lista.append(f"- `{ruta}`: {_corto(publicable(h['detalle']), largo_detalle)}{nota}")
+            criterios = ("\n".join(f"- Resuelto: `{_corto(publicable(h['archivo']), largo_ruta).replace('`', chr(39))}`: "
+                                   f"{_corto(publicable(h['detalle']), largo_criterio)}" for h in menores)
+                         if largo_criterio else
+                         f"- Resueltos (o borrados de la lista por Óscar) los {len(menores)} hallazgos del objetivo.")
+            return (f"### Objetivo\n\nFlecos de la revisión entre agentes de #{numero} ({_corto(publicable(titulo), 120)}): "
+                    f"{len(menores)} hallazgo(s) menor(es) que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles "
+                    "merecen arreglo (borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
+                    + f"\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{f['rama_base']}\n\n### Commit base\n\n_No response_"
+                    "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
+                    + "\n\n### Criterios de aceptación\n\n" + criterios
+                    + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
+
+        # GitHub admite cuerpos de hasta 65536 caracteres: se acortan los textos, nunca se quitan hallazgos.
+        for largos in ((600, 300, 200), (300, 150, 160), (300, 0, 160), (150, 0, 120), (60, 0, 80)):
+            cuerpo = armar(*largos)
+            if len(cuerpo) <= 60000:
+                break
         try:
             hija = self.gh.crear_issue(_corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
         except Exception as e:  # noqa: BLE001

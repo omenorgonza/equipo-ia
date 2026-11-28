@@ -311,14 +311,32 @@ h = [{"gravedad": "bloqueante", "archivo": "a.py", "detalle": "x"},
      {"gravedad": "bloqueante", "archivo": "./b.py:12", "detalle": "y", "como_reproducir": "z", "relacion": "nuevo"},
      {"gravedad": "bloqueante", "archivo": "c.py", "detalle": "w", "como_reproducir": "z", "relacion": "regresion"},
      {"gravedad": "bloqueante", "archivo": "d.py", "detalle": "v", "como_reproducir": "z", "relacion": "regresion"},
-     {"gravedad": "bloqueante", "archivo": "(pruebas)", "detalle": "rojo", "origen": "pruebas"}]
+     {"gravedad": "bloqueante", "archivo": "(pruebas)", "detalle": "rojo", "origen": "pruebas"},
+     {"gravedad": "bloqueante", "archivo": "b.py", "detalle": "u", "como_reproducir": "z", "relacion": "pendiente"},
+     {"gravedad": "bloqueante", "archivo": "b.py", "detalle": "t", "como_reproducir": "z"}]
 import copy
+# b.py tiene un bloqueante de la ronda 1: su pendiente (declarado o sin relación) bloquea; uno «nuevo» en b.py, no.
 r = C.aplicar_criterio(copy.deepcopy(h), "normal", "regresiones", {"b.py"}, {"c.py"})
-assert [x["gravedad"] for x in r] == ["menor", "bloqueante", "bloqueante", "menor", "bloqueante"], r
-assert r[0]["rebajado"] == C.REBAJA_SIN_REPRO and r[3]["rebajado"] == C.REBAJA_NUEVO, r
+assert [x["gravedad"] for x in r] == ["menor", "menor", "bloqueante", "menor", "bloqueante", "bloqueante", "bloqueante"], r
+assert r[0]["rebajado"] == C.REBAJA_SIN_REPRO and r[1]["rebajado"] == C.REBAJA_NUEVO and r[3]["rebajado"] == C.REBAJA_NUEVO, r
 r = C.aplicar_criterio(copy.deepcopy(h), "normal", "cambios", set(), None)
-assert [x["gravedad"] for x in r] == ["menor", "bloqueante", "bloqueante", "bloqueante", "bloqueante"], r
+assert [x["gravedad"] for x in r] == ["menor"] + ["bloqueante"] * 6, r
 assert C.aplicar_criterio(copy.deepcopy(h), "estricto", "regresiones", set(), set()) == h
+# Tarjeta de flecos con muchos menores: están TODOS (31 cortos y 120 largos), sin pasar del límite de GitHub.
+import types
+for cuantos, largo in ((31, 50), (120, 2000)):
+    hs = [{"gravedad": "menor", "archivo": f"a{i}.py", "detalle": f"fleco-{i:03d} " + "x" * largo} for i in range(cuantos)]
+    tiempos = {"revision": {"completa_sha": "s", "rondas": [{"autor": "local", "hallazgos": hs}]}, "revision_meta": {}}
+    creadas = []
+    stub = types.SimpleNamespace(
+        cfg={"revision": {"tarjeta_flecos": True}, "agentes": {"local": {"etiqueta": "agent:local"}}},
+        _tiempos=lambda con, n: tiempos, _guardar_meta=lambda con, n, **k: None, cola=None,
+        gh=types.SimpleNamespace(crear_issue=lambda t, e, b: creadas.append(b) or 99))
+    assert C.Procesador.tarjeta_flecos(stub, None, 7, "t", {"archivos": ["*.py"], "prueba": "true"},
+                                       {"pr_numero": 8, "rama_base": "main"}) == 99
+    b = creadas[0]
+    assert len(b) <= 65536 and all(f"fleco-{i:03d}" in b for i in range(cuantos)), (cuantos, len(b))
+    assert f"{cuantos} hallazgo(s) menor(es)" in b, b[:300]
 v = C.extraer_veredicto('{"veredicto": "cambios", "hallazgos": [{"gravedad": "bloqueante", "archivo": "a", '
                         '"detalle": "d", "como_reproducir": ["paso 1", "paso 2"], "relacion": "Regresión"}]}')
 assert v["hallazgos"][0]["como_reproducir"] == "paso 1 · paso 2" and v["hallazgos"][0]["relacion"] == "regresion", v

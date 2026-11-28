@@ -65,7 +65,7 @@ una vista del tablero que la API de Projects no expone). El coordinador lo compr
 - Desde la ronda 2 (rondas de regresiones), el revisor indica la `relacion` de cada bloqueante: `pendiente`, `regresion`
   o `nuevo`. Solo siguen bloqueando los **pendientes** (el archivo ya tenía un bloqueante en una ronda anterior del
   ciclo) y las **regresiones** (marcadas así y en un archivo que las correcciones han tocado). Un bloqueante **nuevo**
-  cuenta como menor. La ronda intensiva (`intensiva_cada`) sí puede abrir bloqueantes nuevos, con `como_reproducir`.
+  cuenta como menor, aunque esté en un archivo que ya tenía un bloqueante en otra ronda. La ronda intensiva (`intensiva_cada`) sí puede abrir bloqueantes nuevos, con `como_reproducir`.
 - Las pruebas en rojo bloquean siempre.
 - La PR lo dice: el comentario de la ronda marca cada uno con «el revisor lo marcó bloqueante; cuenta como menor:
   _motivo_», y la sección «Revisión entre agentes» indica el criterio y cuántos se han rebajado. Los rebajados no
@@ -78,7 +78,8 @@ una vista del tablero que la API de Projects no expone). El coordinador lo compr
 
 Los menores no se pierden. Cuando la PR queda aprobada y hay hallazgos menores (también los rebajados) en las rondas
 del ciclo, el coordinador crea **una sola** issue «Flecos de #N: …» en **Planning** (prioridad P3), con la etiqueta
-del autor, la lista sin repetir, los archivos permitidos, un criterio por fleco y la dependencia de #N. Óscar borra
+del autor, la lista completa sin repetir (si son muchos se acortan los textos, nunca se quita ninguno), los archivos
+permitidos, un criterio por fleco (o uno que remite a la lista si no caben) y la dependencia de #N. Óscar borra
 los que no merecen arreglo y la pasa a To Do si quiere. La sección de la PR enlaza la tarjeta. Sin menores no crea
 nada; con `"tarjeta_flecos": false`, tampoco. Una por tarea: rondas nuevas después no crean otra. Si GitHub falla al
 crearla, la tarea sigue (ya está aprobada) y el log lo dice.
