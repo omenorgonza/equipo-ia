@@ -1245,6 +1245,16 @@ assert sig[7].startswith("🟢 orden libre") and d[(R, 7)]["tipo"] == "libre", s
 assert [e["numero"] for e in rec["en_cola"]] == [3, 5, 6], rec["en_cola"]
 assert (R, 1) not in d and (R, 2) not in d, d  # el distintivo es solo de To Do
 assert T.motivo_cola(R, 3, ["README.md", "docs/a.md"], T.ocupantes(items, prs)) is None
+# Una «orden:libre» arranca, pero ocupa sus archivos para las de detrás (igual que en el coordinador)
+libre = T.recomendar([card(20, T.TODO, ["util.py"], ("agent:claude", "orden:libre")), card(21, T.TODO, ["util.py"])], {})
+assert libre["distintivos"][(R, 20)]["tipo"] == "libre", libre["distintivos"]
+assert libre["distintivos"][(R, 21)]["texto"] == "🟡 en cola tras #20", libre["distintivos"]
+# Sin poder leer las PR abiertas el coordinador no arranca a ciegas: nada se anuncia 🟢 independiente
+ciega = T.recomendar(items, {}, prs_ok=False)
+for n in (3, 4, 5, 6):
+    assert ciega["distintivos"][(R, n)]["tipo"] == "en_cola" and "sin comprobar" in ciega["distintivos"][(R, n)]["texto"], ciega["distintivos"]
+assert ciega["distintivos"][(R, 7)]["tipo"] == "libre", ciega["distintivos"]
+assert not any(str(t).startswith("🟢 independiente") for t in ciega["tarjetas"].values()), ciega["tarjetas"]
 off = T.recomendar(items, prs, solapes=False)
 assert all(off["tarjetas"][(R, n)].startswith("⏳ en cola: la cogerá") for n in (3, 4, 5, 6, 7)), off["tarjetas"]
 assert not off["distintivos"] and not off["en_cola"], off
@@ -1833,21 +1843,43 @@ PY
 python3 - <<'PY' && ok "HTML del distintivo de la cola bien anidado" || mal "HTML del distintivo de la cola mal anidado (span)"
 import re
 from html.parser import HTMLParser
+VACIOS = {"br", "img", "input", "meta", "hr"}
 class P(HTMLParser):
-    def __init__(s): super().__init__(); s.pila = []; s.clases = []
+    """Comprueba que todo abre y cierra en orden y anota dentro de qué elementos queda el distintivo."""
+    def __init__(s): super().__init__(); s.pila = []; s.dist = []
     def handle_starttag(s, t, a):
-        if t in ("span", "div"): s.pila.append(t); s.clases.append(dict(a).get("class", ""))
+        if t in VACIOS: return
+        if (dict(a).get("class") or "").split()[:1] == ["dist"]:
+            s.dist.append([x for x, _ in s.pila])
+        s.pila.append((t, dict(a).get("class") or ""))
     def handle_endtag(s, t):
-        if t in ("span", "div"):
-            assert s.pila and s.pila.pop() == t, (t, s.getpos())
+        if t in VACIOS: return
+        assert s.pila and s.pila.pop()[0] == t, (t, s.pila, s.getpos())
+def sin_expresiones(txt):
+    """Quita los ${…} (también los anidados, con plantillas dentro) dejando solo el HTML fijo."""
+    out, i = [], 0
+    while i < len(txt):
+        if txt.startswith("${", i):
+            prof, i = 1, i + 2
+            while i < len(txt) and prof:
+                prof += {"{": 1, "}": -1}.get(txt[i], 0); i += 1
+            assert not prof, "expresión ${ sin cerrar"
+        else:
+            out.append(txt[i]); i += 1
+    return "".join(out)
 h = open("panel.html", encoding="utf-8").read()
 cuerpo = re.search(r"function htmlDistintivo\(t\) \{(.*?)\n\}", h, re.S).group(1)
 plantilla = re.search(r"return `(.*?)`;", cuerpo, re.S).group(1)
-p = P(); p.feed(re.sub(r"\$\{[^}]*\}", "", plantilla))
-assert not p.pila and any(c.startswith("dist") for c in p.clases), (p.pila, p.clases)
-# Se pinta dentro de la fila de la tarjeta (div.tarj), como un span más, no fuera de ella
+p = P(); p.feed(sin_expresiones(plantilla)); p.close()
+assert not p.pila and p.dist == [[]], (p.pila, p.dist)  # un único span.dist, sin nada sin cerrar
+# La fila de la tarjeta (div.tarj) con el distintivo ya pintado: todo bien anidado y el distintivo como hijo
+# directo de div.tarj (no dentro del enlace ni de otro span), una sola vez.
 fila = re.search(r'activas\.map\(t => `(<div class="tarj">.*?</div>)`\)', h, re.S).group(1)
-assert "${htmlDistintivo(t)}" in fila, fila
+assert fila.count("${htmlDistintivo(t)}") == 1, fila
+fila = fila.replace("${htmlDistintivo(t)}", plantilla)
+p = P(); p.feed(sin_expresiones(fila)); p.close()
+assert not p.pila, p.pila
+assert p.dist == [["div"]], p.dist
 PY
 # solapes.respetar: false → comportamiento anterior: F arranca aunque comparta otro.py con la PR de C.
 cp proyectos/demo/config.json "$S.demo-config-solapes.bak"

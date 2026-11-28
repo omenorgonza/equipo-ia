@@ -1835,6 +1835,7 @@ class Procesador:
         filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='revision' AND pr_numero IS NOT NULL",
                             (self.repo,)).fetchall()
         integradas = []
+        marcar: list[tuple[int, dict]] = []  # se guardan como procesadas solo al terminar de poner al día las demás
         for f in filas:
             t = json.loads(f["tiempos"] or "{}")
             if t.get("integrada") or (self.repo.lower(), f["issue"]) in prs:
@@ -1849,16 +1850,32 @@ class Procesador:
                 continue  # la lista de PR abiertas no la trajo (límite, retraso de GitHub): se mira en otra vuelta
             t["integrada"] = bool(pr.get("mergedAt")) or pr.get("state") == "MERGED"
             t["pr_cerrada"] = True
-            actualizar(con, self.repo, f["issue"], tiempos=json.dumps(t))
             if t["integrada"]:
                 integradas.append(f["issue"])
+                marcar.append((f["issue"], t))
                 log(f"#{f['issue']}: PR #{f['pr_numero']} integrada; pongo al día las demás PR abiertas del equipo")
+            else:  # cerrada sin integrar: no hay nada que poner al día
+                actualizar(con, self.repo, f["issue"], tiempos=json.dumps(t))
         if not integradas:
             return []
-        resumen.setdefault("integradas", []).extend(integradas)
         tras = ", ".join(f"#{n}" for n in integradas)
-        with self.git_lock:
-            self.git.run("fetch", "origin", "--prune")
+        try:
+            with self.git_lock:
+                self.git.run("fetch", "origin", "--prune")
+        except (RuntimeError, Transitorio) as e:  # sin marcar nada: la próxima vuelta repite la integración y la puesta al día
+            log(f"Cola: integrada(s) {tras}, pero no pude traer origin ({_corto(str(e), 200)}); pongo al día las PR "
+                "en la próxima vuelta")
+            return []
+        resumen.setdefault("integradas", []).extend(integradas)
+        self._poner_al_dia(con, filas, prs, integradas, tras, resumen)
+        # Hecho el trabajo, ya se puede recordar: si el ciclo se corta antes, la próxima vuelta lo repite (las PR ya
+        # al día se saltan por `merge-base --is-ancestor` y las bloqueadas ya no están en revisión).
+        for n, t in marcar:
+            actualizar(con, self.repo, n, tiempos=json.dumps(t))
+        return integradas
+
+    def _poner_al_dia(self, con, filas, prs: dict, integradas: list[int], tras: str, resumen: dict) -> None:
+        """Update branch en las PR abiertas del equipo sin conflictos; Bloqueo con sugerencia en las que chocan."""
         for f in filas:
             if f["issue"] in integradas or (self.repo.lower(), f["issue"]) not in prs or not f["rama"]:
                 continue
@@ -1894,7 +1911,6 @@ class Procesador:
                 "«Reintentar con el agente» en el panel o "
                 f"`reanudar {n} --desde agente`: el agente parte de {base} actualizada y recibe los archivos en conflicto."))
             resumen.setdefault("prs_con_conflictos", []).append(n)
-        return integradas
 
     def procesar(self, issue_gh: dict) -> str:
         con = db()
@@ -2147,7 +2163,8 @@ class Procesador:
                 self.git.run("fetch", "origin", "--prune")
                 base = datos["rama_base"] or self.git.rama_por_defecto()
                 # tras esperar en cola por un solape, el commit base de la issue es anterior a la PR que esperaba
-                commit = f["commit_base"] or ("" if issue_gh.get("_tras_solape") else datos["commit_base"]) \
+                tras_solape = issue_gh.get("_tras_solape") or json.loads(f["tiempos"] or "{}").get("tras_solape")
+                commit = f["commit_base"] or ("" if tras_solape else datos["commit_base"]) \
                     or self.git.run("rev-parse", f"origin/{base}")
                 commit = self.git.run("rev-parse", "--verify", f"{commit}^{{commit}}")
                 self.git.run("worktree", "prune", comprobar=False)
@@ -3139,6 +3156,13 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
             continue
         if f and f["estado"] == "revision":  # vuelta a To Do tras revisión: repetir desde el agente
             actualizar(con, cfg["repo"], n, paso="worktree")
+        if str(n) in en_cola:
+            # Esperó a otra PR: su worktree debe partir del main actual. Se guarda en el registro ANTES de sacarla
+            # de cola-solapes.json, para que una recuperación tras una caída no la arranque del commit viejo.
+            fila = obtener(con, cfg["repo"], n)
+            t = json.loads((fila["tiempos"] if fila else None) or "{}")
+            t["tras_solape"] = True
+            actualizar(con, cfg["repo"], n, tiempos=json.dumps(t))
         # Reserva hecha: comprobar de nuevo la elegibilidad y mover a Doing ANTES de invocar al agente.
         try:
             confirmado = cola.a_doing(n)

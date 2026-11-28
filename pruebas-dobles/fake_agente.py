@@ -200,9 +200,16 @@ elif "Crea el archivo docs/" in prompt:
     previo = Path(ruta).read_text() if Path(ruta).exists() else ""
     Path(ruta).write_text(previo + "# Hecho por el equipo\n" if not previo else previo + "Corregido tras la revisión de la CI.\n")
     # Cola con solapes (#51): [COLA:<archivo>=<texto>] escribe además ese archivo fuera de docs/ (código compartido)
+    # Solo rutas relativas dentro del worktree: el texto de la issue no puede llevar al doble fuera de él.
+    raiz = Path.cwd().resolve()
     for archivo, texto in _re.findall(r"\[COLA:([\w./-]+)=(\w+)\]", prompt):
-        Path(archivo).parent.mkdir(parents=True, exist_ok=True)
-        Path(archivo).write_text(f"{texto}\n")
+        rel = Path(archivo)
+        destino = (raiz / rel).resolve()
+        if rel.is_absolute() or ".." in rel.parts or raiz not in destino.parents:
+            print(f"[COLA] ruta fuera del worktree ignorada: {archivo}", file=sys.stderr)
+            continue
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_text(f"{texto}\n")
     Path(os.environ.get("FAKE_AGENTE_LOG", "/dev/null")).open("a").write(ruta + "\n")
 elif "notas-ensayo" in prompt:
     Path("docs").mkdir(exist_ok=True)

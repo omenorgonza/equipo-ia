@@ -63,7 +63,10 @@ El equipo las coge en el orden de la cola (prioridad y antigüedad) y decide, pa
   que no choca. No tienes que hacer nada.
 - **🟢 orden libre**: la tarjeta tiene la etiqueta `orden:libre` y arranca aunque comparta archivos. Úsala cuando
   sepas que los cambios no se pisan (por ejemplo, funciones distintas del mismo archivo); si al final chocan, la PR
-  queda con Bloqueo por conflictos al integrar la otra (ver abajo).
+  queda con Bloqueo por conflictos al integrar la otra (ver abajo). Mientras tanto ocupa sus archivos: las tarjetas
+  que van detrás y los comparten esperan con 🟡 en cola tras ella.
+- **🟡 en cola: sin comprobar solapes**: GitHub no ha devuelto las PR abiertas. Ninguna tarjeta sin `orden:libre`
+  arranca a ciegas; se vuelve a comprobar en la próxima vuelta.
 
 README, `docs/` y los ensayos **no cuentan** como solape: casi todas las tareas los tocan y se reconcilian sin
 problema. Se comparan los archivos permitidos de la tarjeta con los archivos cambiados de verdad en cada PR
@@ -81,6 +84,9 @@ coordinador aparece la espera (`en_cola_tras_solape: [N]`) y la salida de la col
 - con conflictos, la tarjeta vuelve a To Do con **Bloqueo** («PR con conflictos con main tras integrar #N … »,
   con los archivos) y la sugerencia: «Reintentar con el agente» en el panel o `reanudar N --desde agente`. El
   agente parte del `main` actualizado y recibe los archivos en conflicto.
+
+Si el coordinador no puede traer `origin` o se corta a mitad de esta puesta al día, no da la integración por
+procesada: la repite en la vuelta siguiente (las PR que ya están al día se saltan).
 
 Si GitHub rechaza el Update branch por otro motivo (permisos, rama protegida), solo se anota en el log
 (`prs_sin_actualizar`): púlsalo tú en la PR. Solo se vigilan las PR integradas que abrió el equipo; si integras

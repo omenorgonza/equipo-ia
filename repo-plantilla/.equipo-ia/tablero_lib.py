@@ -220,7 +220,7 @@ class Tablero:
                     prs[(repo.lower(), n)] = info
             except ErrorTablero as e:
                 error = str(e)
-        rec = recomendar(items, prs, solapes=solapes)
+        rec = recomendar(items, prs, solapes=solapes, prs_ok=error is None)
         rec["error_prs"], rec["escritas"] = error, None
         if escribir and not error:  # sin las PR, la recomendación de Review sería falsa: no se publica
             rec["escritas"] = escribir_siguiente(self, items, rec)
@@ -373,7 +373,8 @@ def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
 
 
-def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True) -> dict:
+def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True,
+               prs_ok: bool = True) -> dict:
     """Siguiente paso para Óscar a partir de las tarjetas (`Tablero.items()`) y sus PR abiertas.
 
     Orden de las acciones: 1) integrar las PR en Review con CI verde (las de una cadena, dependencia primero);
@@ -382,7 +383,8 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     archivos (salvo README/docs/ensayos) con una PR abierta, una tarea en curso o en cola, u otra recomendada antes.
     Con `solapes`, cada tarjeta de To Do lleva su distintivo: 🟢 independiente / orden libre, o 🟡 en cola tras la
     tarea (PR abierta, en curso o antes en To Do) con la que comparte archivos; la cola del coordinador aplica la
-    misma regla (`motivo_cola`).
+    misma regla (`motivo_cola`). Con `prs_ok` falso (no se pudieron leer las PR abiertas) ninguna tarjeta sin
+    «orden:libre» se anuncia 🟢: queda 🟡 sin comprobar, igual que la deja el coordinador.
     Devuelve {"acciones": [...], "esperas": [...], "en_cola": [...], "tarjetas": {(repo, n): texto del campo
     Siguiente}, "distintivos": {(repo, n): {tipo, texto, motivo}}, "resumen"}.
     """
@@ -486,8 +488,18 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 continue
             archivos = datos[_clave(it)]["archivos"]
             if orden_libre(it["etiquetas"]):
+                # como en el coordinador: arranca sin esperar, pero ocupa sus archivos para las que van detrás
+                por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
                 textos[_clave(it)] = f"🟢 orden libre: la cogerá {quien} aunque comparta archivos{nota}"
                 distintivos[_clave(it)] = {"tipo": "libre", "texto": "🟢 orden libre", "motivo": textos[_clave(it)]}
+                continue
+            if not prs_ok:  # sin las PR abiertas el coordinador no arranca a ciegas: tampoco se anuncia 🟢
+                motivo = "🟡 en cola: no pude leer las PR abiertas para comprobar solapes; se comprueba en la próxima vuelta"
+                textos[_clave(it)] = motivo
+                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": "🟡 en cola: sin comprobar solapes",
+                                           "motivo": motivo, "tras": None}
+                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": None,
+                                "url": it.get("url")})
                 continue
             m = motivo_cola(it["repo"], it["numero"], archivos, ocupado, por_delante)
             por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
