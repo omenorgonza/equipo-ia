@@ -1496,15 +1496,15 @@ def _ruta_hallazgo(archivo: str) -> str:
 
 REBAJA_SIN_REPRO = "sin cómo reproducirlo"
 REBAJA_NUEVO = "nuevo en esta ronda: no es un pendiente de una ronda anterior ni una regresión de las correcciones"
+REBAJA_SIN_RELACION = "sin `relacion` con las rondas anteriores: no consta que sea un pendiente ni una regresión"
 
 
-def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str],
-                     tocados: set[str] | None) -> list[dict]:
+def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str]) -> list[dict]:
     """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir` y, en una ronda de
-    regresiones, si es un pendiente (archivo con un bloqueante de una ronda anterior del ciclo) o una regresión
-    (relacion "regresion" en un archivo que las correcciones han tocado; `tocados` None = no se sabe, se acepta).
-    Un bloqueante con relacion "nuevo" en una ronda de regresiones es menor aunque su archivo esté en `pendientes`.
-    Los demás pasan a «menor» con el motivo en `rebajado`. Las pruebas en rojo bloquean siempre. "estricto": tal cual."""
+    regresiones, si el revisor lo declara (campo `relacion`) como pendiente de un archivo con un bloqueante de una
+    ronda anterior del ciclo (`pendientes`) o como regresión, en cualquier archivo (una corrección puede romper a un
+    consumidor que no edita). Sin `relacion`, con "nuevo" o con un "pendiente" sin bloqueante anterior en ese archivo,
+    pasa a «menor» con el motivo en `rebajado`. Las pruebas en rojo bloquean siempre. "estricto": tal cual."""
     if criterio == "estricto":
         return hallazgos
     for h in hallazgos:
@@ -1514,11 +1514,10 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
         if not h.get("como_reproducir"):
             motivo = REBAJA_SIN_REPRO
         elif tipo == "regresiones":
-            ruta = _ruta_hallazgo(h["archivo"])
             relacion = h.get("relacion")
-            regresion = relacion == "regresion" and (tocados is None or ruta in tocados)
-            # «nuevo» declarado por el revisor no bloquea aunque el archivo tuviera ya un bloqueante en otra ronda.
-            if relacion == "nuevo" or (ruta not in pendientes and not regresion):
+            if not relacion:
+                motivo = REBAJA_SIN_RELACION
+            elif relacion == "nuevo" or (relacion == "pendiente" and _ruta_hallazgo(h["archivo"]) not in pendientes):
                 motivo = REBAJA_NUEVO
         if motivo:
             h["gravedad"], h["rebajado"] = "menor", motivo
@@ -1621,8 +1620,9 @@ Responde SOLO con un objeto JSON de esta forma (hallazgos vacío si no hay ningu
         relacion = ', "relacion": "pendiente" | "regresion" | "nuevo"'
         ronda2 = """
 En esta ronda indica en cada bloqueante su `relacion` con las rondas anteriores: "pendiente" (un bloqueante anterior
-que sigue sin corregir), "regresion" (algo que funcionaba y las correcciones han roto) o "nuevo". Un bloqueante nuevo
-que no es pendiente ni regresión cuenta como menor: si lo ves ahora, anótalo como menor.
+que sigue sin corregir), "regresion" (algo que funcionaba y las correcciones han roto, aunque se note en un archivo
+que no han tocado) o "nuevo". Un bloqueante nuevo que no es pendiente ni regresión cuenta como menor: si lo ves ahora,
+anótalo como menor. Un bloqueante sin `relacion` también cuenta como menor.
 """
     return f"""Un hallazgo es «bloqueante» SOLO si es un fallo real de una de estas tres clases:
 1. Incumple un criterio de aceptación de la tarea (o deja sin probar lo que la tarea exige probar).
@@ -2624,20 +2624,11 @@ class Procesador:
 
     def _criterio(self, wt: Path, rev: dict, criterio: str, tipo: str, sha: str, hallazgos: list[dict]) -> list[dict]:
         """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
-        bloqueante en una ronda anterior de este ciclo; tocados: archivos que cambian desde la ronda anterior."""
+        bloqueante en una ronda anterior de este ciclo."""
         if criterio == "estricto":
             return hallazgos
-        rondas = rev.get("rondas") or []
-        pendientes = {_ruta_hallazgo(h["archivo"]) for r in rondas for h in bloqueantes(r)}
-        tocados = None
-        if rondas:
-            try:
-                salida = self.git.run("-c", "core.quotepath=false", "diff", "--name-only", rondas[-1]["sha"], sha,
-                                      cwd=wt)
-                tocados = {l.strip() for l in salida.splitlines() if l.strip()}
-            except Exception as e:  # noqa: BLE001 — sin el diff, una regresión declarada se acepta
-                log(f"No pude calcular los archivos tocados desde la ronda anterior ({str(e)[:120]})")
-        return aplicar_criterio(hallazgos, criterio, tipo, pendientes, tocados)
+        pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
+        return aplicar_criterio(hallazgos, criterio, tipo, pendientes)
 
     def _reserva_revisor(self, revisor: str, usados: set[str], autor: str,
                          original: str | None = None) -> tuple[str | None, str]:

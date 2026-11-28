@@ -313,15 +313,19 @@ h = [{"gravedad": "bloqueante", "archivo": "a.py", "detalle": "x"},
      {"gravedad": "bloqueante", "archivo": "d.py", "detalle": "v", "como_reproducir": "z", "relacion": "regresion"},
      {"gravedad": "bloqueante", "archivo": "(pruebas)", "detalle": "rojo", "origen": "pruebas"},
      {"gravedad": "bloqueante", "archivo": "b.py", "detalle": "u", "como_reproducir": "z", "relacion": "pendiente"},
-     {"gravedad": "bloqueante", "archivo": "b.py", "detalle": "t", "como_reproducir": "z"}]
+     {"gravedad": "bloqueante", "archivo": "b.py", "detalle": "t", "como_reproducir": "z"},
+     {"gravedad": "bloqueante", "archivo": "e.py", "detalle": "s", "como_reproducir": "z", "relacion": "pendiente"}]
 import copy
-# b.py tiene un bloqueante de la ronda 1: su pendiente (declarado o sin relación) bloquea; uno «nuevo» en b.py, no.
-r = C.aplicar_criterio(copy.deepcopy(h), "normal", "regresiones", {"b.py"}, {"c.py"})
-assert [x["gravedad"] for x in r] == ["menor", "menor", "bloqueante", "menor", "bloqueante", "bloqueante", "bloqueante"], r
-assert r[0]["rebajado"] == C.REBAJA_SIN_REPRO and r[1]["rebajado"] == C.REBAJA_NUEVO and r[3]["rebajado"] == C.REBAJA_NUEVO, r
-r = C.aplicar_criterio(copy.deepcopy(h), "normal", "cambios", set(), None)
-assert [x["gravedad"] for x in r] == ["menor"] + ["bloqueante"] * 6, r
-assert C.aplicar_criterio(copy.deepcopy(h), "estricto", "regresiones", set(), set()) == h
+# b.py tiene un bloqueante de la ronda 1: su pendiente declarado bloquea; uno «nuevo» o sin relación en b.py, no.
+# Las regresiones bloquean en cualquier archivo (c.py y d.py); un «pendiente» de un archivo sin bloqueante previo, no.
+r = C.aplicar_criterio(copy.deepcopy(h), "normal", "regresiones", {"b.py"})
+assert [x["gravedad"] for x in r] == ["menor", "menor", "bloqueante", "bloqueante", "bloqueante", "bloqueante", "menor",
+                                      "menor"], r
+assert r[0]["rebajado"] == C.REBAJA_SIN_REPRO and r[1]["rebajado"] == C.REBAJA_NUEVO, r
+assert r[6]["rebajado"] == C.REBAJA_SIN_RELACION and r[7]["rebajado"] == C.REBAJA_NUEVO, r
+r = C.aplicar_criterio(copy.deepcopy(h), "normal", "cambios", set())
+assert [x["gravedad"] for x in r] == ["menor"] + ["bloqueante"] * 7, r
+assert C.aplicar_criterio(copy.deepcopy(h), "estricto", "regresiones", set()) == h
 # Tarjeta de flecos con muchos menores: están TODOS (31 cortos y 120 largos), sin pasar del límite de GitHub.
 import types
 for cuantos, largo in ((31, 50), (120, 2000)):

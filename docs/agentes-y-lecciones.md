@@ -63,9 +63,10 @@ una vista del tablero que la API de Projects no expone). El coordinador lo compr
 - Cada bloqueante debe traer **`como_reproducir`** (pasos de uso normal, o el criterio exacto, y qué se ve mal). Sin él,
   **cuenta como menor**.
 - Desde la ronda 2 (rondas de regresiones), el revisor indica la `relacion` de cada bloqueante: `pendiente`, `regresion`
-  o `nuevo`. Solo siguen bloqueando los **pendientes** (el archivo ya tenía un bloqueante en una ronda anterior del
-  ciclo) y las **regresiones** (marcadas así y en un archivo que las correcciones han tocado). Un bloqueante **nuevo**
-  cuenta como menor, aunque esté en un archivo que ya tenía un bloqueante en otra ronda. La ronda intensiva (`intensiva_cada`) sí puede abrir bloqueantes nuevos, con `como_reproducir`.
+  o `nuevo`. Solo siguen bloqueando los **pendientes** (marcados así y en un archivo que ya tenía un bloqueante en
+  una ronda anterior del ciclo) y las **regresiones** (marcadas así, en cualquier archivo: una corrección puede romper
+  a un consumidor que no edita). Un bloqueante **nuevo** cuenta como menor, aunque esté en un archivo que ya tenía un
+  bloqueante en otra ronda, y uno **sin `relacion`** también. La ronda intensiva (`intensiva_cada`) sí puede abrir bloqueantes nuevos, con `como_reproducir`.
 - Las pruebas en rojo bloquean siempre.
 - La PR lo dice: el comentario de la ronda marca cada uno con «el revisor lo marcó bloqueante; cuenta como menor:
   _motivo_», y la sección «Revisión entre agentes» indica el criterio y cuántos se han rebajado. Los rebajados no
