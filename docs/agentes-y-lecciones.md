@@ -83,8 +83,12 @@ los que no merecen arreglo y la pasa a To Do si quiere. La sección de la PR enl
 nada; con `"tarjeta_flecos": false`, tampoco. Una por tarea: rondas nuevas después no crean otra. Si GitHub falla al
 crearla, la tarea sigue (ya está aprobada) y el log lo dice.
 
+Sin la clave, `tarjeta_flecos` sigue al criterio que resulte (equipo.json con el `config.json` del proyecto encima):
+activada con `normal`, desactivada con `estricto`. Por eso `config.example.json` no la escribe: un `true` en
+`equipo.json` se impondría a un proyecto que solo cambie a `"criterio": "estricto"`. Escríbela solo para forzarla.
+
 ```json
-"revision": {"criterio": "normal", "tarjeta_flecos": true}
+"revision": {"criterio": "normal", "tarjeta_flecos": false}
 ```
 
 **Revisión previa obligatoria (p. ej. AcademIA)**, en el `config.json` del proyecto:

@@ -122,7 +122,6 @@
       "codex": "claude"
     },
     "senior": "claude",
-    "criterio": "normal",
-    "tarjeta_flecos": true
+    "criterio": "normal"
   }
 }

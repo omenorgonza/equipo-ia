@@ -302,6 +302,9 @@ PY
 python3 - <<'PY' && ok "criterio por defecto normal con flecos; estricto sin flecos salvo que se pidan; valores raros → normal" || mal "criterio: valores por defecto"
 import coordinador as C
 assert C.REVISION_DEFECTO["criterio"] == "normal" and "tarjeta_flecos" not in C.REVISION_DEFECTO
+import json
+# El ejemplo no fija tarjeta_flecos: va a equipo.json y se impondría a un proyecto con criterio estricto.
+assert "tarjeta_flecos" not in json.load(open("config.example.json"))["revision"]
 assert C.normalizar_criterio(" Estricto ") == "estricto" and C.normalizar_criterio("laxo") == "normal"
 assert C.normalizar_criterio(None) == "normal"
 h = [{"gravedad": "bloqueante", "archivo": "a.py", "detalle": "x"},
