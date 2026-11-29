@@ -516,7 +516,9 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 continue
             if not prs_ok or it["repo"].lower() in sin_prs:
                 # sin las PR abiertas de su repo el coordinador no arranca a ciegas: tampoco se anuncia 🟢
-                motivo = "🟡 en cola: no pude leer las PR abiertas para comprobar solapes; se comprueba en la próxima vuelta"
+                # el motivo empieza por el distintivo, como «🟡 en cola tras #N: …», y es lo que llega a Siguiente
+                motivo = ("🟡 en cola: sin comprobar solapes (no pude leer las PR abiertas de su repo); "
+                          "se comprueba en la próxima vuelta")
                 textos[_clave(it)] = motivo
                 distintivos[_clave(it)] = {"tipo": "en_cola", "texto": "🟡 en cola: sin comprobar solapes",
                                            "motivo": motivo, "tras": None}

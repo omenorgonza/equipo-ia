@@ -65,9 +65,10 @@ El equipo las coge en el orden de la cola (prioridad y antigüedad) y decide, pa
   sepas que los cambios no se pisan (por ejemplo, funciones distintas del mismo archivo); si al final chocan, la PR
   queda con Bloqueo por conflictos al integrar la otra (ver abajo). Mientras tanto ocupa sus archivos: las tarjetas
   que van detrás y los comparten esperan con 🟡 en cola tras ella.
-- **🟡 en cola: sin comprobar solapes**: GitHub no ha devuelto las PR abiertas. Ninguna tarjeta sin `orden:libre`
-  arranca a ciegas; se vuelve a comprobar en la próxima vuelta. Aun así, el campo Siguiente de las tarjetas de
-  To Do se actualiza con este aviso (el de las demás no se toca).
+- **🟡 en cola: sin comprobar solapes**: GitHub no ha devuelto las PR abiertas de su repo. Ninguna tarjeta de ese
+  repo sin `orden:libre` arranca a ciegas; se vuelve a comprobar en la próxima vuelta. Las de los demás repos se
+  comprueban con normalidad. Aun así, el campo Siguiente de las tarjetas de To Do se actualiza (con este aviso, su
+  distintivo o «reanudar» si tienen Bloqueo); el de las demás no se toca.
 - **🟡 espera dependencia #N**: su dependencia aún no está en Review ni integrada. El coordinador no la mira
   todavía, así que tampoco hace esperar a las que van detrás.
 
