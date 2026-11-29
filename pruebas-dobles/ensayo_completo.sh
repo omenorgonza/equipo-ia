@@ -1265,7 +1265,7 @@ assert "sin comprobar" in parcial["distintivos"][(R2.lower(), 30)]["texto"], par
 # Tablero.siguiente con el listado de R2 caído: escribe el distintivo de To Do de cada repo y también el
 # «reanudar» de una tarjeta de To Do recién bloqueada (no deja su viejo 🟢), sin tocar Review
 class TabDoble(T.Tablero):
-    def __init__(self): self.campos, self.escrito, self.gh_bin, self.env = {T.CAMPO_SIGUIENTE: {}}, {}, ["gh"], None
+    def __init__(self): self._campos, self.escrito, self.gh_bin, self.env = {T.CAMPO_SIGUIENTE: {}}, {}, ["gh"], None
     def poner_texto(self, item, campo, valor): self.escrito[item] = valor
 real = T.prs_abiertas
 def falso(repo, *a, **k):
