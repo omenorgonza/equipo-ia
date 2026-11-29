@@ -672,11 +672,24 @@ function htmlNodo(id, nombre, sub, estado, tareas, met) {
 function nodoAgente(a, papel) {
   const tareas = (a.tareas || []).filter(t => t.papel === papel);
   const estado = (a.por_papel || {})[papel] || "inactivo";
-  return htmlNodo(`${papel}:${a.nombre}`, a.nombre, a.modelo || a.proveedor || "", estado, tareas, textoMetricas(a));
+  // Si el mismo alias usa modelos distintos según el proyecto, cada modelo es un nodo: se indica el proyecto.
+  const sub = (a.modelo || a.proveedor || "") + (a.id !== a.nombre ? ` · ${(a.proyectos || []).join(", ")}` : "");
+  return htmlNodo(`${papel}:${a.id || a.nombre}`, a.nombre, sub, estado, tareas, textoMetricas(a));
+}
+// Resumen bajo el diagrama: solo lo que de verdad pasa (flechas activas, esperas de turno, pasos del coordinador).
+function resumenMotores(m) {
+  const activas = (m.flechas || []).filter(f => f.activa);
+  const tareas = m.tareas || [], coord = (m.coordinador || {}).tareas || [];
+  const partes = activas.map(f => `<b>${esc(f.de_nombre || f.de)} → ${esc(f.a_nombre || (f.a === "ci" ? "CI" : f.a))}${f.tipo === "revisa" ? " (revisor)" : ""}</b> ${esc((f.tareas || []).join(", "))}`);
+  const esperan = tareas.filter(t => t.motor && t.esperando_turno);
+  if (esperan.length) partes.push("esperan turno: " + esperan.map(t => `${esc(t.motor)} (${esc(t.papel || "")}) ${esc(t.proyecto)}#${t.numero}`).join(", "));
+  if (coord.length) partes.push("el coordinador hace sus pasos en " + coord.map(t => `${esc(t.proyecto)}#${t.numero} (${esc(t.paso)})`).join(", "));
+  if (partes.length) return "Ahora: " + partes.join(" · ");
+  return tareas.length ? "Tareas en curso, sin ningún modelo trabajando ahora mismo." : "Sin tareas en curso: todos inactivos.";
 }
 function pintarMotores(m) {
   const caja = document.getElementById("motores");
-  const por = Object.fromEntries((m.agentes || []).map(a => [a.nombre, a]));
+  const por = Object.fromEntries((m.agentes || []).map(a => [a.id || a.nombre, a]));
   const coord = m.coordinador || {estado: "inactivo", tareas: [], proyectos: []};
   const ci = m.ci || {estado: "inactivo", tareas: []};
   const autores = (m.autores || []).filter(n => por[n]), revisores = (m.revisores || []).filter(n => por[n]);
@@ -690,10 +703,7 @@ function pintarMotores(m) {
       ${revisores.map(n => nodoAgente(por[n], "revisor")).join("") || `<div class="vacio">Sin revisores</div>`}</div>
     <div class="columna"><h4>CI</h4>
       ${htmlNodo("ci", "CI", "checks de la PR", ci.estado, ci.tareas || [], "")}</div>`;
-  const activas = (m.flechas || []).filter(f => f.activa);
-  document.getElementById("motores-activas").innerHTML = activas.length
-    ? "Ahora: " + activas.map(f => `<b>${esc(f.de)} → ${esc(f.a === "ci" ? "CI" : f.a)}${f.tipo === "revisa" ? " (revisor)" : ""}</b> ${esc((f.tareas || []).join(", "))}`).join(" · ")
-    : (m.tareas || []).length ? "Ahora: el coordinador hace sus pasos (sin ningún modelo trabajando)" : "Sin tareas en curso: todos inactivos.";
+  document.getElementById("motores-activas").innerHTML = resumenMotores(m);
   dibujarFlechas(m);
 }
 // Flechas del diagrama: curvas SVG del borde derecho de un nodo al izquierdo del siguiente.

@@ -301,12 +301,16 @@ def estado_motores(solo: str | None = None) -> dict:
     `agentes`: todos los activos de los proyectos, con estado (trabajando / esperando / inactivo), sus tareas (papel,
     paso, minutos) y métricas; `flechas`: las aristas del diagrama, `activa` si ahora mismo pasa algo por ella."""
     nombres = [p for p in E.proyectos() if solo is None or p == solo]
-    agentes: dict[str, dict] = {}
-    revisa: dict[str, set[str]] = {}
+    # Un nodo por agente y modelo: el mismo alias con el mismo modelo en varios proyectos es un solo nodo, pero si
+    # «local» usa modelos distintos en dos proyectos, cada uno tiene su nodo (y sus métricas), para no atribuir el
+    # trabajo de un proyecto al modelo de otro.
+    vistos: dict[tuple, dict] = {}            # (proyecto, alias) → {"firma", "cfg", "url"}
+    revisa_cfg: list[tuple] = []              # (proyecto, autor, revisor) según revision.revisores
     tareas: list[dict] = []
     coordinadores, errores = [], []
     ahora = time.time()
     gpu = cacheado("nvidia-smi", 5, uso_gpu)
+    cfgs: dict[str, dict] = {}
     for nombre in nombres:
         try:
             cfg = E.cfg_proyecto(nombre)
@@ -316,20 +320,17 @@ def estado_motores(solo: str | None = None) -> dict:
         ags = cfg.get("agentes") if isinstance(cfg.get("agentes"), dict) else {}
         activos = C.agentes_activos(ags)
         url = cfg.get("ollama_url") or "http://127.0.0.1:11434"
+        cfgs[nombre] = {"agentes": ags, "url": url}
         cfg_rev = {"agentes": {n: a for n, a in ags.items() if isinstance(a, dict)},
                    "revision": C.fusionar(C.REVISION_DEFECTO, cfg.get("revision") or {})}
         for n in activos:
-            if n not in agentes:
-                a = ags[n]
-                agentes[n] = {"nombre": n, "proveedor": a.get("proveedor"), "modelo": a.get("modelo"),
-                              "proyectos": [], "tareas": [], "metricas": metricas_agente(a, url, gpu)}
-            agentes[n]["proyectos"].append(nombre)
+            vistos[(nombre, n)] = {"cfg": ags[n], "url": url}
             try:
                 r = C.revisor_de(cfg_rev, n)
             except Exception:  # noqa: BLE001 — revision mal escrita: sin flecha de revisión
                 r = None
             if r in activos:
-                revisa.setdefault(n, set()).add(r)
+                revisa_cfg.append((nombre, n, r))
         if E.coordinador_activo(nombre):
             coordinadores.append(nombre)
         for e in leer_progreso(nombre).values():
@@ -343,9 +344,48 @@ def estado_motores(solo: str | None = None) -> dict:
                  "ultima_linea": C.redactar(str(e.get("ultima_linea") or ""))[:200], **m}
             tareas.append(t)
     tareas.sort(key=lambda t: (t["proyecto"], t["numero"]))
+    # Un motor que trabaja sin estar activo en la configuración (p. ej. desactivado a mitad de tarea) también sale.
     for t in tareas:
-        if t["motor"] in agentes:
-            agentes[t["motor"]]["tareas"].append(t)
+        if t["motor"] and (t["proyecto"], t["motor"]) not in vistos and t["proyecto"] in cfgs:
+            a = cfgs[t["proyecto"]]["agentes"].get(t["motor"])
+            vistos[(t["proyecto"], t["motor"])] = {"cfg": a if isinstance(a, dict) else {}, "url": cfgs[t["proyecto"]]["url"]}
+
+    def firma(v: dict) -> tuple:
+        a = v["cfg"]
+        return tuple(None if x is None else str(x) for x in
+                     (a.get("proveedor"), a.get("modelo"), v["url"] if a.get("proveedor") == "ollama" else None))
+
+    firmas: dict[str, list[tuple]] = {}
+    for (proy, n), v in vistos.items():
+        if firma(v) not in firmas.setdefault(n, []):
+            firmas[n].append(firma(v))
+    agentes: dict[str, dict] = {}
+    nodo_de: dict[tuple, str] = {}           # (proyecto, alias) → id del nodo
+    clave_de: dict[tuple, str] = {}          # (alias, firma) → id del nodo
+    for (proy, n), v in vistos.items():
+        f = firma(v)
+        clave = clave_de.get((n, f))
+        if clave is None:
+            clave = n if len(firmas[n]) == 1 else f"{n}@{f[1] or f[0] or '?'}"
+            if clave in agentes:          # mismo modelo con otra URL de Ollama: se distingue por el proyecto
+                clave = f"{n}@{proy}"
+            clave_de[(n, f)] = clave
+            a = v["cfg"]
+            agentes[clave] = {"id": clave, "nombre": n, "proveedor": a.get("proveedor"), "modelo": a.get("modelo"),
+                              "proyectos": [], "tareas": [], "metricas": metricas_agente(a, v["url"], gpu)}
+        agentes[clave]["proyectos"].append(proy)
+        nodo_de[(proy, n)] = clave
+    revisa: dict[str, set[str]] = {}
+    for proy, n, r in revisa_cfg:
+        revisa.setdefault(nodo_de[(proy, n)], set()).add(nodo_de[(proy, r)])
+    for t in tareas:
+        t["nodo"] = nodo_de.get((t["proyecto"], t["motor"])) if t["motor"] else None
+        t["autor_nodo"] = nodo_de.get((t["proyecto"], t["autor"])) if isinstance(t["autor"], str) else None
+        if t["nodo"]:
+            agentes[t["nodo"]]["tareas"].append(t)
+        # Revisión en curso por un sustituto (Codex sin cuota → otro agente): su flecha y su nodo de revisor.
+        if t["papel"] == "revisor" and t["nodo"] and t["autor_nodo"]:
+            revisa.setdefault(t["autor_nodo"], set()).add(t["nodo"])
     for a in agentes.values():
         papeles: dict[str, str] = {}
         for t in a["tareas"]:
@@ -359,21 +399,28 @@ def estado_motores(solo: str | None = None) -> dict:
     en_ci = [t for t in tareas if t["motor"] is None and t["paso"] == "ci"]
     en_coord = [t for t in tareas if t["motor"] is None and t["paso"] != "ci"]
     flechas = []
-    for autor in agentes:
-        trabajo = [t for t in tareas if t["motor"] == autor and t["papel"] == "autor"]
-        flechas.append({"de": "coordinador", "a": autor, "tipo": "reparte", "activa": any(not t["esperando_turno"] for t in trabajo),
-                        "tareas": [f"{t['proyecto']}#{t['numero']}" for t in trabajo]})
+    def nombre_nodo(i: str) -> str:
+        return agentes[i]["nombre"] if i in agentes else i
+
+    def flecha(de: str, a: str, tipo: str, activa: bool, ts: list[dict]) -> dict:
+        return {"de": de, "a": a, "de_nombre": "coordinador" if de == "coordinador" else nombre_nodo(de),
+                "a_nombre": "CI" if a == "ci" else nombre_nodo(a), "tipo": tipo, "activa": activa,
+                "tareas": [f"{t['proyecto']}#{t['numero']}" for t in ts]}
+
+    for autor in agentes:   # `de` y `a` son ids de nodo (el alias, salvo que tenga varios modelos)
+        trabajo = [t for t in tareas if t["nodo"] == autor and t["papel"] == "autor"]
+        flechas.append(flecha("coordinador", autor, "reparte", any(not t["esperando_turno"] for t in trabajo), trabajo))
         for r in sorted(revisa.get(autor, ())):
-            rv = [t for t in tareas if t["motor"] == r and t["papel"] == "revisor" and t["autor"] == autor]
-            flechas.append({"de": autor, "a": r, "tipo": "revisa", "activa": any(not t["esperando_turno"] for t in rv),
-                            "tareas": [f"{t['proyecto']}#{t['numero']}" for t in rv]})
-        ci = [t for t in en_ci if t["autor"] == autor]
-        flechas.append({"de": autor, "a": "ci", "tipo": "ci", "activa": bool(ci),
-                        "tareas": [f"{t['proyecto']}#{t['numero']}" for t in ci]})
+            rv = [t for t in tareas if t["nodo"] == r and t["papel"] == "revisor" and t["autor_nodo"] == autor]
+            flechas.append(flecha(autor, r, "revisa", any(not t["esperando_turno"] for t in rv), rv))
+        ci = [t for t in en_ci if t["autor_nodo"] == autor]
+        flechas.append(flecha(autor, "ci", "ci", bool(ci), ci))
     revisores = sorted({r for rs in revisa.values() for r in rs}, key=list(agentes).index)
+    # El coordinador solo «trabaja» si tiene pasos propios en curso; arrancado con la cola vacía está inactivo
+    # (el subtítulo del nodo dice si está en marcha).
     return {"generado": C.ahora(), "proyectos": nombres, "agentes": list(agentes.values()),
             "autores": list(agentes), "revisores": revisores, "tareas": tareas, "flechas": flechas,
-            "coordinador": {"estado": "trabajando" if en_coord else "en marcha" if coordinadores else "inactivo",
+            "coordinador": {"estado": "trabajando" if en_coord else "inactivo", "en_marcha": bool(coordinadores),
                             "proyectos": coordinadores, "tareas": en_coord},
             "ci": {"estado": "trabajando" if en_ci else "inactivo", "tareas": en_ci},
             "gpu": gpu, "errores": errores}

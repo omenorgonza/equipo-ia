@@ -133,16 +133,22 @@ El botón **Motores** de la cabecera abre el diagrama del equipo, de izquierda a
 
 - **Autores**: todos los agentes activos de la configuración de los proyectos (`agentes` de `equipo.json` con lo que
   cambie cada `config.json`). **Revisores**: los que revisan a otro según `revision.revisores` (o el que elige el
-  coordinador si no está configurado). Un mismo agente puede salir en las dos columnas.
+  coordinador si no está configurado), y además cualquier agente que esté revisando ahora mismo aunque no sea el
+  revisor configurado (p. ej. el sustituto cuando Codex agota su cuota), con su flecha. Un mismo agente puede salir
+  en las dos columnas.
+- En la vista de todos los proyectos, un alias que usa **modelos distintos** según el proyecto (p. ej. «local» con
+  dos modelos de Ollama) sale como un nodo por modelo, con el proyecto al lado y sus propias métricas: el trabajo de
+  cada proyecto se atribuye a su modelo.
 - Cada nodo dice qué hace ahora: **rojo** = trabajando en ese papel, **ámbar** = esperando turno de su proveedor
   (`max_por_proveedor`), gris = inactivo. Debajo, sus tareas («demo#2 · paso revision-agentes · 3 min») y sus
   métricas.
 - Las **flechas** son coordinador → autor, autor → su revisor y autor → CI. La que está en uso ahora mismo (p. ej.
   claude → codex revisor mientras codex revisa una tarea de claude) se pinta en rojo, y bajo el diagrama sale la
   lista «Ahora: claude → codex (revisor) demo#2». El nodo CI se ilumina mientras alguna tarea espera sus checks; el
-  coordinador, mientras hace sus pasos (worktree, commit, push, PR…) sin ningún modelo trabajando.
-- Sin tareas en curso, todo sale inactivo: «Sin tareas en curso: todos inactivos.». La vista se refresca cada 5 s
-  mientras está abierta.
+  coordinador, solo mientras hace sus pasos (worktree, commit, push, PR…) sin ningún modelo trabajando. Las
+  tareas que esperan turno salen aparte («esperan turno: local (autor) demo#3»), sin atribuirlas al coordinador.
+- Sin tareas en curso, todo sale inactivo, también el coordinador aunque esté arrancado (su subtítulo dice «en
+  marcha»): «Sin tareas en curso: todos inactivos.». La vista se refresca cada 5 s mientras está abierta.
 
 **Métricas, solo las que se pueden medir:**
 
@@ -158,6 +164,7 @@ llamar al agente (autor, corrección o revisión). Las entradas de un coordinado
 igual: en el paso `agente` trabaja el autor de la tarea.
 
 API: `GET /api/motores` (todos los proyectos) o `GET /api/motores?proyecto=<nombre>`. Devuelve `agentes` (cada
-agente activo con `estado`, `por_papel`, `carga`, sus `tareas` con `papel`, `paso`, `minutos` y `autor`, y
-`metricas`), `autores`, `revisores`, `flechas` (`de`, `a`, `tipo`: `reparte` / `revisa` / `ci`, `activa` y sus
-`tareas`), `coordinador`, `ci`, `gpu` y `errores`.
+nodo con `id` —el alias, o `alias@modelo` si el alias tiene varios modelos—, `nombre`, `modelo`, `proyectos`,
+`estado`, `por_papel`, `carga`, sus `tareas` con `papel`, `paso`, `minutos` y `autor`, y `metricas`), `autores` y
+`revisores` (ids), `flechas` (`de`, `a` como ids, `de_nombre`, `a_nombre`, `tipo`: `reparte` / `revisa` / `ci`,
+`activa` y sus `tareas`), `coordinador` (`estado`, `en_marcha`, `proyectos`, `tareas`), `ci`, `gpu` y `errores`.

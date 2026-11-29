@@ -1941,7 +1941,7 @@ m = motores()
 por = {a["nombre"]: a for a in m["agentes"]}
 check(set(por) == {"claude", "codex", "local"} and all(a["estado"] == "inactivo" and not a["tareas"] for a in por.values())
       and not any(f["activa"] for f in m["flechas"]) and m["ci"]["estado"] == "inactivo"
-      and m["coordinador"]["estado"] != "trabajando" and not m["errores"] and not m["tareas"],
+      and m["coordinador"]["estado"] == "inactivo" and not m["errores"] and not m["tareas"],
       "motores sin tareas en curso: todos los agentes activos (y solo ellos) inactivos, sin flechas activas ni errores", m)
 # «claude autor de #1», «codex revisor de #2» (tarea de claude) y local esperando turno en #3.
 progreso([{"issue": 1, "agente": "claude", "paso": "agente", "motor": "claude", "papel": "autor", "esperando_turno": False},
@@ -1997,6 +1997,50 @@ check(mt["error"] and not mt["cargado"], "Ollama parado: aviso en la métrica, s
 # Entrada de un coordinador anterior (sin «motor»): en el paso agente trabaja el autor de la tarea.
 check(P.motor_de({"agente": "claude", "paso": "agente"}) == {"motor": "claude", "papel": "autor", "esperando_turno": False}
       and P.motor_de({"agente": "claude", "paso": "ci"})["motor"] is None, "progreso antiguo sin motor: compatible")
+# Coordinador arrancado (coordinador.lock con un pid vivo) y la cola vacía: su nodo también está inactivo.
+import shutil
+lock = "proyectos/demo/estado/coordinador.lock"
+lock_previo = open(lock).read() if os.path.exists(lock) else None
+otro = "proyectos/demo-motores-2"
+try:
+    open(lock, "w").write(json.dumps({"pid": os.getpid()}))
+    progreso([])
+    m = P.estado_motores("demo")
+    check(m["coordinador"]["estado"] == "inactivo" and m["coordinador"]["en_marcha"]
+          and all(a["estado"] == "inactivo" for a in m["agentes"]) and not any(f["activa"] for f in m["flechas"]),
+          "coordinador en marcha con la cola vacía: inactivo (en marcha solo en el subtítulo), como los demás", m["coordinador"])
+    # Sustituto: codex revisa a claude, pero la revisión de #5 la hace «local» (codex sin cuota). Su flecha y su nodo.
+    progreso([{"issue": 5, "agente": "claude", "paso": "revision-agentes", "motor": "local", "papel": "revisor",
+               "esperando_turno": False}])
+    m = P.estado_motores("demo")
+    fl = {(f["de"], f["a"]): f for f in m["flechas"]}
+    check(("claude", "local") in fl and fl[("claude", "local")]["activa"] and fl[("claude", "local")]["tareas"] == ["demo#5"]
+          and "local" in m["revisores"] and not fl[("claude", "codex")]["activa"],
+          "revisor sustituto (local revisa a claude): flecha activa y nodo en Revisores", m["flechas"])
+    # Vista global: «local» con modelos distintos en dos proyectos → un nodo por modelo; la tarea del segundo va con
+    # el modelo y las métricas del segundo.
+    os.makedirs(otro + "/estado", exist_ok=True)
+    c2 = json.loads(json.dumps(c)); c2["agentes"]["local"]["modelo"] = "ollama/otro-sim:3b"
+    json.dump(c2, open(otro + "/config.json", "w"), indent=2)
+    progreso([])
+    t = time.time()
+    json.dump({"pid": os.getpid(), "tareas": {"7": {"issue": 7, "agente": "local", "paso": "agente", "motor": "local",
+               "papel": "autor", "esperando_turno": False, "inicio_paso_ts": t}}}, open(otro + "/estado/progreso.json", "w"))
+    m = P.estado_motores()
+    nodos = [a for a in m["agentes"] if a["nombre"] == "local" and set(a["proyectos"]) & {"demo", "demo-motores-2"}]
+    n2 = next((a for a in nodos if "demo-motores-2" in a["proyectos"]), {})
+    n1 = next((a for a in nodos if "demo" in a["proyectos"]), {})
+    check(n1 and n2 and n1["id"] != n2["id"] and n2["modelo"] == "ollama/otro-sim:3b"
+          and n2["metricas"]["modelo"] == "otro-sim:3b" and not n2["metricas"]["cargado"]
+          and [x["numero"] for x in n2["tareas"]] == [7] and not n1["tareas"] and n1["metricas"]["cargado"]
+          and any(f["de"] == "coordinador" and f["a"] == n2["id"] and f["activa"] for f in m["flechas"]),
+          "vista global: un nodo por modelo de «local»; la tarea del segundo proyecto, con su modelo y sus métricas", nodos)
+finally:
+    shutil.rmtree(otro, ignore_errors=True)
+    if lock_previo is None:
+        os.path.exists(lock) and os.remove(lock)
+    else:
+        open(lock, "w").write(lock_previo)
 srv.shutdown()
 sys.exit(fallos)
 PY
@@ -2094,6 +2138,30 @@ kill $PANEL 2>/dev/null || true
 python3 -c "
 import re; h=open('panel.html').read(); open('$S.panel.js','w').write(re.search(r'<script>(.*)</script>', h, re.S).group(1))"
 if command -v node >/dev/null; then node --check "$S.panel.js" && ok "JavaScript del panel" || mal "JavaScript del panel"; fi
+if command -v node >/dev/null; then
+python3 - "$S.resumen-motores.js" <<'PY'
+import re, sys
+h = open("panel.html", encoding="utf-8").read()
+fn = lambda n: re.search(r"function " + n + r"\(.*?\n\}", h, re.S).group(0)
+open(sys.argv[1], "w").write(re.search(r"function esc\(s\).*", h).group(0) + "\n" + fn("resumenMotores") + r"""
+const assert = require("assert");
+// Solo una tarea esperando turno: el resumen no atribuye actividad al coordinador.
+let r = resumenMotores({flechas: [{de: "coordinador", a: "local", activa: false}], coordinador: {tareas: []},
+  tareas: [{proyecto: "demo", numero: 3, motor: "local", papel: "autor", esperando_turno: true, paso: "agente"}]});
+assert(r.includes("esperan turno") && r.includes("local") && !r.includes("coordinador"), r);
+r = resumenMotores({flechas: [], coordinador: {tareas: []}, tareas: []});
+assert(r === "Sin tareas en curso: todos inactivos.", r);
+r = resumenMotores({flechas: [], coordinador: {tareas: [{proyecto: "demo", numero: 9, paso: "pruebas"}]},
+  tareas: [{proyecto: "demo", numero: 9, motor: null, paso: "pruebas"}]});
+assert(r.includes("coordinador hace sus pasos en demo#9"), r);
+r = resumenMotores({flechas: [{de: "claude", a: "codex", de_nombre: "claude", a_nombre: "codex", tipo: "revisa", activa: true, tareas: ["demo#2"]}],
+  coordinador: {tareas: []}, tareas: [{proyecto: "demo", numero: 2, motor: "codex", papel: "revisor"}]});
+assert(r.includes("claude → codex (revisor)") && !r.includes("coordinador"), r);
+""")
+PY
+node "$S.resumen-motores.js" && ok "Motores: el resumen solo nombra al coordinador si tiene pasos en curso (esperas de turno aparte)" \
+  || mal "Motores: resumen bajo el diagrama"
+fi
 python3 - <<'PY' && ok "HTML del panel bien anidado" || mal "HTML del panel mal anidado (section/div/form)"
 from html.parser import HTMLParser
 class P(HTMLParser):
