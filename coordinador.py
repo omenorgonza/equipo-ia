@@ -1613,7 +1613,9 @@ def parsear_issue(cuerpo: str) -> dict:
 
 # «### Tarea de specs» (proyectos con SDD): `specs/<carpeta>/tasks.md#<ID>`. Tras las pruebas y antes del commit el
 # coordinador marca `- [ ] <ID>` → `- [x] <ID>` en ese archivo; esa línea no cuenta como cambio fuera de alcance.
-RE_SPECS = re.compile(r"^(specs/[A-Za-z0-9._-]+/tasks\.md)#([A-Za-z0-9][A-Za-z0-9._-]*)$")
+# El ID no puede terminar en punto: en «- [ ] T016. Crear…» el punto es de la frase, así que `T016.` no sería
+# distinguible de `T016` (y se marcaría una tarea creyendo marcar otra).
+RE_SPECS = re.compile(r"^(specs/[A-Za-z0-9._-]+/tasks\.md)#([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)$")
 
 
 def destino_specs(valor: str) -> tuple[str, str] | None:
@@ -1627,7 +1629,8 @@ def destino_specs(valor: str) -> tuple[str, str] | None:
 def _re_casilla(ident: str, hecha: bool) -> re.Pattern:
     marca = r"\[[xX]\]" if hecha else r"\[ \]"
     # Tras el ID no puede seguir otro carácter de ID (`T016` no casa con `T0160`, `T016-b` ni `T016.1`); un punto
-    # final de frase («T016. Crear…») sí vale. Mismo alfabeto que RE_SPECS, para que validar y buscar coincidan.
+    # final de frase («T016. Crear…») sí vale. Mismo alfabeto que RE_SPECS, para que validar y buscar coincidan; como
+    # ningún ID válido termina en punto, un ID más largo que empiece por `T016` nunca casa con `T016`.
     return re.compile(rf"^([ \t]*[-*+][ \t]+){marca}([ \t]+{re.escape(ident)})(?![A-Za-z0-9_-]|\.[A-Za-z0-9._-])",
                       re.M)
 
@@ -2837,6 +2840,7 @@ class Procesador:
                               "Revierte esos archivos en el worktree (o amplía 'Archivos permitidos') y ejecuta `reanudar`.",
                               culpa=True)
             self.git.run("add", "-A", cwd=wt)
+            entrada_specs = self.entrada_specs(wt, datos)  # tasks.md validado, antes de que corran las pruebas
             if datos["prueba"] == "ci":
                 resultado_pruebas = (f"Juez: **CI del proyecto** (checks requeridos: "
                                      f"{', '.join(self.cfg['ci']['checks'])}). La PR se abre como borrador y pasa a "
@@ -2845,7 +2849,7 @@ class Procesador:
                 resultado_pruebas = "Pruebas locales ejecutadas en cada ronda: ver «Revisión entre agentes»."
             else:
                 resultado_pruebas = self.pruebas(numero, wt, datos["prueba"])  # culpa solo si quedan en rojo
-            specs = self.marcar_specs(numero, wt, datos, commit)  # pruebas verificadas: la casilla entra en este commit
+            specs = self.marcar_specs(numero, wt, datos, commit, entrada_specs)  # pruebas verificadas: la casilla entra en este commit
             diff = self.git.run("diff", "--cached", "--stat", commit, cwd=wt, comprobar=False)
             diff_full = self.git.run("diff", "--cached", commit, cwd=wt, comprobar=False)
             self._log_archivo(numero, "diff", diff_full)
@@ -3112,12 +3116,23 @@ class Procesador:
         b = self._git_bytes(wt, "show", f"{commit}:{ruta}")
         return None if b is None else b.decode("latin-1")
 
-    def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str) -> dict | None:
+    def _indice_crudo(self, wt: Path, ruta: str) -> bytes | None:
+        """Entradas de `ruta` en el índice tal cual (`ls-files -s -z`; b"" si no está), o None si git falla."""
+        return self._git_bytes(wt, "ls-files", "-s", "-z", "--", ruta)
+
+    def entrada_specs(self, wt: Path, datos: dict) -> bytes | None:
+        """Instantánea del tasks.md de «### Tarea de specs» en el índice recién validado, antes de las pruebas."""
+        dest = destino_specs(datos.get("specs") or "")
+        return self._indice_crudo(wt, dest[0]) if dest else None
+
+    def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str, entrada: bytes | None) -> dict | None:
         """Tras las pruebas y antes del commit: `- [ ] <ID>` → `- [x] <ID>` en el tasks.md de «### Tarea de specs».
-        Parte de la versión del índice (la que pasó la validación de alcance, antes de las pruebas) y escribe en el
-        índice solo ese blob marcado, con el mismo modo: lo que las pruebas cambien en el worktree no entra en el
-        commit. Trabaja sobre bytes (latin-1), así que no altera nada más del archivo sea cual sea su codificación.
-        Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR. None sin la sección."""
+        Parte de `entrada`, la instantánea del índice tomada tras la validación de alcance y antes de las pruebas, y
+        deja en el índice ese blob (marcado o no) con el mismo modo: lo que las pruebas escriban o añadan con
+        `git add` en tasks.md no entra en el commit. Después copia esa versión al worktree (`checkout-index`), para
+        que el worktree quede igual que el commit. Trabaja sobre bytes (latin-1), así que no altera nada más del
+        archivo sea cual sea su codificación. Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR.
+        None sin la sección."""
         valor = datos.get("specs") or ""
         if not valor:
             return None
@@ -3127,23 +3142,33 @@ class Procesador:
             return {"valor": valor, "resultado": "formato-no-valido"}
         ruta, ident = dest
         info = {"valor": valor, "ruta": ruta, "id": ident}
-        linea = (self._git_bytes(wt, "ls-files", "-s", "-z", "--", ruta) or b"").split(b"\0")[0].decode("latin-1")
-        partes = linea.split("\t", 1)[0].split()
+        partes = (entrada or b"").split(b"\0")[0].decode("latin-1").split("\t", 1)[0].split()
         contenido = None
-        if len(partes) == 3 and partes[0] in ("100644", "100755") and partes[2] == "0":
+        if len(partes) == 3 and partes[0] in ("100644", "100755") and partes[2] == "0" \
+                and re.fullmatch(r"[0-9a-f]{40,64}", partes[1]):
             contenido = self._git_bytes(wt, "cat-file", "blob", partes[1])
         if contenido is None:
+            if entrada is not None and self._indice_crudo(wt, ruta) != entrada:
+                # las pruebas han tocado su entrada del índice: vuelve a la validada (o sale, si no estaba)
+                if entrada:
+                    self._git_bytes(wt, "update-index", "-z", "--index-info", entrada=entrada)
+                else:
+                    self._git_bytes(wt, "update-index", "--force-remove", "--", ruta)
             log(f"#{numero}: {ruta} no está en el índice como archivo normal; la casilla {ident} queda sin marcar")
             return {**info, "resultado": "sin-archivo"}
+        modo, sha = partes[0], partes[1]
         nuevo, resultado = marcar_casilla(contenido.decode("latin-1"), ident)
         if resultado == "marcada":
             sha = (self._git_bytes(wt, "hash-object", "-w", "--no-filters", "--stdin",
                                    entrada=nuevo.encode("latin-1")) or b"").decode("ascii", "replace").strip()
-            if not re.fullmatch(r"[0-9a-f]{40,64}", sha) or self._git_bytes(
-                    wt, "update-index", "--cacheinfo", f"{partes[0]},{sha},{ruta}") is None:
-                log(f"#{numero}: no se pudo escribir la casilla {ident} de {ruta} en el índice")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", sha) or self._git_bytes(
+                wt, "update-index", "--cacheinfo", f"{modo},{sha},{ruta}") is None:
+            log(f"#{numero}: no se pudo escribir la casilla {ident} de {ruta} en el índice")
+            if resultado == "marcada":
                 return {**info, "resultado": "error-indice"}
-        elif resultado == "ya-marcada":
+        elif self._git_bytes(wt, "checkout-index", "-f", "--", ruta) is None:
+            log(f"#{numero}: no se pudo copiar {ruta} del índice al worktree (el commit sí lleva la casilla)")
+        if resultado == "ya-marcada":
             base = self._texto_en_base(wt, commit, ruta)
             if base is not None and marcar_casilla(base, ident)[1] == "marcada":
                 resultado = "marcada"  # la marcó un intento anterior (o el agente) sobre una base sin marcar

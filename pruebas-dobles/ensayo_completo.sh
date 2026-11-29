@@ -214,6 +214,11 @@ assert cambios == ["-- [ ] T016 Crear el hogar", "+- [x] T016 Crear el hogar"], 
 final = git("show", f"{rama}:{t}")
 assert "- [ ] T0160 Casi el mismo ID" in final and "- [ ] T017 Invitar" in final and "- [x] T015 Ya hecha" in final, final
 assert "### Tarea de specs" in cuerpo and "Casilla `specs/001-hogar/tasks.md#T016` marcada" in cuerpo, cuerpo
+# el worktree queda igual que el commit: la casilla marcada y sin un cambio local que la revierta
+wt = f"proyectos/demo/worktrees/issue-{os.environ['NSA']}"
+assert open(f"{wt}/{t}", encoding="utf-8").read() == final, open(f"{wt}/{t}").read()
+assert subprocess.run(["git", "-C", wt, "status", "--porcelain", "--", t], capture_output=True, text=True,
+                      check=True).stdout == ""
 # B: sin la sección. tasks.md intacto y la PR sin la sección.
 rama, cuerpo, issue = datos("NSB")
 assert "Tarea de specs" not in issue and "Tarea de specs" not in cuerpo, (issue, cuerpo)
@@ -240,12 +245,18 @@ assert C.parsear_issue("### Objetivo\n\nx\n")["specs"] == ""
 assert C.parsear_issue("### Tarea de specs\n\n_No response_\n")["specs"] == ""
 assert C.parsear_issue("### Tarea de specs\n\n`specs/a/tasks.md#T9`\n")["specs"] == "specs/a/tasks.md#T9"
 assert C.seccion_specs(None) == ""
-# el punto forma parte del ID (RE_SPECS lo admite): T016 no casa con T016.1, pero sí con «T016. Crear…»
+# el punto interior forma parte del ID (RE_SPECS lo admite): T016 no casa con T016.1, pero sí con «T016. Crear…»;
+# un ID no puede terminar en punto, así que «T016.» nunca es otro ID que se confunda con T016
 assert C.marcar_casilla("- [ ] T016.1 Crear el hogar\n", "T016") == ("- [ ] T016.1 Crear el hogar\n", "no-encontrada")
 assert C.marcar_casilla("- [ ] T016.1 a\n- [ ] T016. b\n", "T016") == ("- [ ] T016.1 a\n- [x] T016. b\n", "marcada")
 assert C.marcar_casilla("- [ ] T016.1 a\n", "T016.1")[1] == "marcada"
+assert C.marcar_casilla("- [ ] T016..1 a\n", "T016")[1] == "no-encontrada"
+for malo in ("specs/a/tasks.md#T016.", "specs/a/tasks.md#T016..", "specs/a/tasks.md#."):
+    assert C.destino_specs(malo) is None, malo
+assert C.destino_specs("specs/a/tasks.md#T016.1") == ("specs/a/tasks.md", "T016.1")
+assert C.destino_specs("specs/a/tasks.md#T-1_b") == ("specs/a/tasks.md", "T-1_b")
 PY
-python3 - <<'PY' && ok "marcar_specs: parte del índice validado (no del worktree tras las pruebas), respeta bytes no UTF-8 y el modo; el bit ejecutable cuenta como fuera de alcance" \
+python3 - <<'PY' && ok "marcar_specs: parte del índice validado (ni el worktree ni el git add de las pruebas entran), deja el worktree igual que el commit, respeta bytes no UTF-8 y el modo; el bit ejecutable cuenta como fuera de alcance" \
   || mal "marcar_specs / _solo_casilla_specs: índice, codificación o modo"
 import os, subprocess, sys, tempfile
 from pathlib import Path
@@ -261,16 +272,29 @@ t.write_bytes(original); g("add", "-A"); g("commit", "-qm", "base")
 base = g("rev-parse", "HEAD").decode().strip()
 P = object.__new__(C.Procesador); P.cfg = {"git_bin": ["git"]}
 datos = {"specs": "specs/001-hogar/tasks.md#T016"}
-# 1) codificación: solo cambia el espacio de la casilla; la «ó» en cp1252 (0xF3) sigue igual
-r = P.marcar_specs(12, wt, datos, base)
+# 1) codificación: solo cambia el espacio de la casilla; la «ó» en cp1252 (0xF3) sigue igual. El worktree queda
+#    igual que el índice (y que el commit): sin cambios locales que reviertan la casilla
+r = P.marcar_specs(12, wt, datos, base, P.entrada_specs(wt, datos))
 assert r["resultado"] == "marcada", r
 esperado = original.replace(b"- [ ] T016", b"- [x] T016")
 assert g("show", ":specs/001-hogar/tasks.md") == esperado, g("show", ":specs/001-hogar/tasks.md")
-# 2) una prueba que reescribe tasks.md en el worktree tras la validación: su cambio no entra en el índice
+assert t.read_bytes() == esperado, t.read_bytes()
+assert g("diff", "--", "specs/001-hogar/tasks.md") == b""
+g("commit", "-qm", "tarea"); assert g("status", "--porcelain") == b"", g("status", "--porcelain")
+# 2) una prueba que reescribe tasks.md y lo añade con `git add` tras la validación: su cambio no entra en el índice
 g("reset", "-q", "--hard", base)
-t.write_bytes(original + b"- [ ] T099 la prueba\r\n")
-assert P.marcar_specs(12, wt, datos, base)["resultado"] == "marcada"
+entrada = P.entrada_specs(wt, datos)  # instantánea del índice validado, antes de las pruebas
+t.write_bytes(original + b"- [ ] T099 la prueba\r\n"); g("add", "--", "specs/001-hogar/tasks.md")
+assert P.marcar_specs(12, wt, datos, base, entrada)["resultado"] == "marcada"
 assert g("show", ":specs/001-hogar/tasks.md") == esperado and b"T099" not in g("show", ":specs/001-hogar/tasks.md")
+assert t.read_bytes() == esperado
+# 2 bis) igual, con un ID ausente: la versión de la prueba también sale del índice
+g("reset", "-q", "--hard", base)
+d999 = {"specs": "specs/001-hogar/tasks.md#T999"}
+entrada = P.entrada_specs(wt, d999)
+t.write_bytes(original + b"- [ ] T099 la prueba\r\n"); g("add", "--", "specs/001-hogar/tasks.md")
+assert P.marcar_specs(12, wt, d999, base, entrada)["resultado"] == "no-encontrada"
+assert g("show", ":specs/001-hogar/tasks.md") == original
 # 3) _solo_casilla_specs: la casilla sola vale; casilla + bit ejecutable, no
 g("reset", "-q", "--hard", base)
 t.write_bytes(esperado)
@@ -282,7 +306,7 @@ os.chmod(t, 0o644)
 # 4) T016.1 no es T016: no se marca y el resultado es el aviso de ID ausente
 g("reset", "-q", "--hard", base)
 t.write_bytes(b"- [ ] T016.1 Crear el hogar\n"); g("add", "-A")
-assert P.marcar_specs(12, wt, datos, base)["resultado"] == "no-encontrada"
+assert P.marcar_specs(12, wt, datos, base, P.entrada_specs(wt, datos))["resultado"] == "no-encontrada"
 assert g("show", ":specs/001-hogar/tasks.md") == b"- [ ] T016.1 Crear el hogar\n"
 PY
 
