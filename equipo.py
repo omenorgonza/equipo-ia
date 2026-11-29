@@ -417,8 +417,9 @@ def crear_etiquetas(repo: str, colores: dict) -> list[str]:
 
 def variable_autores(repo: str, autores: list | None) -> str | None:
     """Deja la variable AUTORES_AUTORIZADOS de `repo` igual que la configuración: con autores, la guarda; sin
-    ellos, la borra (si quedara la anterior, el workflow seguiría dando permiso a autores ya retirados). Devuelve
-    None si quedó bien, o el motivo del fallo."""
+    ellos, la borra (si quedara la anterior, el workflow seguiría dando permiso a autores ya retirados). Si el borrado
+    falla, solo se acepta como «ya no existía» cuando el listado de variables lo confirma. Devuelve None si quedó
+    bien, o el motivo del fallo."""
     autores = list(dict.fromkeys(a.strip() for a in (autores or []) if isinstance(a, str) and a.strip()))
     if autores:
         r = C.ejecutar(gh_bin() + ["variable", "set", "AUTORES_AUTORIZADOS", "--repo", repo,
@@ -428,9 +429,15 @@ def variable_autores(repo: str, autores: list | None) -> str | None:
         r = C.ejecutar(gh_bin() + ["variable", "delete", "AUTORES_AUTORIZADOS", "--repo", repo],
                        cwd=LAB, timeout=300)
         accion = "no se pudo borrar"
-        texto = (r.stderr or "") + (r.stdout or "")
-        if r.returncode != 0 and ("404" in texto or "not found" in texto.lower()):
-            return None  # no existía: el workflow ya usa al dueño del repo
+        if r.returncode != 0:
+            # Un 404 no prueba que la variable no exista: GitHub también lo devuelve sin permiso para verla.
+            # Solo se da por borrada si el listado de variables responde bien y no la incluye.
+            lista = C.ejecutar(gh_bin() + ["variable", "list", "--repo", repo, "--json", "name",
+                                           "--jq", ".[].name"], cwd=LAB, timeout=300)
+            if lista.returncode == 0 and "AUTORES_AUTORIZADOS" not in (lista.stdout or "").split():
+                return None  # no existe: el workflow ya usa al dueño del repo
+            if lista.returncode != 0:
+                accion = "no se pudo borrar ni comprobar que ya no exista"
     if r.returncode == 0:
         return None
     motivo = (r.stderr or r.stdout or "").strip().splitlines()
