@@ -415,11 +415,44 @@ def crear_etiquetas(repo: str, colores: dict) -> list[str]:
     return fallidas
 
 
+def variable_autores(repo: str, autores: list | None) -> str | None:
+    """Deja la variable AUTORES_AUTORIZADOS de `repo` igual que la configuración: con autores, la guarda; sin
+    ellos, la borra (si quedara la anterior, el workflow seguiría dando permiso a autores ya retirados). Si el borrado
+    falla, solo se acepta como «ya no existía» cuando el listado de variables lo confirma. Devuelve None si quedó
+    bien, o el motivo del fallo."""
+    autores = list(dict.fromkeys(a.strip() for a in (autores or []) if isinstance(a, str) and a.strip()))
+    if autores:
+        r = C.ejecutar(gh_bin() + ["variable", "set", "AUTORES_AUTORIZADOS", "--repo", repo,
+                                   "--body", ",".join(autores)], cwd=LAB, timeout=300)
+        accion = "no se pudo guardar"
+    else:
+        r = C.ejecutar(gh_bin() + ["variable", "delete", "AUTORES_AUTORIZADOS", "--repo", repo],
+                       cwd=LAB, timeout=300)
+        accion = "no se pudo borrar"
+        if r.returncode != 0:
+            # Un 404 no prueba que la variable no exista: GitHub también lo devuelve sin permiso para verla.
+            # Solo se da por borrada si el listado de variables responde bien y no la incluye.
+            lista = C.ejecutar(gh_bin() + ["variable", "list", "--repo", repo, "--json", "name",
+                                           "--jq", ".[].name"], cwd=LAB, timeout=300)
+            if lista.returncode == 0 and "AUTORES_AUTORIZADOS" not in (lista.stdout or "").split():
+                return None  # no existe: el workflow ya usa al dueño del repo
+            if lista.returncode != 0:
+                accion = "no se pudo borrar ni comprobar que ya no exista"
+    if r.returncode == 0:
+        return None
+    motivo = (r.stderr or r.stdout or "").strip().splitlines()
+    return f"{accion} ({(motivo[-1] if motivo else f'código {r.returncode}')[:200]})"
+
+
 def preparar_github(repo: str, tablero: dict, simulado: bool, agentes: dict | None = None,
-                    fallidas: list | None = None) -> list[str]:
+                    fallidas: list | None = None, autores: list | None = None,
+                    fallidas_variables: list | None = None) -> list[str]:
     """Etiquetas, variables, Dependabot y comprobación del secreto. Devuelve pendientes para Óscar.
     `agentes`: los del proyecto (equipo.json con su config.json encima); sin ellos, los de equipo.json.
-    `fallidas`: si se pasa, se le añaden las etiquetas que GitHub rechazó (permisos, red…)."""
+    `fallidas`: si se pasa, se le añaden las etiquetas que GitHub rechazó (permisos, red…).
+    `autores`: quién puede mover tarjetas con etiquetas (variable AUTORES_AUTORIZADOS de tablero-issue.yml);
+    sin ellos se borra la variable y el workflow usa al dueño del repo.
+    `fallidas_variables`: si se pasa, se le añade el error al guardar o borrar AUTORES_AUTORIZADOS."""
     pendientes = []
     colores = colores_etiquetas(equipo_cfg().get("agentes") if agentes is None else agentes)
     malas = crear_etiquetas(repo, colores)
@@ -433,6 +466,13 @@ def preparar_github(repo: str, tablero: dict, simulado: bool, agentes: dict | No
     gh("api", "-X", "PUT", f"repos/{repo}/vulnerability-alerts", comprobar=False)
     gh("variable", "set", "TABLERO_OWNER", "--repo", repo, "--body", tablero["owner"], comprobar=False)
     gh("variable", "set", "TABLERO_NUMERO", "--repo", repo, "--body", str(tablero["numero"]), comprobar=False)
+    error = variable_autores(repo, autores)
+    if error:
+        pendientes.append(f"Variable AUTORES_AUTORIZADOS de {repo}: {error}. Hasta corregirlo, el workflow puede "
+                          "aceptar o rechazar etiquetas con una lista de autores que no es la del config.json "
+                          "(repite `preparar` con permiso para gestionar las variables de Actions)")
+        if fallidas_variables is not None:
+            fallidas_variables.append(f"{repo}: {error}")
     secretos = gh("api", f"repos/{repo}/actions/secrets", "--jq", ".secrets[].name", comprobar=False)
     if "TABLERO_TOKEN" not in secretos.split():
         pendientes.append(f"Guardar el secreto TABLERO_TOKEN en {repo}")
@@ -568,7 +608,9 @@ def crear_proyecto(nombre: str, repos: list[str], crear_repos: bool, stack: str,
             guardar_cfg_proyecto(nombre, {"ci": {"checks": ci["checks"], "timeout_s": 2400, "intervalo_s": 20}})
             git("fetch", "origin", cwd=clon, comprobar=False)
             git("remote", "set-head", "origin", "--auto", cwd=clon, comprobar=False)
-        pendientes += preparar_github(repo, tablero, simulado, cfg_proyecto(nombre).get("agentes"))
+        cfg_p = cfg_proyecto(nombre)
+        pendientes += preparar_github(repo, tablero, simulado, cfg_p.get("agentes"),
+                                      autores=cfg_p.get("autores_autorizados") or [cfg_p.get("autor_autorizado")])
 
     if not plantilla:
         pendientes.append(f"Crear las vistas «Tablero» y «Planning» en {tablero.get('url')}")
@@ -587,9 +629,12 @@ def preparar_proyecto(nombre: str, log=print) -> list[str]:
     repos = [r for r in (cfg.get("repos") or [cfg.get("repo")]) if r]
     pendientes: list[str] = []
     con_error: list[str] = []
+    variables_mal: list[str] = []
     for repo in repos:
         fallidas: list[str] = []
-        pendientes += preparar_github(repo, tablero, bool(cfg.get("simular_actions")), cfg.get("agentes"), fallidas)
+        pendientes += preparar_github(repo, tablero, bool(cfg.get("simular_actions")), cfg.get("agentes"), fallidas,
+                                      autores=cfg.get("autores_autorizados") or [cfg.get("autor_autorizado")],
+                                      fallidas_variables=variables_mal)
         if fallidas:
             con_error.append(repo)
             log(f"⚠ {repo}: GitHub rechazó {len(fallidas)} etiqueta(s):\n    " + "\n    ".join(fallidas))
@@ -607,9 +652,16 @@ def preparar_proyecto(nombre: str, log=print) -> list[str]:
     except Exception as e:  # noqa: BLE001 — sin el campo, el agente se sigue cambiando con la etiqueta
         pendientes.append(f"Campo {T.CAMPO_AGENTE} del tablero: {str(e)[:200]} (repite `preparar` cuando se pueda)")
     log("Pendiente para Óscar:\n  - " + "\n  - ".join(pendientes) if pendientes else "Nada pendiente.")
+    for v in variables_mal:
+        log(f"⚠ Variable AUTORES_AUTORIZADOS de {v}")
     if con_error:
         raise RuntimeError(f"preparar: faltan etiquetas en {', '.join(con_error)} (detalles arriba). Sin la etiqueta "
                            "de un agente, sus tareas no se pueden asignar: revisa los permisos del token de gh")
+    if variables_mal:
+        raise RuntimeError("preparar: la variable AUTORES_AUTORIZADOS no quedó como en el config.json en "
+                           f"{', '.join(v.split(':')[0] for v in variables_mal)} (detalles arriba). Hasta corregirlo, "
+                           "mover tarjetas con etiquetas usa una lista de autores equivocada: revisa los permisos "
+                           "del token de gh sobre las variables de Actions")
     return pendientes
 
 

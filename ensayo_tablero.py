@@ -10,6 +10,8 @@
   remoto            Workflow con el coordinador parado: crea/actualiza la propuesta y deja registro;
                     al volver, el coordinador recoge lo que Óscar autorice.
   pro               Despliegue fallido, correcto, movimiento manual y reversión.
+  mover-por-etiqueta  `estado:todo` / `prioridad:p0` en issues existentes: autorizado mueve y cambia la
+                    prioridad; otro usuario no mueve nada; Doing no se mueve. La etiqueta se quita y se comenta.
   todos             Todo en orden.
 
 En modo real (por defecto) los pasos de GitHub Actions se disparan con `gh workflow run` y se espera
@@ -195,6 +197,69 @@ def cmd_issue_al_tablero(_a) -> None:
     anotar("issue-al-tablero", "simulado" if simulado else "verificado",
            a.get("estado") == T.PLANNING and a.get("prioridad") == "P1 alta" and b.get("estado") == T.TODO,
            f"suelta #{suelta}: {a.get('estado')}/{a.get('prioridad')}; colocada #{colocada}: {b.get('estado')}")
+
+
+def cmd_mover_por_etiqueta(_a) -> None:
+    """Etiquetas en issues ya existentes (tablero-issue.yml, `labeled`): un autor autorizado mueve de Planning a
+    To Do y cambia la prioridad; otro usuario no mueve nada; una tarjeta en Doing no se mueve. La etiqueta se
+    quita siempre y queda un comentario."""
+    cfg, t = cfg_y_tablero()
+    simulado = bool(cfg.get("simular_actions"))
+    autorizados = [x for x in cfg.get("autores_autorizados") or [] if x] or [cfg["repo"].split("/")[0].lower()]
+    yo = autorizados[0]
+
+    def suelta(titulo: str, estado: str) -> int:
+        n = int(gh(cfg, "issue", "create", "--repo", cfg["repo"], "--title", titulo, "--body-file", "-",
+                   stdin_text="Tarjeta para el ensayo de mover por etiqueta.").strip().rstrip("/").split("/")[-1])
+        nodo = json.loads(gh(cfg, "issue", "view", str(n), "--repo", cfg["repo"], "--json", "id"))["id"]
+        t.mover(t.anadir(nodo), estado)
+        return n
+
+    def vista(n: int) -> dict:
+        v = json.loads(gh(cfg, "issue", "view", str(n), "--repo", cfg["repo"], "--json", "labels,comments"))
+        return {"etiquetas": [l["name"] for l in v.get("labels", [])], "comentarios": [c["body"] for c in v.get("comments", [])]}
+
+    def etiquetar(n: int, etiqueta: str, autor: str) -> dict:
+        antes = len(vista(n)["comentarios"])
+        gh(cfg, "issue", "edit", str(n), "--repo", cfg["repo"], "--add-label", etiqueta)
+        if simulado:
+            accion(cfg, "tablero-issue.yml", ["sincronizar.py", "issue-etiquetada", "--issue", str(n), "--etiqueta",
+                                              etiqueta, "--autor", autor],
+                   env_extra={"AUTORES_AUTORIZADOS": ",".join(autorizados)})
+        else:  # en real, el workflow se dispara solo al poner la etiqueta
+            for _ in range(36):
+                v = vista(n)
+                if etiqueta not in v["etiquetas"] and len(v["comentarios"]) > antes:
+                    break
+                time.sleep(5)
+        v = vista(n)
+        return {"quitada": etiqueta not in v["etiquetas"], "comentario": (v["comentarios"][antes:] or [""])[-1],
+                **{k: item(t, cfg, n).get(k) for k in ("estado", "prioridad")}}
+
+    a = suelta("Mover por etiqueta: autorizado", T.PLANNING)
+    b = suelta("Mover por etiqueta: no autorizado", T.PLANNING)
+    c = suelta("Mover por etiqueta: ya en Doing", T.DOING)
+    ra = etiquetar(a, "estado:todo", yo)
+    rp = etiquetar(a, "prioridad:p0", yo)
+    if simulado:
+        rb = etiquetar(b, "estado:todo", "intruso-ensayo")
+    rc = etiquetar(c, "estado:todo", yo)
+    ok_a = ra["estado"] == T.TODO and ra["quitada"] and f"Movida a {T.TODO} por etiqueta · {yo}" in ra["comentario"]
+    ok_p = rp["prioridad"] == "P0 urgente" and rp["quitada"] and "P0 urgente" in rp["comentario"]
+    ok_c = rc["estado"] == T.DOING and rc["quitada"] and "No se mueve" in rc["comentario"]
+    detalle = (f"autorizado #{a}: Planning → {ra['estado']}, etiqueta quitada={ra['quitada']}, «{ra['comentario']}»; "
+               f"prioridad:p0 → {rp['prioridad']}, quitada={rp['quitada']}; "
+               f"Doing #{c}: → {rc['estado']}, quitada={rc['quitada']}, «{rc['comentario'][:60]}»")
+    if simulado:
+        ok_b = rb["estado"] == T.PLANNING and rb["quitada"] and "ignorada" in rb["comentario"]
+        detalle += f"; no autorizado #{b}: → {rb['estado']}, quitada={rb['quitada']}, «{rb['comentario'][:60]}»"
+    else:
+        ok_b = True
+        anotar("mover-por-etiqueta-no-autorizado", "pendiente", True,
+               "Necesita una segunda cuenta: pon `estado:todo` desde ella y comprueba que no mueve, quita y comenta")
+    anotar("mover-por-etiqueta", "simulado" if simulado else "verificado", ok_a and ok_p and ok_b and ok_c, detalle)
+    for n in (a, b, c):  # fuera de la cola: los ensayos y ciclos siguientes no deben tomarlas
+        t.mover(item(t, cfg, n)["item_id"], T.BACKLOG)
 
 
 def cmd_bloqueo(_a) -> None:
@@ -397,7 +462,8 @@ def simular_merge(cfg, f) -> None:
 
 
 def cmd_todos(a) -> None:
-    for fn in (cmd_prioridad, cmd_issue_al_tablero, cmd_bloqueo, cmd_reinicio, cmd_aviso_duplicado, cmd_aviso_critico, cmd_remoto, cmd_pro):
+    for fn in (cmd_prioridad, cmd_issue_al_tablero, cmd_bloqueo, cmd_reinicio, cmd_aviso_duplicado, cmd_aviso_critico, cmd_remoto, cmd_pro,
+               cmd_mover_por_etiqueta):
         fn(a)
     print("\nResumen:")
     for k, v in json.loads(RES.read_text(encoding="utf-8")).items():
@@ -409,7 +475,8 @@ def main() -> None:
     sp = p.add_subparsers(dest="cmd", required=True)
     for nombre, fn in [("instalar-github", cmd_instalar_github), ("prioridad", cmd_prioridad),
                        ("issue-al-tablero", cmd_issue_al_tablero), ("bloqueo", cmd_bloqueo),
-                       ("reinicio", cmd_reinicio), ("aviso-duplicado", cmd_aviso_duplicado),
+                       ("reinicio", cmd_reinicio), ("mover-por-etiqueta", cmd_mover_por_etiqueta),
+("aviso-duplicado", cmd_aviso_duplicado),
                        ("aviso-critico", cmd_aviso_critico), ("remoto", cmd_remoto), ("pro", cmd_pro), ("todos", cmd_todos)]:
         x = sp.add_parser(nombre)
         x.add_argument("--si", action="store_true", help="No pedir confirmación antes de integrar PR de ensayo")
