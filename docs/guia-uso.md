@@ -98,8 +98,11 @@ Si GitHub rechaza el Update branch por otro motivo (red, permisos, rama protegid
 fallidos se deja: púlsalo tú en la PR. GitHub aplica el Update branch en diferido, así que aceptar la solicitud no
 basta: en la vuelta siguiente el coordinador comprueba que el `main` ya está dentro de la rama y, si no, lo vuelve a
 pedir (con el mismo límite de 5). Una tarjeta que esperó en cola arranca siempre desde el `main` actual, aunque
-tuviera un commit base de un intento anterior o ya existiera su rama o su worktree (solo se conserva la base antigua
-si la rama tiene commits propios, que no se descartan). Solo se vigilan las PR integradas que abrió el equipo; si integras
+tuviera un commit base de un intento anterior o ya existiera su rama o su worktree. Si la rama tiene commits propios,
+no se descartan: se les incorpora el `main` actual con un merge (si chocan, la tarjeta queda en Bloqueo para que lo
+resuelvas). Si el worktree tiene cambios sin confirmar (un agente interrumpido), tampoco se borran: Bloqueo hasta que
+los confirmes o descartes. Si el listado de PR abiertas omite una PR, el coordinador pregunta por ella antes de
+olvidar su puesta al día. Solo se vigilan las PR integradas que abrió el equipo; si integras
 otra cosa en `main`, GitHub mostrará **Update branch** en las PR abiertas como siempre.
 
 **Apagarlo.** Con `"solapes": {"respetar": false}` en el `config.json` del proyecto, el equipo vuelve al

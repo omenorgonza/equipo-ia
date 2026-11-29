@@ -213,22 +213,25 @@ class Tablero:
         `escritas` (número de escrituras; None si no se escribió) y `error_prs` si no se pudieron leer las PR.
         `solapes` (config `solapes.respetar`): distintivo 🟢/🟡 de las tarjetas de To Do."""
         items = self.items() if items is None else items
-        prs, error = {}, None
+        prs, error, sin_prs = {}, None, set()
         for repo in repos:
             try:
                 for n, info in prs_abiertas(repo, self.gh_bin, self.env).items():
                     prs[(repo.lower(), n)] = info
             except ErrorTablero as e:
                 error = str(e)
-        rec = recomendar(items, prs, solapes=solapes, prs_ok=error is None)
+                sin_prs.add(repo.lower())  # solo este repo queda sin comprobar solapes, como en su coordinador
+        rec = recomendar(items, prs, solapes=solapes, repos_sin_prs=sin_prs)
         rec["error_prs"], rec["escritas"] = error, None
         if escribir and not error:
             rec["escritas"] = escribir_siguiente(self, items, rec)
-        elif escribir and rec["distintivos"]:
-            # Sin las PR, la recomendación de Review sería falsa y no se publica; pero el distintivo de To Do
-            # («🟡 sin comprobar solapes») sí: si no, el campo podría seguir diciendo 🟢 mientras el coordinador
-            # retiene la tarjeta.
-            rec["escritas"] = escribir_siguiente(self, items, rec, solo=set(rec["distintivos"]))
+        elif escribir:
+            # Sin las PR, la recomendación de Review sería falsa y no se publica; pero las tarjetas de To Do sí
+            # (su distintivo o, si tienen Bloqueo, «reanudar»): si no, el campo podría seguir diciendo 🟢 mientras
+            # el coordinador retiene o ha bloqueado la tarjeta. Sin el número de orden, que depende de Review.
+            todo = {_clave(it) for it in items if it.get("abierta") and it.get("estado") == TODO}
+            parcial = {**rec, "tarjetas": {k: re.sub(r"^▶ \d+ · ", "▶ ", v) for k, v in rec["tarjetas"].items()}}
+            rec["escritas"] = escribir_siguiente(self, items, parcial, solo=todo | set(rec["distintivos"]))
         return rec
 
 
@@ -379,7 +382,7 @@ def _clave(it: dict) -> tuple[str, int]:
 
 
 def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True,
-               prs_ok: bool = True) -> dict:
+               prs_ok: bool = True, repos_sin_prs: set[str] | None = None) -> dict:
     """Siguiente paso para Óscar a partir de las tarjetas (`Tablero.items()`) y sus PR abiertas.
 
     Orden de las acciones: 1) integrar las PR en Review con CI verde (las de una cadena, dependencia primero);
@@ -389,10 +392,12 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     Con `solapes`, cada tarjeta de To Do lleva su distintivo: 🟢 independiente / orden libre, o 🟡 en cola tras la
     tarea (PR abierta, en curso o antes en To Do) con la que comparte archivos; la cola del coordinador aplica la
     misma regla (`motivo_cola`). Con `prs_ok` falso (no se pudieron leer las PR abiertas) ninguna tarjeta sin
-    «orden:libre» se anuncia 🟢: queda 🟡 sin comprobar, igual que la deja el coordinador.
+    «orden:libre» se anuncia 🟢: queda 🟡 sin comprobar, igual que la deja el coordinador. Con `repos_sin_prs`,
+    lo mismo solo para las tarjetas de esos repos (cuyo listado falló): las demás se comprueban normalmente.
     Devuelve {"acciones": [...], "esperas": [...], "en_cola": [...], "tarjetas": {(repo, n): texto del campo
     Siguiente}, "distintivos": {(repo, n): {tipo, texto, motivo}}, "resumen"}.
     """
+    sin_prs = {r.lower() for r in repos_sin_prs or ()}
     por_clave = {_clave(it): it for it in items}
     datos = {_clave(it): datos_cuerpo(it.get("cuerpo") or "") for it in items}
     orden = lambda it: (rango_prioridad(it.get("prioridad")), it.get("creada") or "", it["numero"])  # noqa: E731
@@ -509,7 +514,8 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 textos[_clave(it)] = f"🟢 orden libre: la cogerá {quien} aunque comparta archivos{nota}"
                 distintivos[_clave(it)] = {"tipo": "libre", "texto": "🟢 orden libre", "motivo": textos[_clave(it)]}
                 continue
-            if not prs_ok:  # sin las PR abiertas el coordinador no arranca a ciegas: tampoco se anuncia 🟢
+            if not prs_ok or it["repo"].lower() in sin_prs:
+                # sin las PR abiertas de su repo el coordinador no arranca a ciegas: tampoco se anuncia 🟢
                 motivo = "🟡 en cola: no pude leer las PR abiertas para comprobar solapes; se comprueba en la próxima vuelta"
                 textos[_clave(it)] = motivo
                 distintivos[_clave(it)] = {"tipo": "en_cola", "texto": "🟡 en cola: sin comprobar solapes",

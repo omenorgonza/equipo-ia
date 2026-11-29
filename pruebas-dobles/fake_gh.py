@@ -326,6 +326,12 @@ def api(s, a):
             print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
         if en_conflicto(p):
             print("HTTP 422: merge conflict between base and head", file=sys.stderr); sys.exit(1)
+        # FAKE_GH_UPDATE_IGNORADAS=<n>: GitHub acepta (202) las n primeras solicitudes de cada PR pero no las aplica
+        # (la actualización es asíncrona y puede perderse); solo se anotan como «ignorada»
+        ignoradas = int(os.environ.get("FAKE_GH_UPDATE_IGNORADAS") or 0)
+        if sum(1 for x in p.get("actualizaciones", []) if x == "ignorada") < ignoradas:
+            p.setdefault("actualizaciones", []).append("ignorada")
+            return {"message": "Updating pull request branch.", "url": p["url"]}
         if os.path.isdir(remoto(repo)):
             actualizar_rama(p)
         else:  # repo sin remoto simulado (p. ej. el del piloto, en $S/remoto.git): solo se anota

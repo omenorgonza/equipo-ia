@@ -1902,8 +1902,20 @@ class Procesador:
             if f["issue"] in integradas or not f["rama"]:
                 continue
             if (self.repo.lower(), f["issue"]) not in prs:
-                pendiente(f["issue"], None)  # ya no está abierta: nada que poner al día
-                continue
+                # El listado puede omitir una PR abierta (límite, retraso de GitHub): se pregunta por ella antes de
+                # olvidar su puesta al día; solo una PR cerrada deja de tener nada que poner al día.
+                try:
+                    estado = json.loads(self.gh.run("pr", "view", str(f["pr_numero"]), "--repo", self.repo,
+                                                    "--json", "state") or "{}").get("state")
+                except (RuntimeError, Transitorio) as e:
+                    log(f"#{f['issue']}: no pude ver la PR #{f['pr_numero']} ({_corto(str(e), 160)}); "
+                        "la pongo al día en la próxima vuelta")
+                    if not json.loads(f["tiempos"] or "{}").get("al_dia_pendiente"):
+                        pendiente(f["issue"], {"tras": tras, "intentos": 0})
+                    continue
+                if estado != "OPEN":
+                    pendiente(f["issue"], None)  # ya no está abierta: nada que poner al día
+                    continue
             n, pr, rama = f["issue"], f["pr_numero"], f["rama"]
             previo = json.loads(f["tiempos"] or "{}").get("al_dia_pendiente") or {}
             base = f["rama_base"] or self.git.rama_por_defecto()
@@ -2220,13 +2232,21 @@ class Procesador:
                 self.git.run("worktree", "prune", comprobar=False)
                 existe_rama = bool(self.git.run("branch", "--list", rama, comprobar=False))
                 if paso_hecho(f, "worktree") and wt.exists():
-                    # worktree de un intento anterior que no llegó al agente: se rehace sobre la base actual
+                    # worktree de un intento anterior que no llegó al agente: se rehace sobre la base actual.
+                    # Nunca se descarta trabajo: con cambios sin confirmar (p. ej. un agente interrumpido), Bloqueo.
+                    if self._sucio(wt):
+                        raise Bloqueo(
+                            f"{wt} tiene cambios sin confirmar de un intento anterior; no los descarto para partir "
+                            f"de {base} actualizada",
+                            "Revísalos en el worktree: confírmalos o descártalos y ejecuta `reanudar`.")
                     if self._commits_propios(rama, base, cwd=wt):
-                        commit = self._base_conservada(rama, base, anterior)
-                        log(f"#{numero}: la rama {rama} ya tiene commits propios; conserva su base {commit[:10]}")
+                        if tras_solape:
+                            commit = self._incorporar_base(numero, wt, rama, base, actual)
+                        else:
+                            commit = self._base_conservada(rama, base, anterior)
+                            log(f"#{numero}: la rama {rama} ya tiene commits propios; conserva su base {commit[:10]}")
                     else:
                         self.git.run("reset", "--hard", commit, cwd=wt)
-                        self.git.run("clean", "-fd", cwd=wt, comprobar=False)
                 elif wt.exists():
                     raise Bloqueo(f"Ya existe {wt} sin registro coherente", "Revísalo a mano y elimínalo o ejecuta `reanudar`.")
                 elif existe_rama:
@@ -2235,9 +2255,13 @@ class Procesador:
                         self.git.run("worktree", "add", "-B", rama, str(wt), commit)
                     else:
                         self.git.run("worktree", "add", str(wt), rama)
-                        if tras_solape:
-                            commit = self._base_conservada(rama, base, anterior)
-                            log(f"#{numero}: la rama {rama} ya tiene commits propios; conserva su base {commit[:10]}")
+                        if tras_solape:  # sus commits se conservan, pero encima del main actualizado
+                            try:
+                                commit = self._incorporar_base(numero, wt, rama, base, actual)
+                            except Bloqueo:
+                                # worktree recién creado (y merge abortado): se quita para que `reanudar` lo rehaga
+                                self.git.run("worktree", "remove", "--force", str(wt), comprobar=False)
+                                raise
                 else:
                     self.git.run("worktree", "add", "-b", rama, str(wt), commit)
             t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
@@ -2619,6 +2643,22 @@ class Procesador:
             if sha and self.git.run("merge-base", sha, rama, comprobar=False) == sha:  # ancestro de la rama
                 return sha
         return self.git.run("merge-base", f"origin/{base}", rama)
+
+    def _incorporar_base(self, numero: int, wt: Path, rama: str, base: str, actual: str) -> str:
+        """Tras esperar en cola: una rama con commits propios no se descarta, pero se le incorpora la base actual
+        (merge de origin/<base>) para que el agente trabaje con lo recién integrado. Si chocan, Bloqueo sin tocar nada.
+        Devuelve el nuevo commit base (la base actual, ya ancestro de la rama)."""
+        r = ejecutar(self.cfg["git_bin"] + ["merge", "--no-edit", "-m",
+                                            f"Issue #{numero}: incorpora {base} actualizada tras la cola", actual],
+                     cwd=wt, timeout=300)
+        if r.returncode != 0:
+            ejecutar(self.cfg["git_bin"] + ["merge", "--abort"], cwd=wt, timeout=120)
+            raise Bloqueo(
+                f"La rama {rama} tiene commits propios que chocan con {base} actualizada"
+                + (f": {_corto((r.stderr or r.stdout or '').strip(), 200)}" if (r.stderr or r.stdout) else ""),
+                f"Resuelve el merge de origin/{base} en {wt} y ejecuta `reanudar`, o borra la rama para empezar de cero.")
+        log(f"#{numero}: la rama {rama} conserva sus commits propios e incorpora {base} actualizada ({actual[:10]})")
+        return actual
 
     def _sucio(self, wt: Path) -> bool:
         return bool(self.git.run("status", "--porcelain", "--untracked-files=all", cwd=wt))

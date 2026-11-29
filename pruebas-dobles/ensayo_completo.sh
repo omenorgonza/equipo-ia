@@ -1255,7 +1255,36 @@ for n in (3, 4, 5, 6):
     assert ciega["distintivos"][(R, n)]["tipo"] == "en_cola" and "sin comprobar" in ciega["distintivos"][(R, n)]["texto"], ciega["distintivos"]
 assert ciega["distintivos"][(R, 7)]["tipo"] == "libre", ciega["distintivos"]
 assert not any(str(t).startswith("🟢 independiente") for t in ciega["tarjetas"].values()), ciega["tarjetas"]
-off = T.recomendar(items, prs, solapes=False)
+# Si solo falla el listado de un repo secundario, las tarjetas del principal se comprueban normalmente
+R2 = "oscar/otro"
+sec = dict(card(30, T.TODO, ["util.py"]), repo=R2, item_id="I30")
+parcial = T.recomendar(items + [sec], prs, repos_sin_prs={R2})
+assert parcial["distintivos"][(R, 4)]["tipo"] == "independiente", parcial["distintivos"]
+assert parcial["distintivos"][(R, 3)]["texto"] == "🟡 en cola tras #1", parcial["distintivos"]
+assert "sin comprobar" in parcial["distintivos"][(R2.lower(), 30)]["texto"], parcial["distintivos"]
+# Tablero.siguiente con el listado de R2 caído: escribe el distintivo de To Do de cada repo y también el
+# «reanudar» de una tarjeta de To Do recién bloqueada (no deja su viejo 🟢), sin tocar Review
+class TabDoble(T.Tablero):
+    def __init__(self): self.campos, self.escrito, self.gh_bin, self.env = {T.CAMPO_SIGUIENTE: {}}, {}, ["gh"], None
+    def poner_texto(self, item, campo, valor): self.escrito[item] = valor
+real = T.prs_abiertas
+def falso(repo, *a, **k):
+    if repo.lower() == R2: raise T.ErrorTablero("gh pr list oscar/otro falló: HTTP 502")
+    return {n: v for (r, n), v in prs.items() if r == repo.lower()}
+T.prs_abiertas = falso
+try:
+    bloq = dict(card(8, T.TODO, ["nuevo.py"]), bloqueo="Pruebas fallidas", siguiente="🟢 independiente: la cogerá claude")
+    viejo = [dict(it, siguiente="🟢 independiente: la cogerá claude") if it["estado"] == T.TODO else
+             dict(it, siguiente="algo antiguo") for it in items + [sec]]
+    tab = TabDoble()
+    rs = tab.siguiente([R, R2], escribir=True, items=viejo + [bloq])
+finally:
+    T.prs_abiertas = real
+assert rs["error_prs"] and rs["distintivos"][(R, 4)]["tipo"] == "independiente", rs
+assert tab.escrito.get("I8", "").startswith("▶ reanudar 8"), tab.escrito
+assert tab.escrito.get("I3", "").startswith("🟡 en cola tras #1") and "sin comprobar" in tab.escrito.get("I30", ""), tab.escrito
+assert "I4" not in tab.escrito and "I1" not in tab.escrito and "I2" not in tab.escrito, tab.escrito
+off =T.recomendar(items, prs, solapes=False)
 assert all(off["tarjetas"][(R, n)].startswith("⏳ en cola: la cogerá") for n in (3, 4, 5, 6, 7)), off["tarjetas"]
 assert not off["distintivos"] and not off["en_cola"], off
 assert T.respetar_solapes({}) and T.respetar_solapes({"solapes": {}}) and T.respetar_solapes({"solapes": {"respetar": True}})
@@ -1357,7 +1386,8 @@ next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os
 json.dump(s, open(st, "w"), indent=1)
 PY
 reiniciar_llamadas
-python3 equipo.py demo una-vez > "$S.cola4.log" 2>&1 || true
+# GitHub acepta (202) la primera «Update branch» de cada PR pero no la aplica: el ciclo siguiente debe reintentarla
+FAKE_GH_UPDATE_IGNORADAS=1 python3 equipo.py demo una-vez > "$S.cola4.log" 2>&1 || true
 QA="$QA" QB="$QB" QC="$QC" QD="$QD" QF="$QF" python3 - "$(resumen_de "$S.cola4.log")" <<'PY' \
   && ok "al integrar A, en el mismo ciclo: C actualizada sola, D con Bloqueo y la sugerencia, B arranca y F sigue en cola" \
   || { tail -40 "$S.cola4.log"; mal "al integrar A"; }
@@ -1369,7 +1399,7 @@ assert qc in r.get("prs_actualizadas", []) and qd in r.get("prs_con_conflictos",
 assert qb in r.get("revision", []) and qf in r.get("en_cola_tras_solape", []), r
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
 pr = lambda n: next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}"))
-assert pr(qc).get("actualizaciones") and pr(qc)["state"] == "OPEN", pr(qc)
+assert pr(qc).get("actualizaciones") == ["ignorada"] and pr(qc)["state"] == "OPEN", pr(qc)
 assert any("update-branch" in c or c == "api -X PUT" for c in s["calls"]), s["calls"]
 p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
 campos = lambda n: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
@@ -1395,6 +1425,33 @@ t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QC
 assert (json.loads(t or "{}").get("al_dia_pendiente") or {}).get("solicitado"), t
 PY
 grep -q "#$QB: ya no comparte archivos con trabajo abierto" "$S.cola4.log" && ok "el log anuncia que B sale de la cola" || mal "el log no anuncia la salida de B"
+git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QC" \
+  && mal "la rama de C no debía tener main todavía (GitHub ignoró la primera solicitud)" \
+  || ok "la primera «Update branch» de C se aceptó sin aplicarse"
+# Vuelta siguiente sin integraciones nuevas: la PR de C sigue atrasada y la solicitud se repite hasta que entra main
+reiniciar_llamadas
+python3 equipo.py demo una-vez > "$S.cola5.log" 2>&1 || true
+QC="$QC" python3 - "$(resumen_de "$S.cola5.log")" <<'PY' \
+  && ok "la vuelta siguiente reintenta «Update branch» de C y GitHub la aplica" \
+  || { tail -30 "$S.cola5.log"; mal "reintento de «Update branch» no aplicada"; }
+import json, os, sys
+r = json.loads(sys.argv[1]); qc = int(os.environ["QC"])
+assert qc in r.get("prs_actualizadas", []), r
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qc}"))
+assert len(p.get("actualizaciones", [])) == 2 and p["actualizaciones"][1] != "ignorada", p
+assert any("update-branch" in c or c == "api -X PUT" for c in s["calls"]), s["calls"]
+PY
+git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QC" \
+  && ok "tras el reintento, la rama de C contiene el main nuevo" || mal "la rama de C sigue sin el main nuevo"
+python3 equipo.py demo una-vez > "$S.cola6.log" 2>&1 || true
+QC="$QC" python3 - <<'PY' && ok "la vuelta que ve main dentro de la rama de C da la puesta al día por buena" \
+  || mal "la puesta al día de C sigue pendiente aunque ya está aplicada"
+import json, os, sqlite3
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QC"]),)).fetchone()
+assert "al_dia_pendiente" not in json.loads(t or "{}"), t
+PY
 
 echo "== 5. Panel local"
 PUERTO=8791
