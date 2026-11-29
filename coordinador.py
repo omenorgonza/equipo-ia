@@ -3141,6 +3141,7 @@ class Procesador:
         marcado, resultado = marcar_casilla(base, dest[1])
         return resultado == "marcada" and p.read_bytes().decode("utf-8", "replace") == marcado
 
+    def correr_prueba(self, numero: int, wt: Path, clave: str) -> dict:
         """Ejecuta una clave de `pruebas`. estado: ok | rojo | sin-ejecutar (no existe, no arranca o no termina)."""
         declarado = self.cfg["pruebas"].get(clave)
         if not declarado:
