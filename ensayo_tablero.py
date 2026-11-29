@@ -93,7 +93,12 @@ def accion(cfg, workflow: str, script: list[str], inputs: dict | None = None, en
         env = dict(os.environ, GITHUB_REPOSITORY=cfg["repo"], EQUIPO_IA_GH_BIN=json.dumps(C.resolver_bin(cfg["gh_bin"])),
                    TABLERO_OWNER=cfg["tablero"]["owner"], TABLERO_NUMERO=str(cfg["tablero"]["numero"]),
                    EQUIPO_IA_SALIDA=str(C.ESTADO / "resumen-mantenimiento.json"), **(env_extra or {}))
-        r = C.ejecutar(["{python}", str(clon / ".equipo-ia" / script[0]), *script[1:]], cwd=clon, timeout=600, env=env)
+        guion = clon / ".equipo-ia" / script[0]
+        if script[0] == "sincronizar.py" and script[1:2] and script[1].startswith("issue-"):
+            # Las etiquetas del tablero (issue-abierta / issue-etiquetada) se ensayan con la versión del
+            # laboratorio, la que lleva las guardas de remitente, orden de eventos y comentario antes de quitar.
+            guion = LAB / ".equipo-ia" / script[0]
+        r = C.ejecutar(["{python}", str(guion), *script[1:]], cwd=clon, timeout=600, env=env)
         print((r.stdout + r.stderr)[-2500:])
         return f"local:{script[0]} código {r.returncode}"
     antes = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")

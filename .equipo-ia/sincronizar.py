@@ -21,11 +21,13 @@
       defecto, el dueño del repo); si no, se quita la etiqueta y se comenta que se ignora. Las tarjetas en Doing
       o en columnas posteriores no se mueven (se comenta por qué), tampoco si pasan a Doing mientras se mueven.
       Se comenta antes de quitar la etiqueta: si falla el comentario, un reintento repite la operación entera.
+      Si la timeline no confirma qué estado sustituyó el movimiento, falla sin comentar ni quitar la etiqueta.
 Arrastrar una tarjeta nunca ejecuta un despliegue: ningún workflow se dispara por cambios del tablero.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -194,48 +196,67 @@ def cambios_de_estado(t: T.Tablero, numero: int) -> list[dict] | None:
         return None
 
 
+class SinConfirmar(RuntimeError):
+    """La timeline no llegó a mostrar nuestra escritura: no se sabe qué estado sustituyó."""
+
+
+def momento_de_escritura(t: T.Tablero, item_id: str) -> dict | None:
+    """Valor actual del campo Estado de la tarjeta y cuándo se escribió (hora del servidor). None si GitHub no lo
+    ofrece (o el doble de pruebas no lo conoce)."""
+    q = f"""query($i:ID!){{ node(id:$i){{ ... on ProjectV2Item{{ fieldValueByName(name:"{T.CAMPO_ESTADO}"){{
+           ... on ProjectV2ItemFieldSingleSelectValue{{ name updatedAt }} }} }} }} }}"""
+    try:
+        v = (t.graphql(q, i=item_id).get("node") or {}).get("fieldValueByName") or {}
+        return {"estado": v.get("name"), "cuando": _instante(v.get("updatedAt"))}
+    except Exception:  # noqa: BLE001 — comprobación extra; sin ella queda la relectura previa a escribir
+        return None
+
+
+def _instante(texto: str | None) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(texto.replace("Z", "+00:00")) if texto else None
+    except ValueError:
+        return None
+
+
 def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar) -> str | None:
     """Mueve la tarjeta a `estado` sin pisar un cambio ajeno. Projects no tiene escritura condicional: se relee
     justo antes de escribir y, después, la timeline dice qué estado sustituyó nuestra escritura; si era uno que no
     se puede pisar (el coordinador la pasó a Doing, issue-etiquetada ya la colocó…), se restaura.
-    Solo cuentan los eventos que no estaban en la timeline antes de escribir: un cambio anterior (p. ej. el paso a
-    Planning de hace un momento) nunca se toma por la confirmación de nuestra escritura.
+    Nuestra escritura se reconoce por la hora en que el servidor guardó el campo, no por ser «nueva» en la
+    timeline: esta tarda en reflejar los cambios, y un evento anterior que aparece con retraso (p. ej. el paso a
+    Planning de hace un momento) nunca se toma por la confirmación. Si la timeline funciona pero no llega a mostrar
+    nuestra escritura, se lanza SinConfirmar en vez de dar el movimiento por bueno.
     Devuelve el estado en que queda la tarjeta."""
-    antes = cambios_de_estado(t, numero)  # antes de releer: lo que llegue después es posterior a esta foto
-    vistos = {_clave_cambio(x) for x in antes or []}
     fresco = (t.item_de_issue(REPO, numero) or {}).get("estado")
     if not puede_pisar(fresco) or fresco == estado:
         return fresco
     t.mover(item_id, estado)
-    nuevos: list[dict] = []
-    if antes is not None:
-        for intento in range(6):  # la timeline tarda un poco en reflejar el cambio
-            cambios = cambios_de_estado(t, numero)
-            if cambios is None:
-                break
-            nuevos = [x for x in cambios if _clave_cambio(x) not in vistos]
-            propios = [i for i, x in enumerate(nuevos) if (x.get("status") or None) == estado]
-            if propios:
-                i = propios[-1]
-                if i < len(nuevos) - 1:  # alguien la movió después que nosotros: manda su cambio
-                    return (t.item_de_issue(REPO, numero) or {}).get("estado")
-                previo = nuevos[i].get("previousStatus") or None
-                if not puede_pisar(previo):
-                    return _restaurar(t, numero, item_id, estado, previo)
-                return estado
-            if intento < 5:
-                time.sleep(3)
-    ahora = (t.item_de_issue(REPO, numero) or {}).get("estado")
-    # Sin ver nuestro evento: si la tarjeta muestra nuestro estado pero apareció un cambio ajeno que no se puede
-    # pisar, ese cambio fue anterior a nuestra escritura (si fuera posterior, la tarjeta lo mostraría).
-    ajenos = [x.get("status") or None for x in nuevos if (x.get("status") or None) != estado]
-    if ahora == estado and ajenos and not puede_pisar(ajenos[-1]):
-        return _restaurar(t, numero, item_id, estado, ajenos[-1])
-    return ahora
+    marca = momento_de_escritura(t, item_id)
+    if marca is None or cambios_de_estado(t, numero) is None:  # sin esos datos solo queda la relectura previa
+        return (t.item_de_issue(REPO, numero) or {}).get("estado")
+    if marca["estado"] != estado or not marca["cuando"]:  # alguien la movió después que nosotros: manda su cambio
+        return marca["estado"]
+    for intento in range(10):  # la timeline tarda un poco en reflejar el cambio
+        cambios = cambios_de_estado(t, numero) or []
+        propio = next((x for x in reversed(cambios) if (x.get("status") or None) == estado
+                       and _cerca(_instante(x.get("createdAt")), marca["cuando"])), None)
+        if propio:
+            cuando = _instante(propio.get("createdAt"))
+            if any((_instante(x.get("createdAt")) or cuando) > cuando for x in cambios):
+                return (t.item_de_issue(REPO, numero) or {}).get("estado")  # cambio posterior al nuestro: manda
+            previo = propio.get("previousStatus") or None
+            if not puede_pisar(previo):
+                return _restaurar(t, numero, item_id, estado, previo)
+            return estado
+        if intento < 9:
+            time.sleep(3)
+    raise SinConfirmar(f"#{numero}: la timeline no muestra el paso a {estado}; no sé si pisó un cambio ajeno. "
+                       "Revisa la tarjeta (el reintento repetirá la operación).")
 
 
-def _clave_cambio(x: dict) -> tuple:
-    return (x.get("createdAt"), x.get("previousStatus"), x.get("status"))
+def _cerca(a: dt.datetime | None, b: dt.datetime | None) -> bool:
+    return bool(a and b and abs((a - b).total_seconds()) <= 2)
 
 
 def _restaurar(t: T.Tablero, numero: int, item_id: str, estado: str, previo: str) -> str:
