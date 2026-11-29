@@ -225,8 +225,9 @@ class Tablero:
         rec["error_prs"], rec["escritas"] = error, None
         if escribir and not error:
             rec["escritas"] = escribir_siguiente(self, items, rec)
-        elif escribir:
-            # Sin las PR, la recomendación de Review sería falsa y no se publica; pero las tarjetas de To Do sí
+        elif escribir and solapes:
+            # Con `solapes.respetar: false` no hay distintivos y se conserva el comportamiento anterior: sin las
+            # PR no se escribe nada. Con solapes activos, sin las PR, la recomendación de Review sería falsa y no se publica; pero las tarjetas de To Do sí
             # (su distintivo o, si tienen Bloqueo, «reanudar»): si no, el campo podría seguir diciendo 🟢 mientras
             # el coordinador retiene o ha bloqueado la tarjeta. Sin el número de orden, que depende de Review.
             todo = {_clave(it) for it in items if it.get("abierta") and it.get("estado") == TODO}

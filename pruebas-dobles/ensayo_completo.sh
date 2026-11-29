@@ -1278,6 +1278,10 @@ try:
              dict(it, siguiente="algo antiguo") for it in items + [sec]]
     tab = TabDoble()
     rs = tab.siguiente([R, R2], escribir=True, items=viejo + [bloq])
+    # Con `solapes.respetar: false`, como antes: si falla la lectura de PR no se escribe nada en Siguiente
+    tab_off = TabDoble()
+    rs_off = tab_off.siguiente([R, R2], escribir=True, items=viejo + [bloq], solapes=False)
+    assert rs_off["error_prs"] and rs_off["escritas"] is None and tab_off.escrito == {}, (rs_off, tab_off.escrito)
 finally:
     T.prs_abiertas = real
 assert rs["error_prs"] and rs["distintivos"][(R, 4)]["tipo"] == "independiente", rs
