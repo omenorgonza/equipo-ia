@@ -230,11 +230,57 @@ def _consultar(consulta, intentos: int, pausa: float):
     return None
 
 
-def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar) -> str | None:
+# Qué estado previo puede sustituir cada escritura. Con nombre (y no una función) para poder anotarlo en la marca de
+# Bloqueo: un reintento debe verificar la escritura pendiente con la misma guarda con la que se hizo.
+GUARDAS = {
+    "vacía": lambda previo: not previo,                        # issue-abierta / prioridad: solo si no tiene columna
+    "antes-de-doing": lambda previo: previo not in NO_MOVIBLES,  # estado: nunca desde Doing en adelante
+}
+MARCA = "⏳ sincronizar: moviendo a "
+_MARCA_RE = re.compile(re.escape(MARCA) + r"(.+?) \((" + "|".join(map(re.escape, GUARDAS)) + r")\)")
+PAUSA_MARCA = 3  # s: deja terminar una toma del coordinador (lee, mueve a Doing y relee) que empezó sin ver la marca
+
+
+def texto_marca(estado: str, guarda: str) -> str:
+    return (f"{MARCA}{estado} ({guarda}). La pone el workflow del tablero mientras confirma el movimiento para que "
+            "el coordinador no la tome; si se queda, el movimiento no se confirmó: revisa la tarjeta y repite el "
+            "workflow.")
+
+
+def marca_de_bloqueo(t: T.Tablero, item_id: str) -> dict | None:
+    """Texto del campo Bloqueo y cuándo se escribió (hora del servidor). None si GitHub no lo ofrece."""
+    q = f"""query($i:ID!){{ node(id:$i){{ ... on ProjectV2Item{{ fieldValueByName(name:"{T.CAMPO_BLOQUEO}"){{
+           ... on ProjectV2ItemFieldTextValue{{ text updatedAt }} }} }} }} }}"""
+    try:
+        v = (t.graphql(q, i=item_id).get("node") or {}).get("fieldValueByName") or {}
+        return {"texto": (v.get("text") or "").strip(), "cuando": _instante(v.get("updatedAt"))}
+    except Exception:  # noqa: BLE001 — sin el campo (o sin respuesta) no hay marca que leer
+        return None
+
+
+def _quitar_marca(t: T.Tablero, numero: int, item_id: str) -> None:
+    """Borra la marca solo si sigue siendo nuestra: un Bloqueo real puesto entretanto se respeta."""
+    actual = _consultar(lambda: marca_de_bloqueo(t, item_id), 3, 2)
+    if actual is None or not actual["texto"].startswith(MARCA):
+        return
+    try:
+        t.poner_texto(item_id, T.CAMPO_BLOQUEO, "")
+    except Exception as e:  # noqa: BLE001 — la marca queda visible; el reintento la retira
+        print(f"#{numero}: no pude quitar la marca de Bloqueo ({e}); retírala a mano.", file=sys.stderr)
+
+
+def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guarda: str) -> str | None:
     """Mueve la tarjeta a `estado` sin pisar un cambio ajeno. Projects no tiene escritura condicional: se lee el
     campo (valor y hora del servidor) justo antes de escribir y, después, la timeline dice qué estado sustituyó
-    nuestra escritura; si era uno que no se puede pisar (el coordinador la pasó a Doing, issue-etiquetada ya la
-    colocó…), se restaura.
+    nuestra escritura; si era uno que la guarda no permite pisar (el coordinador la pasó a Doing, issue-etiquetada
+    ya la colocó…), se restaura.
+    Mientras dura la operación, la tarjeta lleva en Bloqueo una marca con el destino y la guarda: el coordinador no
+    reserva ni pasa a Doing tarjetas con Bloqueo, así que, aunque nuestra escritura sustituya un Doing recién puesto,
+    la tarjeta no queda disponible para otra reserva mientras se consulta la timeline. La marca se pone ANTES de la
+    última lectura y, tras una pausa, se relee: una toma del coordinador que empezó sin verla ya ha terminado.
+    Si el movimiento no se confirma (SinConfirmar), la marca se queda: la tarjeta sigue fuera del alcance del
+    coordinador y el reintento, al verla, verifica primero la escritura pendiente (qué estado sustituyó) en vez de
+    aceptar sin más el estado que dejó. Un Bloqueo real (no nuestro) ya impide la reserva y no se toca.
     Nuestra escritura se reconoce por la hora en que el servidor guardó el campo y, además, debe ser posterior a la
     hora del valor leído antes de escribir: un evento anterior con el mismo destino (p. ej. un paso a To Do de hace
     un segundo, deshecho después) es por fuerza anterior a esa lectura y nunca se toma por la confirmación, aunque la
@@ -244,6 +290,7 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede
     SinConfirmar en vez de dar el movimiento por bueno. Solo cuando no responden ni antes de escribir (el doble de
     pruebas no las conoce) queda la relectura previa.
     Devuelve el estado en que queda la tarjeta."""
+    puede_pisar = GUARDAS[guarda]
     antes = _consultar(lambda: cambios_de_estado(t, numero), 2, 2)
     previa = _consultar(lambda: momento_de_escritura(t, item_id), 2, 2) if antes is not None else None
     if previa is None:  # sin marca ni timeline: solo queda la relectura justo antes de escribir
@@ -252,19 +299,62 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede
             return fresco
         t.mover(item_id, estado)
         return (t.item_de_issue(REPO, numero) or {}).get("estado")
+    bloqueo = _consultar(lambda: marca_de_bloqueo(t, item_id), 2, 2)
+    pendiente = _MARCA_RE.match(bloqueo["texto"]) if bloqueo else None
+    releer = False
+    if pendiente and previa["estado"] == pendiente.group(1) and (
+            not previa["cuando"] or not bloqueo["cuando"] or previa["cuando"] > bloqueo["cuando"]):
+        # una ejecución anterior escribió con la marca puesta y no llegó a confirmarlo: antes de aceptar el estado
+        # que dejó, se comprueba qué sustituyó (y se restaura si no podía pisarlo). Sin confirmación, SinConfirmar
+        # otra vez y la marca sigue.
+        print(f"#{numero}: una ejecución anterior no confirmó el paso a {pendiente.group(1)}; lo verifico.")
+        _verificar(t, numero, item_id, pendiente.group(1), GUARDAS[pendiente.group(2)], previa, bloqueo["cuando"])
+        releer = True
+    propia, marcada = False, None
+    if bloqueo is not None and (not bloqueo["texto"] or pendiente):
+        try:
+            t.poner_texto(item_id, T.CAMPO_BLOQUEO, texto_marca(estado, guarda))
+            propia = True
+            marcada = (_consultar(lambda: marca_de_bloqueo(t, item_id), 2, 1) or {}).get("cuando")
+            time.sleep(PAUSA_MARCA)
+        except Exception as e:  # noqa: BLE001 — sin campo Bloqueo: queda la guarda de la timeline
+            print(f"#{numero}: no pude marcar Bloqueo mientras se mueve ({e}); sigo sin la marca.", file=sys.stderr)
+    elif bloqueo is None:
+        print(f"#{numero}: GitHub no devuelve el campo Bloqueo; sigo sin la marca.", file=sys.stderr)
+    # con un Bloqueo real (no nuestro) el coordinador ya no la toma: no hace falta marca
+    previa = _consultar(lambda: momento_de_escritura(t, item_id), 3, 2) if propia or releer else previa
+    if previa is None:
+        raise SinConfirmar(f"#{numero}: GitHub no devuelve el campo Estado antes de moverla a {estado}. "
+                           "Revisa la tarjeta (el reintento repetirá la operación).")
     fresco = previa["estado"] or None  # última lectura antes de escribir: valor y hora en una sola consulta
-    if not puede_pisar(fresco) or fresco == estado:
-        return fresco
-    t.mover(item_id, estado)
-    marca = _consultar(lambda: momento_de_escritura(t, item_id), 5, 3)
-    if marca is None:
-        raise SinConfirmar(f"#{numero}: GitHub no devuelve el campo Estado tras moverla a {estado}; no sé si pisó "
-                           "un cambio ajeno. Revisa la tarjeta (el reintento repetirá la operación).")
+    abandonada = _tomada_con_marca(fresco, previa["cuando"], marcada)
+    if abandonada:
+        print(f"#{numero}: pasó a Doing con la marca ya escrita; el coordinador no lanzó trabajo (cuenta como To Do).")
+    if not puede_pisar(T.TODO if abandonada else fresco) or fresco == estado:
+        final = fresco
+    else:
+        t.mover(item_id, estado)
+        marca = _consultar(lambda: momento_de_escritura(t, item_id), 5, 3)
+        if marca is None:
+            raise SinConfirmar(f"#{numero}: GitHub no devuelve el campo Estado tras moverla a {estado}; no sé si "
+                               "pisó un cambio ajeno. Revisa la tarjeta (el reintento repetirá la operación).")
+        # nuestra escritura es estrictamente posterior al valor leído antes de escribir (o, con el campo vacío, al
+        # último cambio que ya mostraba la timeline)
+        desde = previa["cuando"] or max(filter(None, (_instante(x.get("createdAt")) for x in antes)), default=None)
+        final = _verificar(t, numero, item_id, estado, puede_pisar, marca, desde, marcada)
+    if propia or pendiente:  # confirmado: fuera la marca (con SinConfirmar se queda para el reintento)
+        _quitar_marca(t, numero, item_id)
+    return final
+
+
+def _verificar(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar, marca: dict,
+               desde: dt.datetime | None, marcada: dt.datetime | None = None) -> str | None:
+    """Busca en la timeline la escritura a `estado` que dejó el campo tal como lo describe `marca` (posterior a
+    `desde`) y comprueba qué sustituyó: si la guarda no permitía pisarlo, lo restaura. Un Doing puesto con nuestra
+    marca ya escrita (`marcada`) cuenta como To Do: esa toma del coordinador no lanzó trabajo. Devuelve el estado
+    final."""
     if marca["estado"] != estado or not marca["cuando"]:  # alguien la movió después que nosotros: manda su cambio
         return marca["estado"]
-    # nuestra escritura es estrictamente posterior al valor leído antes de escribir (o, con el campo vacío, al
-    # último cambio que ya mostraba la timeline)
-    desde = previa["cuando"] or max(filter(None, (_instante(x.get("createdAt")) for x in antes)), default=None)
     for intento in range(10):  # la timeline tarda un poco en reflejar el cambio
         cambios = cambios_de_estado(t, numero)
         if cambios is None:  # fallo transitorio: cuenta como un intento más
@@ -277,6 +367,13 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede
             if any((_instante(x.get("createdAt")) or cuando) > cuando for x in cambios):
                 return (t.item_de_issue(REPO, numero) or {}).get("estado")  # cambio posterior al nuestro: manda
             previo = propio.get("previousStatus") or None
+            puesto = max((c for c in (_instante(x.get("createdAt")) for x in cambios
+                                      if x is not propio and (x.get("status") or None) == previo)
+                          if c and c <= cuando), default=None)
+            if _tomada_con_marca(previo, puesto, marcada) and puede_pisar(T.TODO):
+                print(f"#{numero}: el Doing sustituido se puso con la marca ya escrita; el coordinador no lanzó "
+                      "trabajo y no se restaura.")
+                return estado
             if not puede_pisar(previo):
                 return _restaurar(t, numero, item_id, estado, previo)
             return estado
@@ -284,6 +381,12 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede
             time.sleep(3)
     raise SinConfirmar(f"#{numero}: la timeline no muestra el paso a {estado}; no sé si pisó un cambio ajeno. "
                        "Revisa la tarjeta (el reintento repetirá la operación).")
+
+
+def _tomada_con_marca(estado: str | None, cuando: dt.datetime | None, marcada: dt.datetime | None) -> bool:
+    """Doing escrito después de nuestra marca de Bloqueo. Solo el coordinador pasa tarjetas a Doing y, tras moverla,
+    relee: con la marca puesta no lanza trabajo ni la devuelve a To Do, así que ese Doing no protege a nadie."""
+    return estado == T.DOING and bool(cuando and marcada) and cuando > marcada
 
 
 def _cerca(a: dt.datetime | None, b: dt.datetime | None) -> bool:
@@ -325,7 +428,7 @@ def cmd_issue_abierta(a) -> None:
         print(f"#{a.issue}: ya está en el tablero ({it['estado']}); no se toca.")
         return
     item_id = it["item_id"] if it else t.anadir(datos["id"])
-    final = mover_con_guarda(t, a.issue, item_id, T.PLANNING, lambda previo: not previo)
+    final = mover_con_guarda(t, a.issue, item_id, T.PLANNING, "vacía")
     if final != T.PLANNING:
         print(f"#{a.issue}: otro proceso la colocó en {final} entretanto; no se toca.")
         return
@@ -382,21 +485,28 @@ def cmd_issue_etiquetada(a) -> None:
     actual = (it or {}).get("estado")
     if estado:
         if actual in NO_MOVIBLES:
+            if (it.get("bloqueo") or "").startswith(MARCA):  # marca de un intento anterior: ya no hay nada pendiente
+                _quitar_marca(t, a.issue, it["item_id"])
             cerrar_etiqueta(a.issue, original, no_se_mueve(estado, actual, autor))
             print(f"#{a.issue}: en {actual}; no se mueve.")
             return
         item_id = it["item_id"] if it else t.anadir(datos["id"])
-        final = mover_con_guarda(t, a.issue, item_id, estado, lambda previo: previo not in NO_MOVIBLES)
+        final = mover_con_guarda(t, a.issue, item_id, estado, "antes-de-doing")
         if final in NO_MOVIBLES:  # el coordinador la tomó entre la lectura y la escritura
             cerrar_etiqueta(a.issue, original, no_se_mueve(estado, final, autor))
             print(f"#{a.issue}: pasó a {final} entretanto; no se mueve.")
+            return
+        if final != estado:  # otra operación la movió después que nosotros: manda su cambio, no se anuncia el nuestro
+            cerrar_etiqueta(a.issue, original, f"ℹ️ No queda en {estado}: mientras se movía, otro cambio la dejó en "
+                                               f"{final or 'ninguna columna'} y se respeta. Etiqueta quitada · {autor}")
+            print(f"#{a.issue}: quedó en {final} por otro cambio; no se anuncia {estado}.")
             return
         texto = f"Movida a {estado} por etiqueta · {autor}" if actual != estado else f"Ya estaba en {estado} · {autor}"
     else:
         item_id = it["item_id"] if it else t.anadir(datos["id"])
         nueva = False
         if not actual:  # sin columna no se vería en el tablero
-            nueva = mover_con_guarda(t, a.issue, item_id, T.PLANNING, lambda previo: not previo) == T.PLANNING
+            nueva = mover_con_guarda(t, a.issue, item_id, T.PLANNING, "vacía") == T.PLANNING
         nombre = T.prioridad_por_codigo(pri)
         t.poner_opcion(item_id, T.CAMPO_PRIORIDAD, nombre)
         texto = f"Prioridad {nombre} por etiqueta · {autor}" + (f" (en {T.PLANNING})" if nueva else "")
