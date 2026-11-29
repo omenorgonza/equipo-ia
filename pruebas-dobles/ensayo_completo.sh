@@ -168,6 +168,80 @@ grep -q "CI en verde" "$S.ajeno2.log" && ok "reanudar --desde ci y CI en verde" 
   && grep -q "Retoque del TL" "proyectos/demo/worktrees/issue-$N2/docs/ajeno.md" \
   && ok "reanudar --desde ci trajo la rama remota al worktree" || mal "el worktree no tiene la rama remota"
 
+echo "== 4 quater bis. Tarea de specs (#12): la casilla de specs/*/tasks.md se marca en el commit de la tarea"
+subir_a main specs/001-hogar/tasks.md $'# Tareas\n\n- [ ] T0160 Casi el mismo ID\n- [ ] T016 Crear el hogar\n- [ ] T017 Invitar a la familia\n- [x] T015 Ya hecha'
+nueva_tarea_specs() {  # nueva_tarea_specs <archivo> [--specs valor] → número de la issue
+  local f=$1; shift
+  python3 equipo.py demo tablero nueva "Tarea $f" --agente local --objetivo "Crea el archivo $f con un título." \
+    --archivo "$f" --criterio "existe $f" --prueba ci --todo "$@" | sed -n 's/^#\([0-9]*\) creada.*/\1/p'
+}
+python3 equipo.py demo tablero nueva "Specs mal escrita" --specs "specs/../tasks.md#T1" > "$S.specs0.log" 2>&1 \
+  && mal "tablero.py nueva aceptó un --specs sin el formato specs/<carpeta>/tasks.md#<ID>" \
+  || { grep -q "specs/<carpeta>/tasks.md#<ID>" "$S.specs0.log" && ok "tablero.py nueva rechaza un --specs mal formado" \
+       || { cat "$S.specs0.log"; mal "--specs mal formado sin el mensaje esperado"; }; }
+NSA=$(nueva_tarea_specs docs/specs-a.md --specs specs/001-hogar/tasks.md#T016)
+python3 equipo.py demo una-vez > "$S.specs1.log" 2>&1 || true
+NSB=$(nueva_tarea_specs docs/specs-b.md)
+python3 equipo.py demo una-vez > "$S.specs2.log" 2>&1 || true
+NSC=$(nueva_tarea_specs docs/specs-c.md --specs specs/001-hogar/tasks.md#T999)
+python3 equipo.py demo una-vez > "$S.specs3.log" 2>&1 || true
+[ -n "$NSA" ] && [ -n "$NSB" ] && [ -n "$NSC" ] && grep -q "CI en verde" "$S.specs1.log" && grep -q "CI en verde" "$S.specs2.log" \
+  && grep -q "CI en verde" "$S.specs3.log" && ok "tareas con y sin «Tarea de specs» llegan a revisión (#$NSA, #$NSB, #$NSC)" \
+  || { cat "$S.specs1.log" "$S.specs2.log" "$S.specs3.log"; mal "tareas con «Tarea de specs»"; }
+NSA="$NSA" NSB="$NSB" NSC="$NSC" REM="$REM" python3 - <<'PY' && ok "con la sección: el commit de la tarea marca - [x] T016 y nada más en tasks.md; sin ella, como siempre; ID ausente: aviso en la PR sin bloquear" \
+  || mal "Tarea de specs: casilla, alcance o aviso en la PR"
+import json, os, subprocess
+rem, t = os.environ["REM"], "specs/001-hogar/tasks.md"
+git = lambda *a: subprocess.run(["git", "-C", rem, *a], capture_output=True, text=True, check=True).stdout
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+def datos(var):
+    n = os.environ[var]; rama = f"agente/local/issue-{n}"
+    pr = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")]
+    assert len(pr) == 1, pr
+    p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+    campos = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+    assert not campos.get("Bloqueo"), campos
+    return rama, pr[0]["body"], s["issues"][f"oscar/demo-app#{n}"]["body"]
+# A: con la sección. Un único commit de la tarea con su archivo y la casilla; nada más cambia en tasks.md.
+rama, cuerpo, issue = datos("NSA")
+assert "### Tarea de specs\n\nspecs/001-hogar/tasks.md#T016\n" in issue, issue
+commits = git("log", "--format=%H", f"main..{rama}").split()
+assert len(commits) == 1, commits
+assert sorted(git("show", "--format=", "--name-only", commits[0]).split()) == ["docs/specs-a.md", t], commits
+cambios = [l for l in git("show", "--format=", "-U0", commits[0], "--", t).splitlines()
+           if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+assert cambios == ["-- [ ] T016 Crear el hogar", "+- [x] T016 Crear el hogar"], cambios
+final = git("show", f"{rama}:{t}")
+assert "- [ ] T0160 Casi el mismo ID" in final and "- [ ] T017 Invitar" in final and "- [x] T015 Ya hecha" in final, final
+assert "### Tarea de specs" in cuerpo and "Casilla `specs/001-hogar/tasks.md#T016` marcada" in cuerpo, cuerpo
+# B: sin la sección. tasks.md intacto y la PR sin la sección.
+rama, cuerpo, issue = datos("NSB")
+assert "Tarea de specs" not in issue and "Tarea de specs" not in cuerpo, (issue, cuerpo)
+assert git("diff", "--name-only", f"main...{rama}").split() == ["docs/specs-b.md"]
+# C: ID que no está en tasks.md. La tarea sigue (PR y revisión) y la PR lo avisa.
+rama, cuerpo, issue = datos("NSC")
+assert git("diff", "--name-only", f"main...{rama}").split() == ["docs/specs-c.md"]
+assert "no hay ninguna línea `- [ ] T999` en `specs/001-hogar/tasks.md`" in cuerpo, cuerpo
+PY
+python3 - <<'PY' && ok "marcar_casilla: solo el ID exacto, conserva CRLF; destino_specs rechaza rutas fuera de specs/<carpeta>/" \
+  || mal "marcar_casilla / destino_specs"
+import os, sys
+sys.argv = ["coordinador.py"]
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+assert C.marcar_casilla("- [ ] T1 a\r\n- [ ] T10 b\r\n", "T1") == ("- [x] T1 a\r\n- [ ] T10 b\r\n", "marcada")
+assert C.marcar_casilla("  * [ ] T2: dos\n", "T2") == ("  * [x] T2: dos\n", "marcada")
+assert C.marcar_casilla("- [X] T3\n", "T3")[1] == "ya-marcada" and C.marcar_casilla("- [ ] T30\n", "T3")[1] == "no-encontrada"
+assert C.destino_specs("specs/001-hogar/tasks.md#T016") == ("specs/001-hogar/tasks.md", "T016")
+for malo in ("specs/../tasks.md#T1", "specs/a/b/tasks.md#T1", "/specs/a/tasks.md#T1", "specs/a/tasks.md", "specs/a/otro.md#T1",
+             "specs/a/tasks.md#T1 extra", ""):
+    assert C.destino_specs(malo) is None, malo
+assert C.parsear_issue("### Objetivo\n\nx\n")["specs"] == ""
+assert C.parsear_issue("### Tarea de specs\n\n_No response_\n")["specs"] == ""
+assert C.parsear_issue("### Tarea de specs\n\n`specs/a/tasks.md#T9`\n")["specs"] == "specs/a/tasks.md#T9"
+assert C.seccion_specs(None) == ""
+PY
+
 echo "== 4 quinquies. Revisión entre agentes: rondas, corrección, escalado al senior, rondas agotadas y antes_de_pr"
 mkdir -p "$S.revlib"
 cat > "$S.revlib/revlib.py" <<'PY'

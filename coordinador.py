@@ -1581,7 +1581,7 @@ CAMPOS = {
     "objetivo": "Objetivo", "agente": "Agente", "rama_base": "Rama base",
     "commit_base": "Commit base", "archivos": "Archivos permitidos",
     "criterios": "Criterios de aceptación", "prueba": "Comando de prueba",
-    "dependencias": "Dependencias",
+    "dependencias": "Dependencias", "specs": "Tarea de specs",
 }
 
 
@@ -1607,7 +1607,52 @@ def parsear_issue(cuerpo: str) -> dict:
     datos["rama_base"] = datos["rama_base"].strip().strip("`")
     datos["commit_base"] = datos["commit_base"].strip().strip("`")
     datos["prueba"] = datos["prueba"].strip().strip("`")
+    datos["specs"] = (datos["specs"].strip().splitlines() or [""])[0].strip().strip("`").strip()
     return datos
+
+
+# «### Tarea de specs» (proyectos con SDD): `specs/<carpeta>/tasks.md#<ID>`. Tras las pruebas y antes del commit el
+# coordinador marca `- [ ] <ID>` → `- [x] <ID>` en ese archivo; esa línea no cuenta como cambio fuera de alcance.
+RE_SPECS = re.compile(r"^(specs/[A-Za-z0-9._-]+/tasks\.md)#([A-Za-z0-9][A-Za-z0-9._-]*)$")
+
+
+def destino_specs(valor: str) -> tuple[str, str] | None:
+    """(ruta relativa, ID) de la sección «Tarea de specs», o None si falta o no tiene el formato esperado."""
+    m = RE_SPECS.match(valor or "")
+    if not m or m.group(1).split("/")[1] in (".", ".."):
+        return None
+    return m.group(1), m.group(2)
+
+
+def _re_casilla(ident: str, hecha: bool) -> re.Pattern:
+    marca = r"\[[xX]\]" if hecha else r"\[ \]"
+    return re.compile(rf"^([ \t]*[-*+][ \t]+){marca}([ \t]+{re.escape(ident)})(?![A-Za-z0-9_-])", re.M)
+
+
+def seccion_specs(specs: dict | None) -> str:
+    """Sección «### Tarea de specs» del cuerpo de la PR ("" sin la sección en la issue). Los avisos no bloquean."""
+    if not isinstance(specs, dict):
+        return ""
+    ref = f"`{specs['ruta']}#{specs['id']}`" if specs.get("ruta") else f"`{_corto(publicable(specs.get('valor', '')), 120)}`"
+    texto = {
+        "marcada": f"✅ Casilla {ref} marcada en este commit (`- [ ]` → `- [x]`).",
+        "ya-marcada": f"ℹ️ La casilla {ref} ya estaba marcada en la rama base; no se ha tocado tasks.md.",
+        "no-encontrada": f"⚠️ **Aviso:** no hay ninguna línea `- [ ] {specs.get('id', '')}` en `{specs.get('ruta', '')}`; "
+                         "la casilla queda sin marcar (márcala a mano si procede).",
+        "sin-archivo": f"⚠️ **Aviso:** `{specs.get('ruta', '')}` no existe en la rama; la casilla queda sin marcar.",
+        "formato-no-valido": f"⚠️ **Aviso:** {ref} no tiene el formato `specs/<carpeta>/tasks.md#<ID>`; "
+                             "no se ha marcado nada.",
+    }.get(specs.get("resultado"), f"⚠️ **Aviso:** {ref}: resultado inesperado; no se ha marcado nada.")
+    return f"### Tarea de specs\n{texto}\n\n"
+
+
+def marcar_casilla(texto: str, ident: str) -> tuple[str, str]:
+    """(texto, resultado) con resultado «marcada», «ya-marcada» o «no-encontrada».
+    Solo cambia el primer `- [ ] <ID>`: el resto del archivo queda byte a byte igual."""
+    patron = _re_casilla(ident, False)
+    if patron.search(texto):
+        return patron.sub(lambda m: f"{m.group(1)}[x]{m.group(2)}", texto, count=1), "marcada"
+    return texto, "ya-marcada" if _re_casilla(ident, True).search(texto) else "no-encontrada"
 
 
 def agente_de_etiquetas(cfg: dict, etiquetas: set[str]) -> str | None:
@@ -2780,15 +2825,13 @@ class Procesador:
             self._paso(numero, "verificada", lim_git if datos["prueba"] == "ci" else self.cfg["timeout_pruebas_s"])
             t0 = time.time()
             cambiados = self.cambios(wt, commit)
-            fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])]
+            fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])
+                     and not self._solo_casilla_specs(wt, commit, datos, c)]
             if fuera:
                 raise Bloqueo(f"Diff fuera de alcance: {', '.join(fuera)}",
                               "Revierte esos archivos en el worktree (o amplía 'Archivos permitidos') y ejecuta `reanudar`.",
                               culpa=True)
             self.git.run("add", "-A", cwd=wt)
-            diff = self.git.run("diff", "--cached", "--stat", commit, cwd=wt, comprobar=False)
-            diff_full = self.git.run("diff", "--cached", commit, cwd=wt, comprobar=False)
-            self._log_archivo(numero, "diff", diff_full)
             if datos["prueba"] == "ci":
                 resultado_pruebas = (f"Juez: **CI del proyecto** (checks requeridos: "
                                      f"{', '.join(self.cfg['ci']['checks'])}). La PR se abre como borrador y pasa a "
@@ -2797,6 +2840,10 @@ class Procesador:
                 resultado_pruebas = "Pruebas locales ejecutadas en cada ronda: ver «Revisión entre agentes»."
             else:
                 resultado_pruebas = self.pruebas(numero, wt, datos["prueba"])  # culpa solo si quedan en rojo
+            specs = self.marcar_specs(numero, wt, datos, commit)  # pruebas verificadas: la casilla entra en este commit
+            diff = self.git.run("diff", "--cached", "--stat", commit, cwd=wt, comprobar=False)
+            diff_full = self.git.run("diff", "--cached", commit, cwd=wt, comprobar=False)
+            self._log_archivo(numero, "diff", diff_full)
             self._marcar(con, numero, "verificada", t0)
             # 4. commit
             self._paso(numero, "commit", lim_git)
@@ -2806,6 +2853,10 @@ class Procesador:
             tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
             tiempos["pruebas"] = resultado_pruebas
             tiempos["diffstat"] = diff
+            if specs:
+                tiempos["specs"] = specs
+            else:
+                tiempos.pop("specs", None)
             tiempos.pop("conflicto", None)
             tiempos.pop("fallos_agente", None)  # el intento bueno ya está en el commit
             # …y el contador de intentos vuelve a cero: si después la CI sale en rojo y Óscar ejecuta
@@ -3031,7 +3082,65 @@ class Procesador:
         nombres |= set(self.git.run(*q, "ls-files", "--others", "--exclude-standard", cwd=wt, comprobar=False).splitlines())
         return sorted(n.strip().strip('"') for n in nombres if n.strip())
 
-    def correr_prueba(self, numero: int, wt: Path, clave: str) -> dict:
+    def _archivo_specs(self, wt: Path, ruta: str) -> Path | None:
+        """Ruta de tasks.md dentro del worktree (None si no existe, no es un archivo o se sale por un enlace)."""
+        p = wt / ruta
+        try:
+            if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(wt.resolve()):
+                return None
+        except OSError:
+            return None
+        return p
+
+    def _texto_en_base(self, wt: Path, commit: str, ruta: str) -> str | None:
+        """Contenido de `ruta` en el commit base, byte a byte (sin traducir CRLF), o None si no estaba."""
+        try:
+            r = subprocess.run(resolver_bin(self.cfg["git_bin"] + ["show", f"{commit}:{ruta}"]), cwd=str(wt),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+    def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str) -> dict | None:
+        """Tras las pruebas y antes del commit: `- [ ] <ID>` → `- [x] <ID>` en el tasks.md de «### Tarea de specs»
+        y lo añade al índice. Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR. None sin la sección."""
+        valor = datos.get("specs") or ""
+        if not valor:
+            return None
+        dest = destino_specs(valor)
+        if not dest:
+            log(f"#{numero}: «Tarea de specs» con formato no válido ({valor[:80]!r}); no se marca nada")
+            return {"valor": valor, "resultado": "formato-no-valido"}
+        ruta, ident = dest
+        info = {"valor": valor, "ruta": ruta, "id": ident}
+        p = self._archivo_specs(wt, ruta)
+        if p is None:
+            log(f"#{numero}: {ruta} no existe en el worktree; la casilla {ident} queda sin marcar")
+            return {**info, "resultado": "sin-archivo"}
+        texto = p.read_bytes().decode("utf-8", "replace")
+        nuevo, resultado = marcar_casilla(texto, ident)
+        if resultado == "marcada":
+            p.write_bytes(nuevo.encode("utf-8"))
+        elif resultado == "ya-marcada":
+            base = self._texto_en_base(wt, commit, ruta)
+            if base is not None and marcar_casilla(base, ident)[1] == "marcada":
+                resultado = "marcada"  # la marcó un intento anterior (o el agente) sobre una base sin marcar
+        self.git.run("add", "--", ruta, cwd=wt, comprobar=False)
+        log(f"#{numero}: tarea de specs {ruta}#{ident}: {resultado}")
+        return {**info, "resultado": resultado}
+
+    def _solo_casilla_specs(self, wt: Path, commit: str, datos: dict, ruta: str) -> bool:
+        """El único cambio de `ruta` frente a la base es la casilla de «### Tarea de specs» (no cuenta como fuera)."""
+        dest = destino_specs(datos.get("specs", ""))
+        if not dest or dest[0] != ruta:
+            return False
+        p = self._archivo_specs(wt, ruta)
+        base = self._texto_en_base(wt, commit, ruta)
+        if p is None or base is None:
+            return False
+        marcado, resultado = marcar_casilla(base, dest[1])
+        return resultado == "marcada" and p.read_bytes().decode("utf-8", "replace") == marcado
+
         """Ejecuta una clave de `pruebas`. estado: ok | rojo | sin-ejecutar (no existe, no arranca o no termina)."""
         declarado = self.cfg["pruebas"].get(clave)
         if not declarado:
@@ -3607,6 +3716,7 @@ class Procesador:
                 f"- **Evidencia del agente:** `{json.dumps(meta.get('evidencia_agente', {}), ensure_ascii=False)}`\n\n"
                 f"### Cambios\n```\n{meta.get('diffstat', '')}\n```\n\n"
                 f"### Pruebas\n{meta.get('pruebas', '(ver commits)')}\n\n"
+                + seccion_specs(meta.get("specs")) +
                 f"{seccion_revision(meta, self.cfg)}\n\n"
                 f"La integración queda bajo revisión del TL.\n\n"
                 f"🤖 Generado por equipo-ia-lab (coordinador local)")

@@ -159,7 +159,8 @@ python3 tablero.py nueva "Añadir media de puntos" --agente local \
 
 `--agente` admite cualquier agente activo del proyecto. Sin `--todo` queda en Backlog. Si faltan agente, archivos, criterios o prueba, se crea en Backlog con los
 huecos marcados (y `--todo` se rechaza). `--dep N` añade una dependencia (sección y relación «Blocked by»: ver
-[Guía de uso](guia-uso.md#dependencias)). En la web: New issue → «Tarea para agente», añadirla al proyecto
+[Guía de uso](guia-uso.md#dependencias)). `--specs specs/<carpeta>/tasks.md#<ID>` añade la sección «Tarea de
+specs» (ver [Guía de uso](guia-uso.md#tarea-de-specs-sdd)). En la web: New issue → «Tarea para agente», añadirla al proyecto
 Equipo IA y moverla a To Do. Desde el panel: [Nueva tarea](panel.md#nueva-tarea).
 
 ## Qué depende del PC y qué no

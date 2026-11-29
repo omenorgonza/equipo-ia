@@ -50,6 +50,18 @@ integra antes la primera. Si la dependencia sigue en Backlog o Planning, la depe
 muévelas juntas o deja la dependiente fuera de To Do (el panel lo avisa en «Requiere tu atención»). El log lo
 muestra como `esperando_dependencias: [N]`.
 
+## Tarea de specs (SDD)
+
+En proyectos con specs (`specs/*/tasks.md`, como family-finance), la issue puede llevar la sección opcional
+**«Tarea de specs»** con `specs/<carpeta>/tasks.md#<ID>`, p. ej. `specs/001-hogar/tasks.md#T016`
+(`tablero.py nueva --specs …` la escribe). Cuando las pruebas pasan, y antes del commit, el coordinador cambia
+`- [ ] T016` por `- [x] T016` en ese archivo del worktree: la casilla va en el mismo commit que el trabajo y
+tasks.md no necesita estar en «Archivos permitidos» (ese cambio no cuenta como fuera de alcance; cualquier otro
+cambio en tasks.md, sí). Solo se marca la primera línea con ese ID exacto (`T016` no marca `T0160`).
+
+Si el archivo no existe, la línea no está o la referencia no tiene ese formato, la tarea **no se bloquea**: la PR
+lo avisa en su sección «Tarea de specs» y puedes marcarla a mano. Sin la sección, todo funciona como siempre.
+
 ## Dejar varias tareas en To Do
 
 Puedes autorizar **varias tarjetas a la vez**: no hace falta integrar cada PR antes de pasar la siguiente a To Do.
