@@ -240,6 +240,50 @@ assert C.parsear_issue("### Objetivo\n\nx\n")["specs"] == ""
 assert C.parsear_issue("### Tarea de specs\n\n_No response_\n")["specs"] == ""
 assert C.parsear_issue("### Tarea de specs\n\n`specs/a/tasks.md#T9`\n")["specs"] == "specs/a/tasks.md#T9"
 assert C.seccion_specs(None) == ""
+# el punto forma parte del ID (RE_SPECS lo admite): T016 no casa con T016.1, pero sí con «T016. Crear…»
+assert C.marcar_casilla("- [ ] T016.1 Crear el hogar\n", "T016") == ("- [ ] T016.1 Crear el hogar\n", "no-encontrada")
+assert C.marcar_casilla("- [ ] T016.1 a\n- [ ] T016. b\n", "T016") == ("- [ ] T016.1 a\n- [x] T016. b\n", "marcada")
+assert C.marcar_casilla("- [ ] T016.1 a\n", "T016.1")[1] == "marcada"
+PY
+python3 - <<'PY' && ok "marcar_specs: parte del índice validado (no del worktree tras las pruebas), respeta bytes no UTF-8 y el modo; el bit ejecutable cuenta como fuera de alcance" \
+  || mal "marcar_specs / _solo_casilla_specs: índice, codificación o modo"
+import os, subprocess, sys, tempfile
+from pathlib import Path
+sys.argv = ["coordinador.py"]
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+wt = Path(tempfile.mkdtemp())
+g = lambda *a: subprocess.run(["git", *a], cwd=wt, check=True, capture_output=True).stdout
+g("init", "-q"); g("config", "user.email", "e@x"); g("config", "user.name", "e"); g("config", "core.fileMode", "true")
+t = wt / "specs/001-hogar/tasks.md"; t.parent.mkdir(parents=True)
+original = "# Tareas\r\n- [ ] T016 Revisar el salón\r\n- [ ] T017 Otra\r\n".encode("cp1252")
+t.write_bytes(original); g("add", "-A"); g("commit", "-qm", "base")
+base = g("rev-parse", "HEAD").decode().strip()
+P = object.__new__(C.Procesador); P.cfg = {"git_bin": ["git"]}
+datos = {"specs": "specs/001-hogar/tasks.md#T016"}
+# 1) codificación: solo cambia el espacio de la casilla; la «ó» en cp1252 (0xF3) sigue igual
+r = P.marcar_specs(12, wt, datos, base)
+assert r["resultado"] == "marcada", r
+esperado = original.replace(b"- [ ] T016", b"- [x] T016")
+assert g("show", ":specs/001-hogar/tasks.md") == esperado, g("show", ":specs/001-hogar/tasks.md")
+# 2) una prueba que reescribe tasks.md en el worktree tras la validación: su cambio no entra en el índice
+g("reset", "-q", "--hard", base)
+t.write_bytes(original + b"- [ ] T099 la prueba\r\n")
+assert P.marcar_specs(12, wt, datos, base)["resultado"] == "marcada"
+assert g("show", ":specs/001-hogar/tasks.md") == esperado and b"T099" not in g("show", ":specs/001-hogar/tasks.md")
+# 3) _solo_casilla_specs: la casilla sola vale; casilla + bit ejecutable, no
+g("reset", "-q", "--hard", base)
+t.write_bytes(esperado)
+assert P._solo_casilla_specs(wt, base, datos, "specs/001-hogar/tasks.md")
+os.chmod(t, 0o755)
+if g("diff", "--raw", base).split()[1:2] == [b"100755"]:  # el sistema de archivos registra el bit
+    assert not P._solo_casilla_specs(wt, base, datos, "specs/001-hogar/tasks.md")
+os.chmod(t, 0o644)
+# 4) T016.1 no es T016: no se marca y el resultado es el aviso de ID ausente
+g("reset", "-q", "--hard", base)
+t.write_bytes(b"- [ ] T016.1 Crear el hogar\n"); g("add", "-A")
+assert P.marcar_specs(12, wt, datos, base)["resultado"] == "no-encontrada"
+assert g("show", ":specs/001-hogar/tasks.md") == b"- [ ] T016.1 Crear el hogar\n"
 PY
 
 echo "== 4 quinquies. Revisión entre agentes: rondas, corrección, escalado al senior, rondas agotadas y antes_de_pr"

@@ -55,9 +55,11 @@ muestra como `esperando_dependencias: [N]`.
 En proyectos con specs (`specs/*/tasks.md`, como family-finance), la issue puede llevar la sección opcional
 **«Tarea de specs»** con `specs/<carpeta>/tasks.md#<ID>`, p. ej. `specs/001-hogar/tasks.md#T016`
 (`tablero.py nueva --specs …` la escribe). Cuando las pruebas pasan, y antes del commit, el coordinador cambia
-`- [ ] T016` por `- [x] T016` en ese archivo del worktree: la casilla va en el mismo commit que el trabajo y
-tasks.md no necesita estar en «Archivos permitidos» (ese cambio no cuenta como fuera de alcance; cualquier otro
-cambio en tasks.md, sí). Solo se marca la primera línea con ese ID exacto (`T016` no marca `T0160`).
+`- [ ] T016` por `- [x] T016` en la versión de ese archivo que ya pasó la validación de alcance (lo que las
+pruebas escriban en él no entra en el commit): la casilla va en el mismo commit que el trabajo y tasks.md no
+necesita estar en «Archivos permitidos» (ese cambio no cuenta como fuera de alcance; cualquier otro cambio en
+tasks.md, incluido su modo o bit ejecutable, sí). Solo se marca la primera línea con ese ID exacto (`T016` no marca
+`T0160` ni `T016.1`) y solo cambia ese byte: el resto del archivo se conserva tal cual, sea cual sea su codificación.
 
 Si el archivo no existe, la línea no está o la referencia no tiene ese formato, la tarea **no se bloquea**: la PR
 lo avisa en su sección «Tarea de specs» y puedes marcarla a mano. Sin la sección, todo funciona como siempre.

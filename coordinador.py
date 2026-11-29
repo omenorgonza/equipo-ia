@@ -1626,7 +1626,10 @@ def destino_specs(valor: str) -> tuple[str, str] | None:
 
 def _re_casilla(ident: str, hecha: bool) -> re.Pattern:
     marca = r"\[[xX]\]" if hecha else r"\[ \]"
-    return re.compile(rf"^([ \t]*[-*+][ \t]+){marca}([ \t]+{re.escape(ident)})(?![A-Za-z0-9_-])", re.M)
+    # Tras el ID no puede seguir otro carácter de ID (`T016` no casa con `T0160`, `T016-b` ni `T016.1`); un punto
+    # final de frase («T016. Crear…») sí vale. Mismo alfabeto que RE_SPECS, para que validar y buscar coincidan.
+    return re.compile(rf"^([ \t]*[-*+][ \t]+){marca}([ \t]+{re.escape(ident)})(?![A-Za-z0-9_-]|\.[A-Za-z0-9._-])",
+                      re.M)
 
 
 def seccion_specs(specs: dict | None) -> str:
@@ -1640,6 +1643,7 @@ def seccion_specs(specs: dict | None) -> str:
         "no-encontrada": f"⚠️ **Aviso:** no hay ninguna línea `- [ ] {specs.get('id', '')}` en `{specs.get('ruta', '')}`; "
                          "la casilla queda sin marcar (márcala a mano si procede).",
         "sin-archivo": f"⚠️ **Aviso:** `{specs.get('ruta', '')}` no existe en la rama; la casilla queda sin marcar.",
+        "error-indice": f"⚠️ **Aviso:** no se pudo escribir la casilla {ref} en el commit; márcala a mano.",
         "formato-no-valido": f"⚠️ **Aviso:** {ref} no tiene el formato `specs/<carpeta>/tasks.md#<ID>`; "
                              "no se ha marcado nada.",
     }.get(specs.get("resultado"), f"⚠️ **Aviso:** {ref}: resultado inesperado; no se ha marcado nada.")
@@ -1648,7 +1652,8 @@ def seccion_specs(specs: dict | None) -> str:
 
 def marcar_casilla(texto: str, ident: str) -> tuple[str, str]:
     """(texto, resultado) con resultado «marcada», «ya-marcada» o «no-encontrada».
-    Solo cambia el primer `- [ ] <ID>`: el resto del archivo queda byte a byte igual."""
+    Solo cambia el primer `- [ ] <ID>`: el resto del archivo queda byte a byte igual. El coordinador le pasa el
+    archivo decodificado en latin-1 (biyección byte↔carácter), así que no importa la codificación de tasks.md."""
     patron = _re_casilla(ident, False)
     if patron.search(texto):
         return patron.sub(lambda m: f"{m.group(1)}[x]{m.group(2)}", texto, count=1), "marcada"
@@ -3092,18 +3097,27 @@ class Procesador:
             return None
         return p
 
-    def _texto_en_base(self, wt: Path, commit: str, ruta: str) -> str | None:
-        """Contenido de `ruta` en el commit base, byte a byte (sin traducir CRLF), o None si no estaba."""
+    def _git_bytes(self, wt: Path, *args, entrada: bytes | None = None) -> bytes | None:
+        """Salida cruda de git (sin decodificar ni recortar), o None si falla."""
         try:
-            r = subprocess.run(resolver_bin(self.cfg["git_bin"] + ["show", f"{commit}:{ruta}"]), cwd=str(wt),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=120)
+            r = subprocess.run(resolver_bin(self.cfg["git_bin"] + list(args)), cwd=str(wt), input=entrada,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120,
+                               **({} if entrada is not None else {"stdin": subprocess.DEVNULL}))
         except (OSError, subprocess.TimeoutExpired):
             return None
-        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+        return r.stdout if r.returncode == 0 else None
+
+    def _texto_en_base(self, wt: Path, commit: str, ruta: str) -> str | None:
+        """Contenido de `ruta` en el commit base, byte a byte en latin-1 (sin traducir CRLF), o None si no estaba."""
+        b = self._git_bytes(wt, "show", f"{commit}:{ruta}")
+        return None if b is None else b.decode("latin-1")
 
     def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str) -> dict | None:
-        """Tras las pruebas y antes del commit: `- [ ] <ID>` → `- [x] <ID>` en el tasks.md de «### Tarea de specs»
-        y lo añade al índice. Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR. None sin la sección."""
+        """Tras las pruebas y antes del commit: `- [ ] <ID>` → `- [x] <ID>` en el tasks.md de «### Tarea de specs».
+        Parte de la versión del índice (la que pasó la validación de alcance, antes de las pruebas) y escribe en el
+        índice solo ese blob marcado, con el mismo modo: lo que las pruebas cambien en el worktree no entra en el
+        commit. Trabaja sobre bytes (latin-1), así que no altera nada más del archivo sea cual sea su codificación.
+        Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR. None sin la sección."""
         valor = datos.get("specs") or ""
         if not valor:
             return None
@@ -3113,24 +3127,32 @@ class Procesador:
             return {"valor": valor, "resultado": "formato-no-valido"}
         ruta, ident = dest
         info = {"valor": valor, "ruta": ruta, "id": ident}
-        p = self._archivo_specs(wt, ruta)
-        if p is None:
-            log(f"#{numero}: {ruta} no existe en el worktree; la casilla {ident} queda sin marcar")
+        linea = (self._git_bytes(wt, "ls-files", "-s", "-z", "--", ruta) or b"").split(b"\0")[0].decode("latin-1")
+        partes = linea.split("\t", 1)[0].split()
+        contenido = None
+        if len(partes) == 3 and partes[0] in ("100644", "100755") and partes[2] == "0":
+            contenido = self._git_bytes(wt, "cat-file", "blob", partes[1])
+        if contenido is None:
+            log(f"#{numero}: {ruta} no está en el índice como archivo normal; la casilla {ident} queda sin marcar")
             return {**info, "resultado": "sin-archivo"}
-        texto = p.read_bytes().decode("utf-8", "replace")
-        nuevo, resultado = marcar_casilla(texto, ident)
+        nuevo, resultado = marcar_casilla(contenido.decode("latin-1"), ident)
         if resultado == "marcada":
-            p.write_bytes(nuevo.encode("utf-8"))
+            sha = (self._git_bytes(wt, "hash-object", "-w", "--no-filters", "--stdin",
+                                   entrada=nuevo.encode("latin-1")) or b"").decode("ascii", "replace").strip()
+            if not re.fullmatch(r"[0-9a-f]{40,64}", sha) or self._git_bytes(
+                    wt, "update-index", "--cacheinfo", f"{partes[0]},{sha},{ruta}") is None:
+                log(f"#{numero}: no se pudo escribir la casilla {ident} de {ruta} en el índice")
+                return {**info, "resultado": "error-indice"}
         elif resultado == "ya-marcada":
             base = self._texto_en_base(wt, commit, ruta)
             if base is not None and marcar_casilla(base, ident)[1] == "marcada":
                 resultado = "marcada"  # la marcó un intento anterior (o el agente) sobre una base sin marcar
-        self.git.run("add", "--", ruta, cwd=wt, comprobar=False)
         log(f"#{numero}: tarea de specs {ruta}#{ident}: {resultado}")
         return {**info, "resultado": resultado}
 
     def _solo_casilla_specs(self, wt: Path, commit: str, datos: dict, ruta: str) -> bool:
-        """El único cambio de `ruta` frente a la base es la casilla de «### Tarea de specs» (no cuenta como fuera)."""
+        """El único cambio de `ruta` frente a la base es la casilla de «### Tarea de specs» (no cuenta como fuera):
+        mismo modo (un cambio del bit ejecutable sí cuenta como fuera) y, byte a byte, la base con la casilla marcada."""
         dest = destino_specs(datos.get("specs", ""))
         if not dest or dest[0] != ruta:
             return False
@@ -3138,8 +3160,16 @@ class Procesador:
         base = self._texto_en_base(wt, commit, ruta)
         if p is None or base is None:
             return False
+        raw = (self._git_bytes(wt, "diff", "--raw", "--no-renames", commit, "--", ruta) or b"").decode("latin-1")
+        modos = [ln[1:].split()[:2] for ln in raw.splitlines() if ln.startswith(":")]
+        if len(modos) != 1 or len(modos[0]) != 2 or modos[0][0] != modos[0][1] \
+                or modos[0][0] not in ("100644", "100755"):
+            return False
         marcado, resultado = marcar_casilla(base, dest[1])
-        return resultado == "marcada" and p.read_bytes().decode("utf-8", "replace") == marcado
+        try:
+            return resultado == "marcada" and p.read_bytes().decode("latin-1") == marcado
+        except OSError:
+            return False
 
     def correr_prueba(self, numero: int, wt: Path, clave: str) -> dict:
         """Ejecuta una clave de `pruebas`. estado: ok | rojo | sin-ejecutar (no existe, no arranca o no termina)."""
