@@ -95,8 +95,11 @@ procesada: la repite en la vuelta siguiente (las PR que ya están al día se sal
 
 Si GitHub rechaza el Update branch por otro motivo (red, permisos, rama protegida), se anota en el log
 (`prs_sin_actualizar`) y se reintenta en las vueltas siguientes, aunque no se integre nada más; tras 5 intentos
-fallidos se deja: púlsalo tú en la PR. Una tarjeta que esperó en cola arranca siempre desde el `main` actual,
-aunque tuviera un commit base de un intento anterior. Solo se vigilan las PR integradas que abrió el equipo; si integras
+fallidos se deja: púlsalo tú en la PR. GitHub aplica el Update branch en diferido, así que aceptar la solicitud no
+basta: en la vuelta siguiente el coordinador comprueba que el `main` ya está dentro de la rama y, si no, lo vuelve a
+pedir (con el mismo límite de 5). Una tarjeta que esperó en cola arranca siempre desde el `main` actual, aunque
+tuviera un commit base de un intento anterior o ya existiera su rama o su worktree (solo se conserva la base antigua
+si la rama tiene commits propios, que no se descartan). Solo se vigilan las PR integradas que abrió el equipo; si integras
 otra cosa en `main`, GitHub mostrará **Update branch** en las PR abiertas como siempre.
 
 **Apagarlo.** Con `"solapes": {"respetar": false}` en el `config.json` del proyecto, el equipo vuelve al

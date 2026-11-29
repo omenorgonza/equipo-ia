@@ -1324,6 +1324,23 @@ r = json.loads(sys.argv[1])
 assert int(os.environ["QD"]) in r.get("revision", []), r
 assert {int(os.environ["QB"]), int(os.environ["QF"])} <= set(r.get("en_cola_tras_solape", [])), r
 PY
+# B lleva un commit base antiguo fijado (el main de antes de A) en su issue y en el registro, y una rama local de un
+# intento anterior en ese commit: al salir de la cola debe partir igualmente del main actual, no de esa base.
+git -C proyectos/demo/repo fetch -q origin
+QB_VIEJO=$(git -C proyectos/demo/repo rev-parse origin/main)
+git -C proyectos/demo/repo branch -f "agente/local/issue-$QB" "$QB_VIEJO"
+QB="$QB" QB_VIEJO="$QB_VIEJO" python3 - <<'PY'
+import json, os, sqlite3
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+i = s["issues"][f"oscar/demo-app#{os.environ['QB']}"]
+i["body"] = i["body"].replace("### Commit base\n\n_No response_", f"### Commit base\n\n{os.environ['QB_VIEJO']}", 1)
+assert os.environ["QB_VIEJO"] in i["body"], i["body"]
+json.dump(s, open(st, "w"), indent=1)
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+if con.execute("SELECT name FROM sqlite_master WHERE name='tareas'").fetchone():  # si B ya tiene registro
+    con.execute("UPDATE tareas SET commit_base=? WHERE issue=?", (os.environ["QB_VIEJO"], int(os.environ["QB"])))
+    con.commit()
+PY
 # Óscar integra la PR de A: main avanza; tablero-pr.yml pasaría la tarjeta a Done.
 QA="$QA" python3 - <<'PY' > "$S.cola-pr-a"
 import json, os
@@ -1364,6 +1381,19 @@ PY
 git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QB" \
   && [ "$(git -C "$REM" show "agente/local/issue-$QB:tabla.py")" = "A" ] \
   && ok "B arranca desde el main nuevo (con la PR de A integrada)" || mal "B no parte del main con A integrada"
+QB="$QB" QC="$QC" QB_VIEJO="$QB_VIEJO" MAIN_NUEVO="$(git -C "$REM" rev-parse main)" python3 - <<'PY' \
+  && ok "registro: B con el commit base nuevo (no el fijado) y la puesta al día de C pendiente de confirmar" \
+  || mal "registro de B o de C tras integrar A"
+import json, os, sqlite3
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+base, = con.execute("SELECT commit_base FROM tareas WHERE issue=?", (int(os.environ["QB"]),)).fetchone()
+assert base != os.environ["QB_VIEJO"] and base == os.environ["MAIN_NUEVO"], (base, os.environ["QB_VIEJO"])
+t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QB"]),)).fetchone()
+assert "tras_solape" not in json.loads(t or "{}"), t
+# «Update branch» es asíncrono en GitHub: aceptar la solicitud no basta, se comprueba en la vuelta siguiente
+t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QC"]),)).fetchone()
+assert (json.loads(t or "{}").get("al_dia_pendiente") or {}).get("solicitado"), t
+PY
 grep -q "#$QB: ya no comparte archivos con trabajo abierto" "$S.cola4.log" && ok "el log anuncia que B sale de la cola" || mal "el log no anuncia la salida de B"
 
 echo "== 5. Panel local"

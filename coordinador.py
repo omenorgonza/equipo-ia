@@ -1884,8 +1884,9 @@ class Procesador:
 
     def _poner_al_dia(self, con, filas, prs: dict, integradas: list[int], tras: str, resumen: dict) -> None:
         """Update branch en las PR abiertas del equipo sin conflictos; Bloqueo con sugerencia en las que chocan.
-        Si GitHub falla al actualizar una, se anota en su registro (`al_dia_pendiente`) y se reintenta en las vueltas
-        siguientes, hasta MAX_INTENTOS_AL_DIA; luego se deja para que Óscar pulse «Update branch»."""
+        Cada solicitud (aceptada o fallida) se anota en su registro (`al_dia_pendiente`): GitHub la aplica de forma
+        asíncrona, así que solo se da por buena cuando una vuelta siguiente ve la base dentro de la rama. Hasta
+        entonces se reintenta, hasta MAX_INTENTOS_AL_DIA; luego se deja para que Óscar pulse «Update branch»."""
         def pendiente(n: int, valor: dict | None) -> None:
             fila = obtener(con, self.repo, n)
             t = json.loads((fila["tiempos"] if fila else None) or "{}")
@@ -1916,15 +1917,24 @@ class Procesador:
                          cwd=self.git.clon, timeout=120)
             archivos = [l.strip() for l in (r.stdout or "").splitlines()[1:] if l.strip()] if r.returncode == 1 else []
             if r.returncode != 1:
+                intentos = int(previo.get("intentos") or 0) + 1
                 try:
                     self.gh.run("api", "-X", "PUT", f"repos/{self.repo}/pulls/{pr}/update-branch")
-                    log(f"#{n}: PR #{pr} actualizada con {base} tras integrar {tras} (Update branch); la CI vuelve a correr")
+                    # GitHub solo acepta la solicitud (202): la actualización es asíncrona y puede no aplicarse.
+                    # El reintento se conserva hasta que la próxima vuelta vea la base dentro de la rama (arriba,
+                    # `merge-base --is-ancestor` tras el fetch); si nunca entra, se avisa tras MAX_INTENTOS_AL_DIA.
+                    log(f"#{n}: pedido «Update branch» de la PR #{pr} con {base} tras integrar {tras}; "
+                        "compruebo en la próxima vuelta que se ha aplicado (la CI vuelve a correr)")
                     resumen.setdefault("prs_actualizadas", []).append(n)
-                    pendiente(n, None)
+                    if intentos >= MAX_INTENTOS_AL_DIA:
+                        log(f"#{n}: la PR #{pr} sigue sin {base} tras {intentos} solicitudes; si no se actualiza, "
+                            "pulsa «Update branch» en la PR")
+                        pendiente(n, None)
+                    else:
+                        pendiente(n, {"tras": previo.get("tras") or tras, "intentos": intentos, "solicitado": True})
                     continue
                 except (RuntimeError, Transitorio) as e:
                     if "conflict" not in str(e).lower():  # red, permisos, rama protegida…: aviso, sin bloquear la tarea
-                        intentos = int(previo.get("intentos") or 0) + 1
                         resumen.setdefault("prs_sin_actualizar", []).append(n)
                         if intentos >= MAX_INTENTOS_AL_DIA:
                             log(f"#{n}: GitHub no pudo actualizar la PR #{pr} tras {intentos} intentos "
@@ -2191,28 +2201,47 @@ class Procesador:
         progreso_iniciar(numero, agente, wt)
         lim_git = 300
 
-        # 1. worktree desde el commit base registrado
-        if not paso_hecho(f, "worktree"):
+        # 1. worktree desde el commit base registrado.
+        # Tras esperar en cola por un solape, cualquier commit base guardado (el de la issue o el de un intento
+        # anterior) es anterior a la PR que esperaba: se parte del main actual, también si la rama o el worktree
+        # ya existían de un intento anterior (salvo que la rama tenga commits propios, que no se descartan).
+        tras_solape = bool(issue_gh.get("_tras_solape") or json.loads(f["tiempos"] or "{}").get("tras_solape"))
+        if not paso_hecho(f, "worktree") or tras_solape:
             self._paso(numero, "worktree", lim_git)
             t0 = time.time()
             with self.git_lock:
                 self.git.run("fetch", "origin", "--prune")
-                base = datos["rama_base"] or self.git.rama_por_defecto()
-                # tras esperar en cola por un solape, cualquier commit base guardado (el de la issue o el de un
-                # intento anterior en el registro) es anterior a la PR que esperaba: se parte del main actual
-                tras_solape = issue_gh.get("_tras_solape") or json.loads(f["tiempos"] or "{}").get("tras_solape")
-                commit = ("" if tras_solape else (f["commit_base"] or datos["commit_base"])) \
-                    or self.git.run("rev-parse", f"origin/{base}")
-                commit = self.git.run("rev-parse", "--verify", f"{commit}^{{commit}}")
+                base = (f["rama_base"] if paso_hecho(f, "worktree") else "") or datos["rama_base"] \
+                    or self.git.rama_por_defecto()
+                actual = self.git.run("rev-parse", "--verify", f"origin/{base}^{{commit}}")
+                anterior = f["commit_base"] or datos["commit_base"]
+                commit = actual if tras_solape else self.git.run(
+                    "rev-parse", "--verify", f"{anterior or actual}^{{commit}}")
                 self.git.run("worktree", "prune", comprobar=False)
-                if wt.exists():
+                existe_rama = bool(self.git.run("branch", "--list", rama, comprobar=False))
+                if paso_hecho(f, "worktree") and wt.exists():
+                    # worktree de un intento anterior que no llegó al agente: se rehace sobre la base actual
+                    if self._commits_propios(rama, base, cwd=wt):
+                        commit = self._base_conservada(rama, base, anterior)
+                        log(f"#{numero}: la rama {rama} ya tiene commits propios; conserva su base {commit[:10]}")
+                    else:
+                        self.git.run("reset", "--hard", commit, cwd=wt)
+                        self.git.run("clean", "-fd", cwd=wt, comprobar=False)
+                elif wt.exists():
                     raise Bloqueo(f"Ya existe {wt} sin registro coherente", "Revísalo a mano y elimínalo o ejecuta `reanudar`.")
-                if self.git.run("branch", "--list", rama, comprobar=False):
-                    self.git.run("worktree", "add", str(wt), rama)
+                elif existe_rama:
+                    if tras_solape and not self._commits_propios(rama, base):
+                        # rama sin trabajo propio de un intento anterior: se recoloca en la base actual
+                        self.git.run("worktree", "add", "-B", rama, str(wt), commit)
+                    else:
+                        self.git.run("worktree", "add", str(wt), rama)
+                        if tras_solape:
+                            commit = self._base_conservada(rama, base, anterior)
+                            log(f"#{numero}: la rama {rama} ya tiene commits propios; conserva su base {commit[:10]}")
                 else:
                     self.git.run("worktree", "add", "-b", rama, str(wt), commit)
             t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
-            t_reg.pop("tras_solape", None)  # ya consumida: el commit base nuevo queda en el registro
+            t_reg.pop("tras_solape", None)  # ya consumida: el commit base real queda en el registro
             actualizar(con, self.repo, numero, rama_base=base, commit_base=commit, tiempos=json.dumps(t_reg))
             self._marcar(con, numero, "worktree", t0)
             log(f"#{numero}: worktree {wt} rama {rama} base {commit[:10]}")
@@ -2577,6 +2606,19 @@ class Procesador:
 
     def _head(self, wt: Path) -> str:
         return self.git.run("rev-parse", "HEAD", cwd=wt)
+
+    def _commits_propios(self, rama: str, base: str, cwd: Path | None = None) -> bool:
+        """¿Tiene la rama local commits que no están en origin/<base>? (trabajo que no se debe descartar)"""
+        n = self.git.run("rev-list", "--count", f"origin/{base}..{rama}", cwd=cwd, comprobar=False)
+        return not (n or "").strip().isdigit() or int(n.strip()) > 0
+
+    def _base_conservada(self, rama: str, base: str, anterior: str | None) -> str:
+        """Commit base real de una rama que se conserva: el registrado si es ancestro suyo; si no, el ancestro común."""
+        if anterior:
+            sha = self.git.run("rev-parse", "--verify", f"{anterior}^{{commit}}", comprobar=False)
+            if sha and self.git.run("merge-base", sha, rama, comprobar=False) == sha:  # ancestro de la rama
+                return sha
+        return self.git.run("merge-base", f"origin/{base}", rama)
 
     def _sucio(self, wt: Path) -> bool:
         return bool(self.git.run("status", "--porcelain", "--untracked-files=all", cwd=wt))
