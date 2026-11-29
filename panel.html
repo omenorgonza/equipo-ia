@@ -135,6 +135,13 @@
   .tarj .sig-t { width: 100%; color: var(--muted); font-size: 12.5px; padding-left: 2px; }
   /* Dependencias pendientes (sección «Dependencias» + «Blocked by» de GitHub) de las tareas en To Do. */
   .tarj .espera { width: 100%; color: var(--muted); font-size: 12.5px; padding-left: 2px; }
+  /* Distintivo de la cola de To Do (solapes.respetar): verde = independiente u orden libre; ámbar = en cola tras #N. */
+  .dist { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+  .dist.verde { background: #e6f4ea; border-color: #9fd3ae; color: #1e5b2f; }
+  .dist.ambar { background: #fdf3dc; border-color: var(--warn); color: #7a4f0a; }
+  @media (prefers-color-scheme: dark) {
+    .dist.verde { background: #1d3424; color: #a7e0b5; } .dist.ambar { background: #3a2e14; color: #f3cf7a; }
+  }
   @media (prefers-color-scheme: dark) {
     .prog.atasco, .at.atasco { background: #3a2e14; } .prog.atasco .aviso { color: #f3cf7a; }
   }
@@ -302,6 +309,7 @@ function pintar() {
       <span class="t"><b>${resumen}</b>
         ${acciones.length > 1 ? `<span class="luego">Después: ${acciones.slice(1, 5).map((a, i) => `${i + 2}. ${esc(a.texto)}`).join(" · ")}</span>` : ""}
         ${esperas.length ? `<span class="luego">${esperas.map(e => `⏸ #${e.numero} ${esc(e.texto)}`).join(" · ")}</span>` : ""}
+        ${(s.en_cola || []).length ? `<span class="luego">En cola de To Do: ${s.en_cola.map(e => `#${e.numero} ${esc(e.texto)}`).join(" · ")}</span>` : ""}
         ${s.error ? `<span class="luego">Aviso: ${esc(s.error)}</span>` : ""}
       </span>
       ${primera ? botonSiguiente(p.nombre, primera) : ""}
@@ -339,6 +347,7 @@ function pintar() {
         ${activas.map(t => `<div class="tarj"><span>${esc(CORTO[t.e] || t.e)}</span>
           <a href="${esc(t.pr || t.url)}" target="_blank" rel="noopener">#${t.numero} ${esc(t.titulo)}</a>
           <span class="pr">${esc((t.prioridad || "").slice(0,2))} ${esc(t.agente || "")}</span>
+          ${htmlDistintivo(t)}
           ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
             `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
           ${t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
@@ -353,6 +362,13 @@ function pintar() {
         <span class="paleta" title="Color del proyecto">${PALETA.map(c => `<button class="c-${c} ${c === p.color ? "sel" : ""}"
           title="${c}" aria-label="Color ${c}" onclick="cambiarColor('${p.nombre}','${c}')"></button>`).join("")}</span>
       </div></article>`; }).join("") || `<div class="vacio">Aún no hay proyectos. Usa «Nuevo proyecto» o «Añadir proyecto existente».</div>`;
+}
+
+// Distintivo de una tarjeta de To Do: 🟢 independiente / orden libre o 🟡 en cola tras #N; el motivo, al pasar por encima.
+function htmlDistintivo(t) {
+  const d = t.distintivo;
+  if (!d || !d.texto) return "";
+  return `<span class="dist ${d.tipo === "en_cola" ? "ambar" : "verde"}" title="${esc(d.motivo || d.texto)}">${esc(d.texto)}</span>`;
 }
 
 // Escalado automático al senior (escalar_fallos / fallos_para_escalar del config.json del proyecto). Lo que se ha

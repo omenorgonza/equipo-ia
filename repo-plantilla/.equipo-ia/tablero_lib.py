@@ -206,22 +206,33 @@ class Tablero:
         self.graphql(q, p=self.id, i=item)
 
     # ------------------------------------------------------------------ siguiente paso
-    def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None) -> dict:
+    def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None,
+                  solapes: bool = True) -> dict:
         """Calcula el siguiente paso (`recomendar`) con las PR abiertas de `repos` y, con `escribir`, rellena o
         vacía el campo Siguiente solo en las tarjetas cuyo valor cambia. Devuelve la recomendación con
-        `escritas` (número de escrituras; None si no se escribió) y `error_prs` si no se pudieron leer las PR."""
+        `escritas` (número de escrituras; None si no se escribió) y `error_prs` si no se pudieron leer las PR.
+        `solapes` (config `solapes.respetar`): distintivo 🟢/🟡 de las tarjetas de To Do."""
         items = self.items() if items is None else items
-        prs, error = {}, None
+        prs, error, sin_prs = {}, None, set()
         for repo in repos:
             try:
                 for n, info in prs_abiertas(repo, self.gh_bin, self.env).items():
                     prs[(repo.lower(), n)] = info
             except ErrorTablero as e:
                 error = str(e)
-        rec = recomendar(items, prs)
+                sin_prs.add(repo.lower())  # solo este repo queda sin comprobar solapes, como en su coordinador
+        rec = recomendar(items, prs, solapes=solapes, repos_sin_prs=sin_prs)
         rec["error_prs"], rec["escritas"] = error, None
-        if escribir and not error:  # sin las PR, la recomendación de Review sería falsa: no se publica
+        if escribir and not error:
             rec["escritas"] = escribir_siguiente(self, items, rec)
+        elif escribir and solapes:
+            # Con `solapes.respetar: false` no hay distintivos y se conserva el comportamiento anterior: sin las
+            # PR no se escribe nada. Con solapes activos, sin las PR, la recomendación de Review sería falsa y no se publica; pero las tarjetas de To Do sí
+            # (su distintivo o, si tienen Bloqueo, «reanudar»): si no, el campo podría seguir diciendo 🟢 mientras
+            # el coordinador retiene o ha bloqueado la tarjeta. Sin el número de orden, que depende de Review.
+            todo = {_clave(it) for it in items if it.get("abierta") and it.get("estado") == TODO}
+            parcial = {**rec, "tarjetas": {k: re.sub(r"^▶ \d+ · ", "▶ ", v) for k, v in rec["tarjetas"].items()}}
+            rec["escritas"] = escribir_siguiente(self, items, parcial, solo=todo | set(rec["distintivos"]))
         return rec
 
 
@@ -273,6 +284,66 @@ def archivos_compartidos(a: list[str], b: list[str]) -> list[str]:
     return sorted(comunes)
 
 
+ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
+
+
+def orden_libre(etiquetas) -> bool:
+    return ORDEN_LIBRE in {str(e).strip().lower() for e in etiquetas or []}
+
+
+def respetar_solapes(cfg: dict | None) -> bool:
+    """`solapes.respetar` del config.json (por defecto sí; «false», «no», 0… lo apagan)."""
+    solapes = (cfg or {}).get("solapes")
+    valor = solapes.get("respetar", True) if isinstance(solapes, dict) else True
+    if isinstance(valor, str):
+        return valor.strip().lower() not in ("false", "0", "no", "off", "falso", "")
+    return valor is None or bool(valor)
+
+
+def ocupantes(items: list[dict], prs: dict[tuple[str, int], dict]) -> list[dict]:
+    """Trabajo que ocupa archivos para la cola de To Do: las PR abiertas (sus archivos cambiados) y las tarjetas en
+    Doing que aún no tienen PR (sus archivos permitidos). [{repo, numero, pr, archivos, donde}]."""
+    salida, con_pr = [], set()
+    for (repo, n), pr in prs.items():
+        con_pr.add((repo, n))
+        salida.append({"repo": repo, "numero": n, "pr": pr.get("pr"), "archivos": pr.get("archivos") or [],
+                       "donde": "pr"})
+    for it in items:
+        if it.get("abierta") and it.get("estado") == DOING and _clave(it) not in con_pr:
+            salida.append({"repo": it["repo"].lower(), "numero": it["numero"], "pr": None,
+                           "archivos": datos_cuerpo(it.get("cuerpo") or "")["archivos"], "donde": "doing"})
+    return salida
+
+
+def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict],
+                por_delante: list[dict] = ()) -> dict | None:
+    """Por qué una tarjeta de To Do espera en la cola (None si es independiente y puede arrancar).
+
+    Espera si comparte archivos (salvo README/docs/ensayos) con una PR abierta, una tarea en curso o una tarjeta
+    que va antes en To Do (`por_delante`: [{repo, numero, archivos}]). Devuelve {tras, pr, archivos, texto}."""
+    repo = repo.lower()
+    for o in ocupado:  # solo el trabajo del mismo repo: un archivo con igual nombre en otro repo no es solape
+        if o["repo"].lower() != repo or o["numero"] == numero:
+            continue
+        c = archivos_compartidos(archivos, o["archivos"])
+        if not c:
+            continue
+        lista = ", ".join(c[:3])
+        if o["donde"] == "pr":
+            texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con su PR #{o['pr']} (arranca al integrarla)"
+        else:
+            texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con esa tarea en curso"
+        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "texto": texto}
+    for o in por_delante:
+        if o["repo"].lower() != repo or o["numero"] == numero:
+            continue
+        c = archivos_compartidos(archivos, o["archivos"])
+        if c:
+            return {"tras": o["numero"], "pr": None, "archivos": c,
+                    "texto": f"🟡 en cola tras #{o['numero']}: comparte {', '.join(c[:3])} y va antes en To Do"}
+    return None
+
+
 def resumen_ci(rollup: list[dict] | None) -> str:
     """statusCheckRollup → «verde», «rojo», «pendiente» o «sin_ci» (la PR no tiene checks)."""
     if not rollup:
@@ -311,15 +382,23 @@ def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
 
 
-def recomendar(items: list[dict], prs: dict[tuple[str, int], dict]) -> dict:
+def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True,
+               prs_ok: bool = True, repos_sin_prs: set[str] | None = None) -> dict:
     """Siguiente paso para Óscar a partir de las tarjetas (`Tablero.items()`) y sus PR abiertas.
 
     Orden de las acciones: 1) integrar las PR en Review con CI verde (las de una cadena, dependencia primero);
     2) arreglar PR con conflictos o CI en rojo; 3) reanudar tarjetas bloqueadas; 4) pasar a To Do las de Planning
     que pueden empezar ya. Una de Planning espera («⏸») si su dependencia no está integrada o si comparte
     archivos (salvo README/docs/ensayos) con una PR abierta, una tarea en curso o en cola, u otra recomendada antes.
-    Devuelve {"acciones": [...], "esperas": [...], "tarjetas": {(repo, n): texto del campo Siguiente}, "resumen"}.
+    Con `solapes`, cada tarjeta de To Do lleva su distintivo: 🟢 independiente / orden libre, o 🟡 en cola tras la
+    tarea (PR abierta, en curso o antes en To Do) con la que comparte archivos; la cola del coordinador aplica la
+    misma regla (`motivo_cola`). Con `prs_ok` falso (no se pudieron leer las PR abiertas) ninguna tarjeta sin
+    «orden:libre» se anuncia 🟢: queda 🟡 sin comprobar, igual que la deja el coordinador. Con `repos_sin_prs`,
+    lo mismo solo para las tarjetas de esos repos (cuyo listado falló): las demás se comprueban normalmente.
+    Devuelve {"acciones": [...], "esperas": [...], "en_cola": [...], "tarjetas": {(repo, n): texto del campo
+    Siguiente}, "distintivos": {(repo, n): {tipo, texto, motivo}}, "resumen"}.
     """
+    sin_prs = {r.lower() for r in repos_sin_prs or ()}
     por_clave = {_clave(it): it for it in items}
     datos = {_clave(it): datos_cuerpo(it.get("cuerpo") or "") for it in items}
     orden = lambda it: (rango_prioridad(it.get("prioridad")), it.get("creada") or "", it["numero"])  # noqa: E731
@@ -328,6 +407,8 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict]) -> dict:
     textos: dict[tuple[str, int], str] = {}
     acciones: list[dict] = []
     esperas: list[dict] = []
+    en_cola: list[dict] = []
+    distintivos: dict[tuple[str, int], dict] = {}
 
     def agente(it):
         return next((e.split(":", 1)[1] for e in it["etiquetas"] if e.startswith("agent:")), None) \
@@ -400,7 +481,10 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict]) -> dict:
     for it, texto, comando in arreglos:
         accion(it, "arreglar", texto, comando)
 
-    # 3) Bloqueadas en To Do / Doing: reanudar.
+    # 3) Bloqueadas en To Do / Doing: reanudar. Las de To Do sin bloqueo llevan su distintivo de la cola (con
+    # `solapes`): 🟢 independiente (arranca en cuanto le toque) o 🟡 en cola tras otra que toca lo mismo.
+    ocupado = ocupantes(items, prs) if solapes else []
+    por_delante: list[dict] = []
     for it in activas:
         if it["estado"] in (TODO, DOING) and it["bloqueo"]:
             accion(it, "reanudar", f"reanudar {it['numero']} (#{it['numero']} {titulo(it)})", f"reanudar {it['numero']}")
@@ -409,7 +493,51 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict]) -> dict:
         elif it["estado"] == TODO:
             faltan = deps_sin_integrar(it)
             nota = f"; ojo: #{faltan[0][0]} está {faltan[0][1]}" if faltan else ""
-            textos[_clave(it)] = f"⏳ en cola: la cogerá {agente(it) or 'el equipo'}{nota}"
+            quien = agente(it) or "el equipo"
+            if not solapes:
+                textos[_clave(it)] = f"⏳ en cola: la cogerá {quien}{nota}"
+                continue
+            # Como el coordinador: una dependencia que aún no está en Review ni integrada la deja fuera antes de
+            # mirar solapes, así que tampoco ocupa sus archivos para las que van detrás.
+            bloquean = [(d, donde) for d, donde in faltan if not donde.startswith("en review")]
+            if bloquean:
+                motivo = f"🟡 espera dependencia #{bloquean[0][0]} ({bloquean[0][1]})"
+                textos[_clave(it)] = motivo
+                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 espera dependencia #{bloquean[0][0]}",
+                                           "motivo": motivo, "tras": bloquean[0][0]}
+                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": bloquean[0][0],
+                                "url": it.get("url")})
+                continue
+            archivos = datos[_clave(it)]["archivos"]
+            if orden_libre(it["etiquetas"]):
+                # como en el coordinador: arranca sin esperar, pero ocupa sus archivos para las que van detrás
+                por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
+                textos[_clave(it)] = f"🟢 orden libre: la cogerá {quien} aunque comparta archivos{nota}"
+                distintivos[_clave(it)] = {"tipo": "libre", "texto": "🟢 orden libre", "motivo": textos[_clave(it)]}
+                continue
+            if not prs_ok or it["repo"].lower() in sin_prs:
+                # sin las PR abiertas de su repo el coordinador no arranca a ciegas: tampoco se anuncia 🟢
+                # el motivo empieza por el distintivo, como «🟡 en cola tras #N: …», y es lo que llega a Siguiente
+                motivo = ("🟡 en cola: sin comprobar solapes (no pude leer las PR abiertas de su repo); "
+                          "se comprueba en la próxima vuelta")
+                textos[_clave(it)] = motivo
+                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": "🟡 en cola: sin comprobar solapes",
+                                           "motivo": motivo, "tras": None}
+                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": None,
+                                "url": it.get("url")})
+                continue
+            m = motivo_cola(it["repo"], it["numero"], archivos, ocupado, por_delante)
+            por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
+            if m:
+                textos[_clave(it)] = m["texto"]
+                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 en cola tras #{m['tras']}",
+                                           "motivo": m["texto"], "tras": m["tras"]}
+                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": m["texto"], "tras": m["tras"],
+                                "url": it.get("url")})
+            else:
+                textos[_clave(it)] = f"🟢 independiente: la cogerá {quien}{nota}"
+                distintivos[_clave(it)] = {"tipo": "independiente", "texto": "🟢 independiente",
+                                           "motivo": textos[_clave(it)]}
 
     # 4) Planning: pasar a To Do lo que puede empezar ya; el resto espera con su motivo.
     recomendadas = []  # (tarjeta, archivos)
@@ -453,21 +581,28 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict]) -> dict:
         resumen = f"Siguiente paso: {acciones[0]['texto']}"
     elif any(it["estado"] == DOING for it in activas):
         resumen = "Nada que hacer ahora: el equipo está trabajando"
+    elif en_cola and all(_clave(it) in distintivos and distintivos[_clave(it)]["tipo"] == "en_cola"
+                         for it in activas if it["estado"] == TODO and not it["bloqueo"]):
+        resumen = "Nada que hacer ahora: las tareas de To Do esperan en cola a que se integre la PR con la que chocan"
     elif any(it["estado"] == TODO for it in activas):
         resumen = "Nada que hacer ahora: hay tareas en To Do (arranca el equipo si está parado)"
     elif esperas:
         resumen = "Nada que hacer ahora: todo lo de Planning está esperando (mira el motivo de cada tarjeta)"
     else:
         resumen = "Nada pendiente: crea tareas o pasa propuestas de Backlog a Planning"
-    return {"acciones": acciones, "esperas": esperas, "tarjetas": tarjetas, "resumen": resumen}
+    return {"acciones": acciones, "esperas": esperas, "en_cola": en_cola, "tarjetas": tarjetas,
+            "distintivos": distintivos, "resumen": resumen}
 
 
-def escribir_siguiente(t: Tablero, items: list[dict], rec: dict) -> int:
-    """Rellena o vacía el campo Siguiente de cada tarjeta solo si cambia. Devuelve el número de escrituras."""
+def escribir_siguiente(t: Tablero, items: list[dict], rec: dict, solo: set | None = None) -> int:
+    """Rellena o vacía el campo Siguiente de cada tarjeta solo si cambia (con `solo`, únicamente las tarjetas de
+    esas claves). Devuelve el número de escrituras."""
     if CAMPO_SIGUIENTE not in t.campos:
         raise ErrorTablero(f"El tablero no tiene el campo {CAMPO_SIGUIENTE!r}: python3 tablero.py siguiente lo crea")
     escritas = 0
     for it in items:
+        if solo is not None and _clave(it) not in solo:
+            continue
         nuevo = rec["tarjetas"].get(_clave(it), "")
         if (it.get("siguiente") or "").strip() != nuevo.strip():
             t.poner_texto(it["item_id"], CAMPO_SIGUIENTE, nuevo)
