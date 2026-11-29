@@ -21,7 +21,8 @@
       defecto, el dueño del repo); si no, se quita la etiqueta y se comenta que se ignora. Las tarjetas en Doing
       o en columnas posteriores no se mueven (se comenta por qué), tampoco si pasan a Doing mientras se mueven.
       Se comenta antes de quitar la etiqueta: si falla el comentario, un reintento repite la operación entera.
-      Si la timeline no confirma qué estado sustituyó el movimiento, falla sin comentar ni quitar la etiqueta.
+      Si la timeline no confirma qué estado sustituyó el movimiento, falla sin comentar ni quitar la etiqueta. Sin
+      timeline, el movimiento solo se hace con la marca de Bloqueo puesta (el coordinador no la toma entretanto).
 Arrastrar una tarjeta nunca ejecuta un despliegue: ningún workflow se dispara por cambios del tablero.
 """
 from __future__ import annotations
@@ -261,7 +262,8 @@ def marca_de_bloqueo(t: T.Tablero, item_id: str) -> dict | None:
 def _quitar_marca(t: T.Tablero, numero: int, item_id: str) -> None:
     """Borra la marca solo si sigue siendo nuestra: un Bloqueo real puesto entretanto se respeta."""
     actual = _consultar(lambda: marca_de_bloqueo(t, item_id), 3, 2)
-    if actual is None or not actual["texto"].startswith(MARCA):
+    texto = actual["texto"] if actual else (t.item_de_issue(REPO, numero) or {}).get("bloqueo") or ""
+    if not texto.startswith(MARCA):
         return
     try:
         t.poner_texto(item_id, T.CAMPO_BLOQUEO, "")
@@ -287,28 +289,27 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guard
     timeline aún no muestre los cambios que lo siguieron.
     Si la marca y la timeline respondieron antes de escribir, GitHub las ofrece: un fallo después de escribir es
     transitorio, se reintenta y, si persiste o la timeline no llega a mostrar nuestra escritura, se lanza
-    SinConfirmar en vez de dar el movimiento por bueno. Solo cuando no responden ni antes de escribir (el doble de
-    pruebas no las conoce) queda la relectura previa.
+    SinConfirmar en vez de dar el movimiento por bueno. Cuando no responden ni antes de escribir (fallo de GitHub o el
+    doble de pruebas, que no las conoce), la guarda es la marca de Bloqueo (`_mover_sin_timeline`).
+    Restaurar también relee el campo: si cambió después de nuestra escritura, manda ese cambio.
     Devuelve el estado en que queda la tarjeta."""
     puede_pisar = GUARDAS[guarda]
     antes = _consultar(lambda: cambios_de_estado(t, numero), 2, 2)
     previa = _consultar(lambda: momento_de_escritura(t, item_id), 2, 2) if antes is not None else None
-    if previa is None:  # sin marca ni timeline: solo queda la relectura justo antes de escribir
-        fresco = (t.item_de_issue(REPO, numero) or {}).get("estado")
-        if not puede_pisar(fresco) or fresco == estado:
-            return fresco
-        t.mover(item_id, estado)
-        return (t.item_de_issue(REPO, numero) or {}).get("estado")
+    if previa is None:  # sin hora del campo ni timeline: la marca de Bloqueo es la única guarda
+        return _mover_sin_timeline(t, numero, item_id, estado, guarda)
     bloqueo = _consultar(lambda: marca_de_bloqueo(t, item_id), 2, 2)
     pendiente = _MARCA_RE.match(bloqueo["texto"]) if bloqueo else None
     releer = False
     if pendiente and previa["estado"] == pendiente.group(1) and (
-            not previa["cuando"] or not bloqueo["cuando"] or previa["cuando"] > bloqueo["cuando"]):
+            not previa["cuando"] or not bloqueo["cuando"] or previa["cuando"] >= bloqueo["cuando"]):
         # una ejecución anterior escribió con la marca puesta y no llegó a confirmarlo: antes de aceptar el estado
-        # que dejó, se comprueba qué sustituyó (y se restaura si no podía pisarlo). Sin confirmación, SinConfirmar
-        # otra vez y la marca sigue.
+        # que dejó, se comprueba qué sustituyó (y se restaura si no podía pisarlo). Con la misma hora que la marca
+        # no se sabe cuál fue primero: se verifica igualmente (y la búsqueda incluye esa hora). Sin confirmación,
+        # SinConfirmar otra vez y la marca sigue.
         print(f"#{numero}: una ejecución anterior no confirmó el paso a {pendiente.group(1)}; lo verifico.")
-        _verificar(t, numero, item_id, pendiente.group(1), GUARDAS[pendiente.group(2)], previa, bloqueo["cuando"])
+        _verificar(t, numero, item_id, pendiente.group(1), GUARDAS[pendiente.group(2)], previa, bloqueo["cuando"],
+                   bloqueo["cuando"], incluir_desde=True)
         releer = True
     propia, marcada = False, None
     if bloqueo is not None and (not bloqueo["texto"] or pendiente):
@@ -348,11 +349,12 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guard
 
 
 def _verificar(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar, marca: dict,
-               desde: dt.datetime | None, marcada: dt.datetime | None = None) -> str | None:
+               desde: dt.datetime | None, marcada: dt.datetime | None = None,
+               incluir_desde: bool = False) -> str | None:
     """Busca en la timeline la escritura a `estado` que dejó el campo tal como lo describe `marca` (posterior a
-    `desde`) y comprueba qué sustituyó: si la guarda no permitía pisarlo, lo restaura. Un Doing puesto con nuestra
-    marca ya escrita (`marcada`) cuenta como To Do: esa toma del coordinador no lanzó trabajo. Devuelve el estado
-    final."""
+    `desde`, o igual con `incluir_desde`) y comprueba qué sustituyó: si la guarda no permitía pisarlo, lo restaura.
+    Un Doing puesto con nuestra marca ya escrita (`marcada`) cuenta como To Do: esa toma del coordinador no lanzó
+    trabajo. Devuelve el estado final."""
     if marca["estado"] != estado or not marca["cuando"]:  # alguien la movió después que nosotros: manda su cambio
         return marca["estado"]
     for intento in range(10):  # la timeline tarda un poco en reflejar el cambio
@@ -361,7 +363,7 @@ def _verificar(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar
             cambios = []
         propio = next((x for x in reversed(cambios) if (x.get("status") or None) == estado
                        and _cerca(_instante(x.get("createdAt")), marca["cuando"])
-                       and _posterior(_instante(x.get("createdAt")), desde)), None)
+                       and _posterior(_instante(x.get("createdAt")), desde, incluir_desde)), None)
         if propio:
             cuando = _instante(propio.get("createdAt"))
             if any((_instante(x.get("createdAt")) or cuando) > cuando for x in cambios):
@@ -375,7 +377,7 @@ def _verificar(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar
                       "trabajo y no se restaura.")
                 return estado
             if not puede_pisar(previo):
-                return _restaurar(t, numero, item_id, estado, previo)
+                return _restaurar(t, numero, item_id, estado, previo, marca)
             return estado
         if intento < 9:
             time.sleep(3)
@@ -393,16 +395,64 @@ def _cerca(a: dt.datetime | None, b: dt.datetime | None) -> bool:
     return bool(a and b and abs((a - b).total_seconds()) <= 2)
 
 
-def _posterior(a: dt.datetime | None, desde: dt.datetime | None) -> bool:
-    """`a` es estrictamente posterior a `desde`. Sin hora previa (campo vacío) no hay escritura anterior con la
-    que confundirse, pero sin hora del evento no se puede ubicar: no cuenta como nuestro."""
-    return bool(a) and (desde is None or a > desde)
+def _posterior(a: dt.datetime | None, desde: dt.datetime | None, incluir: bool = False) -> bool:
+    """`a` es estrictamente posterior a `desde` (o igual, con `incluir`). Sin hora previa (campo vacío) no hay
+    escritura anterior con la que confundirse, pero sin hora del evento no se puede ubicar: no cuenta como nuestro."""
+    return bool(a) and (desde is None or a > desde or (incluir and a == desde))
 
 
-def _restaurar(t: T.Tablero, numero: int, item_id: str, estado: str, previo: str) -> str:
+def _restaurar(t: T.Tablero, numero: int, item_id: str, estado: str, previo: str, marca: dict) -> str:
+    """Devuelve la tarjeta a `previo` solo si el campo sigue con nuestra escritura (mismo valor y misma hora que
+    `marca`): la timeline puede ir con retraso y no mostrar un avance posterior (el coordinador la pasó a Review, otro
+    workflow la movió…); ese cambio manda y no se pisa."""
+    actual = _consultar(lambda: momento_de_escritura(t, item_id), 3, 2)
+    if actual is None:
+        raise SinConfirmar(f"#{numero}: nuestra escritura a {estado} sustituyó {previo}, pero GitHub no devuelve el "
+                           "campo Estado para restaurarlo sin pisar otro cambio. Revisa la tarjeta (el reintento "
+                           "repetirá la operación).")
+    if actual["estado"] != estado or not actual["cuando"] or actual["cuando"] != marca["cuando"]:
+        print(f"#{numero}: sustituyó {previo}, pero otro cambio la dejó después en {actual['estado']}; se respeta.")
+        return actual["estado"]
     t.mover(item_id, previo)
     print(f"#{numero}: pasó a {previo} mientras se movía a {estado}; restaurada en {previo}.")
     return previo
+
+
+def _mover_sin_timeline(t: T.Tablero, numero: int, item_id: str, estado: str, guarda: str) -> str | None:
+    """Ruta sin hora del campo Estado ni timeline (fallo de GitHub o el doble de pruebas, que no las conoce). Sin
+    ellas no se puede saber después qué sustituyó la escritura, así que la guarda es la marca de Bloqueo, escrita
+    ANTES de la última relectura: el coordinador no reserva tarjetas con Bloqueo y, tras pasarla a Doing, relee y no
+    lanza trabajo si la ve (ni si ya no está en Doing). Una toma que releyó antes de la marca escribió Doing antes de
+    ella, y la relectura posterior a la pausa lo ve: no se escribe. Si no se puede poner la marca, no se mueve
+    (SinConfirmar). Un Bloqueo real (no nuestro) ya impide la reserva y no se toca."""
+    puede_pisar = GUARDAS[guarda]
+    it = t.item_de_issue(REPO, numero) or {}
+    bloqueo = (it.get("bloqueo") or "").strip()
+    pendiente = _MARCA_RE.match(bloqueo)
+    if pendiente and it.get("estado") == pendiente.group(1):
+        # una ejecución anterior escribió con la marca puesta y no confirmó qué sustituyó; sin timeline no se puede
+        # verificar: no se da por bueno (la marca sigue y la tarjeta, fuera del alcance del coordinador)
+        raise SinConfirmar(f"#{numero}: una ejecución anterior no confirmó el paso a {pendiente.group(1)} y GitHub no "
+                           "ofrece la timeline para verificarlo. Revisa la tarjeta (el reintento repetirá la operación).")
+    propia = not bloqueo or bloqueo.startswith(MARCA)
+    if propia:
+        try:
+            t.poner_texto(item_id, T.CAMPO_BLOQUEO, texto_marca(estado, guarda))
+        except Exception as e:  # noqa: BLE001
+            raise SinConfirmar(f"#{numero}: GitHub no ofrece la timeline y no pude marcar Bloqueo ({e}); sin ninguna "
+                               "de las dos no la muevo. El reintento repetirá la operación.") from e
+        time.sleep(PAUSA_MARCA)
+        it = t.item_de_issue(REPO, numero) or {}
+        if not (it.get("bloqueo") or "").startswith(MARCA):
+            # alguien puso un Bloqueo real entretanto: también impide la reserva; se respeta y se sigue
+            propia = False
+    fresco = it.get("estado")
+    if puede_pisar(fresco) and fresco != estado:
+        t.mover(item_id, estado)
+        fresco = (t.item_de_issue(REPO, numero) or {}).get("estado")
+    if propia:  # el movimiento ya se releyó: fuera la marca (si algo falló antes, se queda para el reintento)
+        _quitar_marca(t, numero, item_id)
+    return fresco
 
 
 def cmd_issue_abierta(a) -> None:
