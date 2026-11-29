@@ -186,6 +186,12 @@ def cmd_issue_al_tablero(_a) -> None:
     colocada = tarea(cfg, t, "Issue ya colocada en To Do", "local", T.TODO, "P3", "docs/colocada.md")
     simulado = bool(cfg.get("simular_actions"))
     if simulado:
+        # Como en GitHub: crear la issue con una etiqueta dispara también `labeled` (de quien la creó), e
+        # issue-abierta deja que issue-etiquetada la procese tras comprobar el remitente.
+        autorizados, yo = autor_del_ensayo(cfg)
+        accion(cfg, "tablero-issue.yml", ["sincronizar.py", "issue-etiquetada", "--issue", str(suelta), "--etiqueta",
+                                          "prioridad:p1", "--autor", yo],
+               env_extra={"AUTORES_AUTORIZADOS": ",".join(autorizados)})
         for n in (suelta, colocada):
             accion(cfg, "tablero-issue.yml", ["sincronizar.py", "issue-abierta", "--issue", str(n), "--espera", "0"])
     for _ in range(1 if simulado else 24):  # en real, el workflow se dispara solo al abrir la issue
@@ -199,14 +205,27 @@ def cmd_issue_al_tablero(_a) -> None:
            f"suelta #{suelta}: {a.get('estado')}/{a.get('prioridad')}; colocada #{colocada}: {b.get('estado')}")
 
 
+def autor_del_ensayo(cfg) -> tuple[list[str], str]:
+    """Autores autorizados y quién figura como autor de las etiquetas del ensayo. En real, GitHub atribuye la
+    etiqueta a la cuenta autenticada (no al primero de la lista), y así la nombra el comentario."""
+    autorizados = [x for x in cfg.get("autores_autorizados") or [] if x] or [cfg["repo"].split("/")[0].lower()]
+    if cfg.get("simular_actions"):
+        return autorizados, autorizados[0]
+    return autorizados, gh(cfg, "api", "user", "--jq", ".login").strip()
+
+
 def cmd_mover_por_etiqueta(_a) -> None:
     """Etiquetas en issues ya existentes (tablero-issue.yml, `labeled`): un autor autorizado mueve de Planning a
     To Do y cambia la prioridad; otro usuario no mueve nada; una tarjeta en Doing no se mueve. La etiqueta se
     quita siempre y queda un comentario."""
     cfg, t = cfg_y_tablero()
     simulado = bool(cfg.get("simular_actions"))
-    autorizados = [x for x in cfg.get("autores_autorizados") or [] if x] or [cfg["repo"].split("/")[0].lower()]
-    yo = autorizados[0]
+    autorizados, yo = autor_del_ensayo(cfg)
+    if not simulado and yo.lower() not in {x.lower() for x in autorizados}:
+        anotar("mover-por-etiqueta", "pendiente", False,
+               f"La cuenta autenticada ({yo}) no está en autores_autorizados {autorizados}: GitHub le atribuye las "
+               "etiquetas y el workflow las rechazaría. Ejecuta el ensayo con una cuenta autorizada.")
+        return
 
     def suelta(titulo: str, estado: str) -> int:
         n = int(gh(cfg, "issue", "create", "--repo", cfg["repo"], "--title", titulo, "--body-file", "-",
