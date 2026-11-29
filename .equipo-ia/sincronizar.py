@@ -219,28 +219,59 @@ def _instante(texto: str | None) -> dt.datetime | None:
         return None
 
 
+def _consultar(consulta, intentos: int, pausa: float):
+    """Repite una consulta que devuelve None al fallar (errores transitorios de GitHub)."""
+    for i in range(intentos):
+        r = consulta()
+        if r is not None:
+            return r
+        if i < intentos - 1:
+            time.sleep(pausa)
+    return None
+
+
 def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar) -> str | None:
-    """Mueve la tarjeta a `estado` sin pisar un cambio ajeno. Projects no tiene escritura condicional: se relee
-    justo antes de escribir y, después, la timeline dice qué estado sustituyó nuestra escritura; si era uno que no
-    se puede pisar (el coordinador la pasó a Doing, issue-etiquetada ya la colocó…), se restaura.
-    Nuestra escritura se reconoce por la hora en que el servidor guardó el campo, no por ser «nueva» en la
-    timeline: esta tarda en reflejar los cambios, y un evento anterior que aparece con retraso (p. ej. el paso a
-    Planning de hace un momento) nunca se toma por la confirmación. Si la timeline funciona pero no llega a mostrar
-    nuestra escritura, se lanza SinConfirmar en vez de dar el movimiento por bueno.
+    """Mueve la tarjeta a `estado` sin pisar un cambio ajeno. Projects no tiene escritura condicional: se lee el
+    campo (valor y hora del servidor) justo antes de escribir y, después, la timeline dice qué estado sustituyó
+    nuestra escritura; si era uno que no se puede pisar (el coordinador la pasó a Doing, issue-etiquetada ya la
+    colocó…), se restaura.
+    Nuestra escritura se reconoce por la hora en que el servidor guardó el campo y, además, debe ser posterior a la
+    hora del valor leído antes de escribir: un evento anterior con el mismo destino (p. ej. un paso a To Do de hace
+    un segundo, deshecho después) es por fuerza anterior a esa lectura y nunca se toma por la confirmación, aunque la
+    timeline aún no muestre los cambios que lo siguieron.
+    Si la marca y la timeline respondieron antes de escribir, GitHub las ofrece: un fallo después de escribir es
+    transitorio, se reintenta y, si persiste o la timeline no llega a mostrar nuestra escritura, se lanza
+    SinConfirmar en vez de dar el movimiento por bueno. Solo cuando no responden ni antes de escribir (el doble de
+    pruebas no las conoce) queda la relectura previa.
     Devuelve el estado en que queda la tarjeta."""
-    fresco = (t.item_de_issue(REPO, numero) or {}).get("estado")
+    antes = _consultar(lambda: cambios_de_estado(t, numero), 2, 2)
+    previa = _consultar(lambda: momento_de_escritura(t, item_id), 2, 2) if antes is not None else None
+    if previa is None:  # sin marca ni timeline: solo queda la relectura justo antes de escribir
+        fresco = (t.item_de_issue(REPO, numero) or {}).get("estado")
+        if not puede_pisar(fresco) or fresco == estado:
+            return fresco
+        t.mover(item_id, estado)
+        return (t.item_de_issue(REPO, numero) or {}).get("estado")
+    fresco = previa["estado"] or None  # última lectura antes de escribir: valor y hora en una sola consulta
     if not puede_pisar(fresco) or fresco == estado:
         return fresco
     t.mover(item_id, estado)
-    marca = momento_de_escritura(t, item_id)
-    if marca is None or cambios_de_estado(t, numero) is None:  # sin esos datos solo queda la relectura previa
-        return (t.item_de_issue(REPO, numero) or {}).get("estado")
+    marca = _consultar(lambda: momento_de_escritura(t, item_id), 5, 3)
+    if marca is None:
+        raise SinConfirmar(f"#{numero}: GitHub no devuelve el campo Estado tras moverla a {estado}; no sé si pisó "
+                           "un cambio ajeno. Revisa la tarjeta (el reintento repetirá la operación).")
     if marca["estado"] != estado or not marca["cuando"]:  # alguien la movió después que nosotros: manda su cambio
         return marca["estado"]
+    # nuestra escritura es estrictamente posterior al valor leído antes de escribir (o, con el campo vacío, al
+    # último cambio que ya mostraba la timeline)
+    desde = previa["cuando"] or max(filter(None, (_instante(x.get("createdAt")) for x in antes)), default=None)
     for intento in range(10):  # la timeline tarda un poco en reflejar el cambio
-        cambios = cambios_de_estado(t, numero) or []
+        cambios = cambios_de_estado(t, numero)
+        if cambios is None:  # fallo transitorio: cuenta como un intento más
+            cambios = []
         propio = next((x for x in reversed(cambios) if (x.get("status") or None) == estado
-                       and _cerca(_instante(x.get("createdAt")), marca["cuando"])), None)
+                       and _cerca(_instante(x.get("createdAt")), marca["cuando"])
+                       and _posterior(_instante(x.get("createdAt")), desde)), None)
         if propio:
             cuando = _instante(propio.get("createdAt"))
             if any((_instante(x.get("createdAt")) or cuando) > cuando for x in cambios):
@@ -257,6 +288,12 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede
 
 def _cerca(a: dt.datetime | None, b: dt.datetime | None) -> bool:
     return bool(a and b and abs((a - b).total_seconds()) <= 2)
+
+
+def _posterior(a: dt.datetime | None, desde: dt.datetime | None) -> bool:
+    """`a` es estrictamente posterior a `desde`. Sin hora previa (campo vacío) no hay escritura anterior con la
+    que confundirse, pero sin hora del evento no se puede ubicar: no cuenta como nuestro."""
+    return bool(a) and (desde is None or a > desde)
 
 
 def _restaurar(t: T.Tablero, numero: int, item_id: str, estado: str, previo: str) -> str:
