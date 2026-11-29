@@ -366,9 +366,17 @@ def estado_motores(solo: str | None = None) -> dict:
         f = firma(v)
         clave = clave_de.get((n, f))
         if clave is None:
-            clave = n if len(firmas[n]) == 1 else f"{n}@{f[1] or f[0] or '?'}"
-            if clave in agentes:          # mismo modelo con otra URL de Ollama: se distingue por el proyecto
-                clave = f"{n}@{proy}"
+            # El ID nunca reutiliza uno ya ocupado: si el preferido (alias@modelo) está tomado —mismo modelo con
+            # otra URL de Ollama, o un modelo que se llama como un proyecto— se prueba alias@proyecto y, si
+            # también lo está, se numera. Así ningún nodo sobrescribe a otro ni hereda sus tareas o métricas.
+            base = n if len(firmas[n]) == 1 else f"{n}@{f[1] or f[0] or '?'}"
+            candidatos = [base, f"{n}@{proy}"]
+            clave = next((c for c in candidatos if c not in agentes), None)
+            k = 2
+            while clave is None:
+                if f"{n}@{proy}#{k}" not in agentes:
+                    clave = f"{n}@{proy}#{k}"
+                k += 1
             clave_de[(n, f)] = clave
             a = v["cfg"]
             agentes[clave] = {"id": clave, "nombre": n, "proveedor": a.get("proveedor"), "modelo": a.get("modelo"),

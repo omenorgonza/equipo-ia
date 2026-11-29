@@ -2035,8 +2035,36 @@ try:
           and [x["numero"] for x in n2["tareas"]] == [7] and not n1["tareas"] and n1["metricas"]["cargado"]
           and any(f["de"] == "coordinador" and f["a"] == n2["id"] and f["activa"] for f in m["flechas"]),
           "vista global: un nodo por modelo de «local»; la tarea del segundo proyecto, con su modelo y sus métricas", nodos)
+    # IDs sin choques: demo-motores-a y -c usan qwen con otras URLs de Ollama, y -b un modelo que se llama como el
+    # proyecto -c. El nodo de -b toma «local@demo-motores-c»; el de -c no puede reutilizarlo ni sobrescribirlo.
+    shutil.rmtree(otro, ignore_errors=True)
+    for sufijo, modelo, url in (("a", "ollama/qwen-sim:7b", "http://127.0.0.1:9"),
+                                ("b", "demo-motores-c", c["ollama_url"]),
+                                ("c", "ollama/qwen-sim:7b", "http://127.0.0.1:8")):
+        d3 = f"proyectos/demo-motores-{sufijo}"
+        os.makedirs(d3 + "/estado", exist_ok=True)
+        c3 = json.loads(json.dumps(c)); c3["agentes"]["local"]["modelo"] = modelo; c3["ollama_url"] = url
+        json.dump(c3, open(d3 + "/config.json", "w"), indent=2)
+    json.dump({"pid": os.getpid(), "tareas": {"8": {"issue": 8, "agente": "local", "paso": "agente", "motor": "local",
+               "papel": "autor", "esperando_turno": False, "inicio_paso_ts": time.time()}}},
+              open("proyectos/demo-motores-b/estado/progreso.json", "w"))
+    m = P.estado_motores()
+    locales = [a for a in m["agentes"] if a["nombre"] == "local"]
+    ids = [a["id"] for a in m["agentes"]]
+    nb = [a for a in locales if "demo-motores-b" in a["proyectos"]]
+    nc = [a for a in locales if "demo-motores-c" in a["proyectos"]]
+    check(len(ids) == len(set(ids)) and len(nb) == 1 and len(nc) == 1 and nb[0]["id"] != nc[0]["id"]
+          and nb[0]["proyectos"] == ["demo-motores-b"] and nb[0]["modelo"] == "demo-motores-c"
+          and [x["numero"] for x in nb[0]["tareas"]] == [8] and not nc[0]["tareas"]
+          and nc[0]["modelo"] == "ollama/qwen-sim:7b" and nc[0]["proyectos"] == ["demo-motores-c"]
+          and any(f["de"] == "coordinador" and f["a"] == nb[0]["id"] and f["activa"] for f in m["flechas"])
+          and not any(f["de"] == "coordinador" and f["a"] == nc[0]["id"] and f["activa"] for f in m["flechas"]),
+          "vista global: un ID de nodo nunca se reutiliza (modelo con nombre de proyecto); la tarea de -b, en su nodo",
+          locales)
 finally:
     shutil.rmtree(otro, ignore_errors=True)
+    for sufijo in "abc":
+        shutil.rmtree(f"proyectos/demo-motores-{sufijo}", ignore_errors=True)
     if lock_previo is None:
         os.path.exists(lock) and os.remove(lock)
     else:

@@ -164,7 +164,8 @@ llamar al agente (autor, corrección o revisión). Las entradas de un coordinado
 igual: en el paso `agente` trabaja el autor de la tarea.
 
 API: `GET /api/motores` (todos los proyectos) o `GET /api/motores?proyecto=<nombre>`. Devuelve `agentes` (cada
-nodo con `id` —el alias, o `alias@modelo` si el alias tiene varios modelos—, `nombre`, `modelo`, `proyectos`,
+nodo con `id` —el alias, o `alias@modelo` si el alias tiene varios modelos; si ese ID ya lo usa otro nodo, `alias@proyecto` y, en último
+caso, `alias@proyecto#2`…; un ID nunca se reutiliza—, `nombre`, `modelo`, `proyectos`,
 `estado`, `por_papel`, `carga`, sus `tareas` con `papel`, `paso`, `minutos` y `autor`, y `metricas`), `autores` y
 `revisores` (ids), `flechas` (`de`, `a` como ids, `de_nombre`, `a_nombre`, `tipo`: `reparte` / `revisa` / `ci`,
 `activa` y sus `tareas`), `coordinador` (`estado`, `en_marcha`, `proyectos`, `tareas`), `ci`, `gpu` y `errores`.
