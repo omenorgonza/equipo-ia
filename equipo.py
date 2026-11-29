@@ -416,10 +416,12 @@ def crear_etiquetas(repo: str, colores: dict) -> list[str]:
 
 
 def preparar_github(repo: str, tablero: dict, simulado: bool, agentes: dict | None = None,
-                    fallidas: list | None = None) -> list[str]:
+                    fallidas: list | None = None, autores: list | None = None) -> list[str]:
     """Etiquetas, variables, Dependabot y comprobación del secreto. Devuelve pendientes para Óscar.
     `agentes`: los del proyecto (equipo.json con su config.json encima); sin ellos, los de equipo.json.
-    `fallidas`: si se pasa, se le añaden las etiquetas que GitHub rechazó (permisos, red…)."""
+    `fallidas`: si se pasa, se le añaden las etiquetas que GitHub rechazó (permisos, red…).
+    `autores`: quién puede mover tarjetas con etiquetas (variable AUTORES_AUTORIZADOS de tablero-issue.yml);
+    sin ellos, el workflow usa al dueño del repo."""
     pendientes = []
     colores = colores_etiquetas(equipo_cfg().get("agentes") if agentes is None else agentes)
     malas = crear_etiquetas(repo, colores)
@@ -433,6 +435,9 @@ def preparar_github(repo: str, tablero: dict, simulado: bool, agentes: dict | No
     gh("api", "-X", "PUT", f"repos/{repo}/vulnerability-alerts", comprobar=False)
     gh("variable", "set", "TABLERO_OWNER", "--repo", repo, "--body", tablero["owner"], comprobar=False)
     gh("variable", "set", "TABLERO_NUMERO", "--repo", repo, "--body", str(tablero["numero"]), comprobar=False)
+    autores = [a for a in (autores or []) if isinstance(a, str) and a.strip()]
+    if autores:
+        gh("variable", "set", "AUTORES_AUTORIZADOS", "--repo", repo, "--body", ",".join(autores), comprobar=False)
     secretos = gh("api", f"repos/{repo}/actions/secrets", "--jq", ".secrets[].name", comprobar=False)
     if "TABLERO_TOKEN" not in secretos.split():
         pendientes.append(f"Guardar el secreto TABLERO_TOKEN en {repo}")
@@ -568,7 +573,9 @@ def crear_proyecto(nombre: str, repos: list[str], crear_repos: bool, stack: str,
             guardar_cfg_proyecto(nombre, {"ci": {"checks": ci["checks"], "timeout_s": 2400, "intervalo_s": 20}})
             git("fetch", "origin", cwd=clon, comprobar=False)
             git("remote", "set-head", "origin", "--auto", cwd=clon, comprobar=False)
-        pendientes += preparar_github(repo, tablero, simulado, cfg_proyecto(nombre).get("agentes"))
+        cfg_p = cfg_proyecto(nombre)
+        pendientes += preparar_github(repo, tablero, simulado, cfg_p.get("agentes"),
+                                      autores=cfg_p.get("autores_autorizados") or [cfg_p.get("autor_autorizado")])
 
     if not plantilla:
         pendientes.append(f"Crear las vistas «Tablero» y «Planning» en {tablero.get('url')}")
@@ -589,7 +596,8 @@ def preparar_proyecto(nombre: str, log=print) -> list[str]:
     con_error: list[str] = []
     for repo in repos:
         fallidas: list[str] = []
-        pendientes += preparar_github(repo, tablero, bool(cfg.get("simular_actions")), cfg.get("agentes"), fallidas)
+        pendientes += preparar_github(repo, tablero, bool(cfg.get("simular_actions")), cfg.get("agentes"), fallidas,
+                                      autores=cfg.get("autores_autorizados") or [cfg.get("autor_autorizado")])
         if fallidas:
             con_error.append(repo)
             log(f"⚠ {repo}: GitHub rechazó {len(fallidas)} etiqueta(s):\n    " + "\n    ".join(fallidas))

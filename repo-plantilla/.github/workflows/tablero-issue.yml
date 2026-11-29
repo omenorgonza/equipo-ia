@@ -1,15 +1,17 @@
 name: tablero-issue
 # Issue nueva → tarjeta en el tablero (Planning por defecto), sin depender del PC local.
+# Etiqueta `estado:backlog|planning|todo` o `prioridad:p0..p3` en una issue → mueve la tarjeta o cambia su
+# prioridad, quita la etiqueta y comenta (desde el móvil o pidiéndoselo al TL, sin acceso al tablero).
 on:
   issues:
-    types: [opened]
+    types: [opened, labeled]
 permissions:
   contents: read
   issues: read
 jobs:
   al-tablero:
     # Solo issues abiertas por el dueño del repo: en un repo público, cualquiera puede abrir issues.
-    if: github.event.issue.user.login == github.repository_owner
+    if: github.event.action == 'opened' && github.event.issue.user.login == github.repository_owner
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,3 +21,24 @@ jobs:
           TABLERO_OWNER: ${{ vars.TABLERO_OWNER }}
           TABLERO_NUMERO: ${{ vars.TABLERO_NUMERO }}
         run: python .equipo-ia/sincronizar.py issue-abierta --issue ${{ github.event.issue.number }}
+
+  por-etiqueta:
+    # La autorización (AUTORES_AUTORIZADOS) la comprueba el script: a quien no lo esté se le quita la etiqueta
+    # con un comentario, en vez de dejarla puesta sin efecto.
+    if: >-
+      github.event.action == 'labeled' &&
+      contains(fromJSON('["estado:backlog","estado:planning","estado:todo","prioridad:p0","prioridad:p1","prioridad:p2","prioridad:p3"]'),
+               github.event.label.name)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mover la tarjeta o cambiar su prioridad
+        env:
+          GH_TOKEN: ${{ secrets.TABLERO_TOKEN }}
+          TABLERO_OWNER: ${{ vars.TABLERO_OWNER }}
+          TABLERO_NUMERO: ${{ vars.TABLERO_NUMERO }}
+          AUTORES_AUTORIZADOS: ${{ vars.AUTORES_AUTORIZADOS || github.repository_owner }}
+          ISSUE: ${{ github.event.issue.number }}
+          ETIQUETA: ${{ github.event.label.name }}
+          AUTOR: ${{ github.event.sender.login }}
+        run: python .equipo-ia/sincronizar.py issue-etiquetada --issue "$ISSUE" --etiqueta "$ETIQUETA" --autor "$AUTOR"

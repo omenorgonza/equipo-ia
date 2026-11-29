@@ -20,6 +20,7 @@ Un único sitio por transición:
 | Backlog | Óscar | captura una idea (`python3 tablero.py nueva "título"` o desde la web) |
 | Planning | TL o `mantenimiento.yml` | propuesta con evidencia |
 | Planning (o Backlog / To Do) | `tablero-issue.yml` | issue abierta sin pasar por el tablero (móvil, otra sesión): la añade en Planning, o en el estado de una etiqueta `estado:backlog\|planning\|todo`, con la prioridad de `prioridad:p0..p3`. Si quien la creó ya la colocó, no la toca. Solo actúa con issues abiertas por el dueño del repo (en un repo público, cualquiera puede abrir issues) |
+| Backlog / Planning / To Do | `tablero-issue.yml` | etiqueta `estado:*` puesta en una issue que ya existe por un autor autorizado (ver [Mover con etiquetas](#mover-con-etiquetas)) |
 | To Do | **Óscar** | autoriza; la tarjeta tiene agente (`agent:*`), alcance y criterios |
 | Doing | coordinador local | tras reservar y volver a comprobar la elegibilidad, antes de invocar al agente |
 | Testing / Review | coordinador local | PR creada y vinculada (`Closes #N`) |
@@ -34,6 +35,27 @@ Un único sitio por transición:
 - Arrastrar una tarjeta a PRO no despliega nada; la siguiente reconciliación la devuelve a Done (si su PR está
   integrada) o a Testing / Review (si no), con una nota.
   Una reversión (despliegue correcto de un SHA anterior) también devuelve a Done las afectadas.
+
+## Mover con etiquetas
+
+Sin acceso al tablero (desde el móvil, o pidiéndoselo al TL) se mueve una tarjeta poniendo una **etiqueta** a su
+issue. `tablero-issue.yml` reacciona a `issues: labeled` y ejecuta
+`sincronizar.py issue-etiquetada --issue N --etiqueta E --autor U`:
+
+- `estado:backlog`, `estado:planning` o `estado:todo` → mueve la tarjeta a esa columna (la añade al tablero si
+  no está).
+- `prioridad:p0`…`prioridad:p3` → cambia la prioridad (si la issue no estaba en el tablero, la añade en Planning).
+- Después **quita la etiqueta** y comenta, p. ej. «Movida a To Do por etiqueta · oscar».
+- **Autorización**: solo actúa si quien puso la etiqueta está en la variable del repo `AUTORES_AUTORIZADOS`
+  (usuarios separados por comas; `equipo.py preparar` la rellena con `autores_autorizados` del config.json; sin
+  ella, solo el dueño del repo). A cualquier otro se le quita la etiqueta con un comentario de que se ignora.
+- Las tarjetas en **Doing, Testing / Review, Done o PRO** no se mueven: desde Doing mandan el coordinador y los
+  workflows. Se quita la etiqueta y se comenta por qué. La prioridad sí se puede cambiar.
+- Una issue cerrada no se mueve (se quita la etiqueta con un comentario).
+- Si la issue se crea ya con la etiqueta, GitHub también avisa de `labeled`: la etiqueta se aplica y se quita, y
+  `issue-abierta` ve la tarjeta colocada y no la toca.
+
+Ensayo: `python3 ensayo_tablero.py mover-por-etiqueta` (autorizado, no autorizado y Doing; incluido en `todos`).
 
 ## Campos
 

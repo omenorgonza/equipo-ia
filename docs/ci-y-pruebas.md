@@ -64,8 +64,13 @@ integración verde, fallo deliberado detectado, recuperación comprobada y cero 
 ## Ensayos de aceptación
 
 ```powershell
-python ensayo_tablero.py todos      # o: prioridad · bloqueo · reinicio · aviso-duplicado · aviso-critico · remoto · pro
+python ensayo_tablero.py todos      # o: prioridad · bloqueo · reinicio · aviso-duplicado · aviso-critico · remoto · pro · mover-por-etiqueta
 ```
+
+`mover-por-etiqueta` pone `estado:todo` y `prioridad:p0` a issues existentes: un autor autorizado mueve de
+Planning a To Do y cambia la prioridad, otro usuario no mueve nada y una tarjeta en Doing se queda donde está;
+en los tres casos la etiqueta desaparece y queda un comentario. Contra GitHub real, el caso «otro usuario» queda
+pendiente (necesita una segunda cuenta).
 
 Resultados (verificado / simulado / pendiente) en `estado/ensayo-tablero.json`. Contra GitHub real,
 `pro` integra dos PR de ensayo en `main` (pide confirmación).

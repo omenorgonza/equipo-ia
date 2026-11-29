@@ -13,6 +13,12 @@
       Issue nueva → tarjeta en el tablero, en Planning (o el estado de una etiqueta `estado:backlog|planning|todo`)
       y con la prioridad de una etiqueta `prioridad:p0..p3`. Si quien la creó ya la colocó (tablero.py nueva, el
       mantenimiento), no se toca. Así se pueden crear tarjetas sin acceso al tablero (móvil, otra sesión).
+  issue-etiquetada --issue N --etiqueta E --autor U
+      Alguien puso la etiqueta E a una issue que ya existe. `estado:backlog|planning|todo` mueve la tarjeta a esa
+      columna (la añade al tablero si no está); `prioridad:p0..p3` cambia su prioridad. Después se quita la
+      etiqueta y se comenta. Solo si U está en AUTORES_AUTORIZADOS (variable del repo, separados por comas; por
+      defecto, el dueño del repo); si no, se quita la etiqueta y se comenta que se ignora. Las tarjetas en Doing
+      o en columnas posteriores no se mueven (se comenta por qué).
 Arrastrar una tarjeta nunca ejecuta un despliegue: ningún workflow se dispara por cambios del tablero.
 """
 from __future__ import annotations
@@ -180,6 +186,68 @@ def cmd_issue_abierta(a) -> None:
     print(f"#{a.issue}: añadida al tablero en {estado}{', ' + T.prioridad_por_codigo(pri) if pri else ''}.")
 
 
+NO_MOVIBLES = (T.DOING, T.REVIEW, T.DONE, T.PRO)  # desde Doing mandan el coordinador y los workflows
+
+
+def autores_autorizados() -> set[str]:
+    crudo = os.environ.get("AUTORES_AUTORIZADOS") or ""
+    autores = {x.strip().lower() for x in crudo.split(",") if x.strip()}
+    return autores or {REPO.split("/")[0].lower()}
+
+
+def quitar_etiqueta(numero: int, etiqueta: str) -> None:
+    gh("issue", "edit", str(numero), "--repo", REPO, "--remove-label", etiqueta)
+
+
+def cmd_issue_etiquetada(a) -> None:
+    etiqueta, autor = a.etiqueta.strip().lower(), a.autor.strip()
+    estado = ESTADO_POR_ETIQUETA.get(etiqueta)
+    pri = etiqueta.split(":", 1)[1].upper() if re.fullmatch(r"prioridad:p[0-3]", etiqueta) else None
+    if not (estado or pri):
+        print(f"#{a.issue}: «{a.etiqueta}» no es una etiqueta de estado ni de prioridad; nada que hacer.")
+        return
+    datos = json.loads(gh("issue", "view", str(a.issue), "--repo", REPO, "--json", "id,labels,state"))
+    puestas = {l["name"].lower(): l["name"] for l in datos.get("labels", [])}
+    if etiqueta not in puestas:  # ya la quitó otra ejecución (o una persona): no se repite el trabajo
+        print(f"#{a.issue}: la etiqueta {a.etiqueta} ya no está; nada que hacer.")
+        return
+    original = puestas[etiqueta]
+    if autor.lower() not in autores_autorizados():
+        quitar_etiqueta(a.issue, original)
+        comentar(a.issue, f"🚫 Etiqueta `{original}` ignorada: {autor} no está entre los autores autorizados "
+                          f"para mover tarjetas. Se ha quitado.")
+        print(f"#{a.issue}: {autor} no autorizado; etiqueta {original} quitada.")
+        return
+    if datos.get("state", "OPEN").upper() != "OPEN":
+        quitar_etiqueta(a.issue, original)
+        comentar(a.issue, f"ℹ️ Etiqueta `{original}` ignorada: la issue está cerrada. Se ha quitado · {autor}")
+        print(f"#{a.issue}: cerrada; etiqueta {original} quitada.")
+        return
+    t = tablero()
+    it = t.item_de_issue(REPO, a.issue)
+    actual = (it or {}).get("estado")
+    if estado:
+        if actual in NO_MOVIBLES:
+            quitar_etiqueta(a.issue, original)
+            comentar(a.issue, f"⚠️ No se mueve a {estado}: la tarjeta está en {actual} y desde Doing la mueven el "
+                              f"coordinador y los workflows (PR, integración, despliegue). Etiqueta quitada · {autor}")
+            print(f"#{a.issue}: en {actual}; no se mueve.")
+            return
+        item_id = it["item_id"] if it else t.anadir(datos["id"])
+        t.mover(item_id, estado)
+        texto = f"Movida a {estado} por etiqueta · {autor}" if actual != estado else f"Ya estaba en {estado} · {autor}"
+    else:
+        item_id = it["item_id"] if it else t.anadir(datos["id"])
+        if not actual:  # sin columna no se vería en el tablero
+            t.mover(item_id, T.PLANNING)
+        nombre = T.prioridad_por_codigo(pri)
+        t.poner_opcion(item_id, T.CAMPO_PRIORIDAD, nombre)
+        texto = f"Prioridad {nombre} por etiqueta · {autor}" + ("" if actual else f" (en {T.PLANNING})")
+    quitar_etiqueta(a.issue, original)
+    comentar(a.issue, texto)
+    print(f"#{a.issue}: {texto}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -191,6 +259,11 @@ def main() -> None:
     x.add_argument("--issue", type=int, required=True)
     x.add_argument("--espera", type=int, default=20, help="Segundos de espera antes de mirar el tablero")
     x.set_defaults(f=cmd_issue_abierta)
+    x = sp.add_parser("issue-etiquetada")
+    x.add_argument("--issue", type=int, required=True)
+    x.add_argument("--etiqueta", required=True)
+    x.add_argument("--autor", required=True, help="Quien puso la etiqueta (github.event.sender.login)")
+    x.set_defaults(f=cmd_issue_etiquetada)
     a = ap.parse_args()
     a.f(a)
 
