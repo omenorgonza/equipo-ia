@@ -23,6 +23,8 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
   (sección o «Blocked by») muestran «espera a #N» con enlace a la dependencia. Cada tarea de To Do lleva su
   distintivo de la cola: 🟢 independiente / orden libre o 🟡 en cola tras #N, con el motivo al pasar el ratón
   (ver [Dejar varias tareas en To Do](guia-uso.md#dejar-varias-tareas-en-to-do)).
+- **Motores** (botón de la cabecera): el esquema del equipo en directo, con qué modelo trabaja ahora, en qué papel
+  y en qué tarea (ver [Vista Motores](#vista-motores)).
 
 ## Arrancar / Parar / Ver log
 
@@ -123,3 +125,47 @@ atención». **Ver progreso** muestra las últimas 60 líneas de `estado/agentes
   · modelo X»; los demás eventos de sistema cuentan como actividad (no hay aviso de atasco), sin escribir líneas.
 - Los tokens (`sk-ant-…`, `ghp_…`, `github_pat_…`, `Bearer …`) se filtran antes de escribir el log, igual que en
   el resto de logs del coordinador.
+
+## Vista Motores
+
+El botón **Motores** de la cabecera abre el diagrama del equipo, de izquierda a derecha como el
+[flujo de la arquitectura](arquitectura.md#flujo-backlog--pro): **Coordinador → Autores → Revisores → CI**.
+
+- **Autores**: todos los agentes activos de la configuración de los proyectos (`agentes` de `equipo.json` con lo que
+  cambie cada `config.json`). **Revisores**: los que revisan a otro según `revision.revisores` (o el que elige el
+  coordinador si no está configurado), y además cualquier agente que esté revisando ahora mismo aunque no sea el
+  revisor configurado (p. ej. el sustituto cuando Codex agota su cuota), con su flecha. Un mismo agente puede salir
+  en las dos columnas.
+- En la vista de todos los proyectos, un alias que usa **modelos distintos** según el proyecto (p. ej. «local» con
+  dos modelos de Ollama) sale como un nodo por modelo, con el proyecto al lado y sus propias métricas: el trabajo de
+  cada proyecto se atribuye a su modelo.
+- Cada nodo dice qué hace ahora: **rojo** = trabajando en ese papel, **ámbar** = esperando turno de su proveedor
+  (`max_por_proveedor`), gris = inactivo. Debajo, sus tareas («demo#2 · paso revision-agentes · 3 min») y sus
+  métricas.
+- Las **flechas** son coordinador → autor, autor → su revisor y autor → CI. La que está en uso ahora mismo (p. ej.
+  claude → codex revisor mientras codex revisa una tarea de claude) se pinta en rojo, y bajo el diagrama sale la
+  lista «Ahora: claude → codex (revisor) demo#2». El nodo CI se ilumina mientras alguna tarea espera sus checks; el
+  coordinador, solo mientras hace sus pasos (worktree, commit, push, PR…) sin ningún modelo trabajando. Las
+  tareas que esperan turno salen aparte («esperan turno: local (autor) demo#3»), sin atribuirlas al coordinador.
+- Sin tareas en curso, todo sale inactivo, también el coordinador aunque esté arrancado (su subtítulo dice «en
+  marcha»): «Sin tareas en curso: todos inactivos.». La vista se refresca cada 5 s mientras está abierta.
+
+**Métricas, solo las que se pueden medir:**
+
+| Motor | Qué se muestra |
+|---|---|
+| Local (Ollama) | Si el modelo del agente está cargado (`/api/ps` de `ollama_url`): la **VRAM** que ocupa y el **% en GPU** (`size_vram / size`, lo mismo que `ollama ps`). Si no está cargado, «modelo no cargado»; si Ollama no responde, el motivo. |
+| GPU | El **% de uso** de la GPU con `nvidia-smi` (la más ocupada). Sin `nvidia-smi`, «uso GPU —» con el motivo, sin errores. |
+| Claude, Codex | Ningún porcentaje: su CLI no da la cuota, así que sale «cuota: —» con ese motivo. |
+
+**De dónde sale:** el coordinador anota en `estado/progreso.json`, en cada tarea en curso, `motor` (el modelo que
+corre ahora), `papel` (`autor` o `revisor`) y `esperando_turno`, al pedir y soltar el turno del proveedor antes de
+llamar al agente (autor, corrección o revisión). Las entradas de un coordinador anterior sin estos campos se leen
+igual: en el paso `agente` trabaja el autor de la tarea.
+
+API: `GET /api/motores` (todos los proyectos) o `GET /api/motores?proyecto=<nombre>`. Devuelve `agentes` (cada
+nodo con `id` —el alias, o `alias@modelo` si el alias tiene varios modelos; si ese ID ya lo usa otro nodo, `alias@proyecto` y, en último
+caso, `alias@proyecto#2`…; un ID nunca se reutiliza—, `nombre`, `modelo`, `proyectos`,
+`estado`, `por_papel`, `carga`, sus `tareas` con `papel`, `paso`, `minutos` y `autor`, y `metricas`), `autores` y
+`revisores` (ids), `flechas` (`de`, `a` como ids, `de_nombre`, `a_nombre`, `tipo`: `reparte` / `revisa` / `ci`,
+`activa` y sus `tareas`), `coordinador` (`estado`, `en_marcha`, `proyectos`, `tareas`), `ci`, `gpu` y `errores`.
