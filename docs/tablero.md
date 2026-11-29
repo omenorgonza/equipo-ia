@@ -47,8 +47,10 @@ issue. `tablero-issue.yml` reacciona a `issues: labeled` y ejecuta
 - `prioridad:p0`…`prioridad:p3` → cambia la prioridad (si la issue no estaba en el tablero, la añade en Planning).
 - Después **quita la etiqueta** y comenta, p. ej. «Movida a To Do por etiqueta · oscar».
 - **Autorización**: solo actúa si quien puso la etiqueta está en la variable del repo `AUTORES_AUTORIZADOS`
-  (usuarios separados por comas; `equipo.py preparar` la rellena con `autores_autorizados` del config.json; sin
-  ella, solo el dueño del repo). A cualquier otro se le quita la etiqueta con un comentario de que se ignora.
+  (usuarios separados por comas; `equipo.py preparar` la rellena con `autores_autorizados` del config.json y la
+  borra si se quitan los autores; sin ella, solo el dueño del repo). Si GitHub no deja guardarla o borrarla
+  (p. ej., el token no puede gestionar las variables de Actions), `preparar` lo deja pendiente y sale con error.
+  A cualquier otro se le quita la etiqueta con un comentario de que se ignora.
 - Las tarjetas en **Doing, Testing / Review, Done o PRO** no se mueven: desde Doing mandan el coordinador y los
   workflows. Se quita la etiqueta y se comenta por qué. La prioridad sí se puede cambiar.
 - Una issue cerrada no se mueve (se quita la etiqueta con un comentario).
