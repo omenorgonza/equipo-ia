@@ -683,7 +683,8 @@ def plan_agentes(items: list[dict], etiqueta_de: dict[str, str], activos: list[s
     """Qué hacer con el campo Agente de cada tarjeta. La etiqueta `agent:*` es la fuente de verdad.
 
     `recuerdo` guarda el valor del campo que dejó la última sincronización («» = vacío): si el campo ha cambiado desde
-    entonces y la etiqueta no, alguien ha elegido otro agente en el tablero. Ese cambio se aplica (etiqueta, campo
+    entonces y la etiqueta no, alguien ha elegido otro agente en el tablero (sin recuerdo de la tarjeta, se compara
+    con el campo «### Agente» del cuerpo y, si tampoco lo hay, con la etiqueta). Ese cambio se aplica (etiqueta, campo
     Agente del cuerpo y comentario) si la tarjeta está abierta en Backlog, Planning o To Do y el agente está activo; si
     no, se revierte con un comentario. En cualquier otro caso gana la etiqueta (también si cambian las dos a la vez):
     el campo se rellena con su agente, o se vacía si no tiene una sola etiqueta de agente activo.
@@ -701,6 +702,12 @@ def plan_agentes(items: list[dict], etiqueta_de: dict[str, str], activos: list[s
         if campo == objetivo:
             acciones.append({**base, "tipo": "al_dia", "agente": campo})
             continue
+        if previo is None:
+            # Sin recuerdo de esta tarjeta (primera sincronización, tarjeta nueva o recuerdo perdido), el testigo es el
+            # campo «### Agente» del cuerpo: si coincide con el campo del tablero, quien cambió fue la etiqueta (gana
+            # ella); si no, alguien eligió agente en el tablero. Sin cuerpo que lo diga, el campo no lo escribió ninguna
+            # sincronización (las anota todas): es una elección hecha en el tablero.
+            previo = datos_cuerpo(it.get("cuerpo") or "")["agente"] or objetivo
         cambio_campo = previo is not None and campo != previo and campo != ""
         # `previo` es el agente que decía la etiqueta en la última sincronización («» si no tenía uno activo). Si la
         # etiqueta sigue diciendo ese agente y solo se ha desactivado, la etiqueta no ha cambiado: lo elegido en el

@@ -2271,6 +2271,35 @@ PY
 python3 equipo.py demo agente > "$S.ag4.log" 2>&1 || true
 grep -q "0 cambio(s) aplicado(s), 0 revertido(s)" "$S.ag4.log" && ok "tras aplicar o revertir, el ciclo siguiente no repite nada" \
   || { cat "$S.ag4.log"; mal "el cambio del campo Agente se repite"; }
+# Sin recuerdo de la tarjeta (nunca sincronizada, con el equipo y el panel parados), el testigo es el «### Agente» del
+# cuerpo: #NF (local) con claude elegido en el tablero → se aplica; #NG (local, campo local) con la etiqueta cambiada
+# a mano a claude → gana la etiqueta (campo y cuerpo a claude, sin comentario).
+NF=$(nueva_ag primera local); NG=$(nueva_ag primera-etiqueta local)
+NF=$NF NG=$NG PYTHONPATH="$S.aglib" python3 - <<'PY' || mal "no pude preparar las tarjetas sin recuerdo"
+import json, os
+from aglib import *
+nf, ng = int(os.environ["NF"]), int(os.environ["NG"])
+ruta = "proyectos/demo/estado/agentes-tablero.json"
+rec = json.load(open(ruta)) if os.path.exists(ruta) else {}
+assert f"oscar/demo-app#{nf}" not in rec and f"oscar/demo-app#{ng}" not in rec, rec
+poner(nf, Estado="Planning", Agente="claude")
+poner(ng, Estado="Planning", Agente="local")
+s = estado(); issue(s, ng)["labels"] = ["agent:claude"]; guardar(s)
+PY
+python3 equipo.py demo agente > "$S.ag4b.log" 2>&1 || true
+NF=$NF NG=$NG PYTHONPATH="$S.aglib" python3 - "$S.ag4b.log" <<'PY' && ok "sin recuerdo previo: lo elegido en el tablero se aplica y la etiqueta cambiada a mano gana" || { cat "$S.ag4b.log"; mal "primera sincronización del campo Agente"; }
+import os, sys
+from aglib import *
+nf, ng = int(os.environ["NF"]), int(os.environ["NG"])
+s = estado()
+for n, comentarios in ((nf, 1), (ng, 0)):
+    i = issue(s, n)
+    assert i["labels"] == ["agent:claude"] and tarjeta(s, n)["fields"]["Agente"] == "claude", (n, i["labels"], tarjeta(s, n))
+    assert "### Agente\n\nclaude\n" in i["body"] and "### Agente\n\nlocal" not in i["body"], (n, i["body"])
+    assert len(i["comments"]) == comentarios, (n, i["comments"])
+assert "Agente cambiado: `local` → `claude`" in issue(s, nf)["comments"][0], issue(s, nf)["comments"]
+assert "1 cambio(s) aplicado(s), 0 revertido(s)" in open(sys.argv[1], encoding="utf-8").read()
+PY
 # #NE (local, en Planning, campo ya sincronizado): Óscar cambia el campo a claude y la pasa a To Do entre dos ciclos,
 # SIN `agente` por medio. Solo la sincronización que `una-vez` hace antes de leer la cola evita que la coja local o
 # que se bloquee por desajuste entre el campo «### Agente» y la etiqueta.
@@ -2635,25 +2664,76 @@ kill $PANEL 2>/dev/null || true
 python3 - <<'PY' && ok "HTML del desplegable de agente bien anidado (label/select/option/span)" || mal "HTML del desplegable de agente mal anidado"
 import re
 from html.parser import HTMLParser
-TAGS = ("div", "label", "select", "option", "span")
+VACIOS = {"br", "img", "input", "meta", "hr"}
 class P(HTMLParser):
-    def __init__(s): super().__init__(); s.pila = []; s.vistos = set()
+    """Todo abre y cierra en orden; anota dentro de qué elementos quedan el agente (class «ag») y el desplegable."""
+    def __init__(s): super().__init__(); s.pila = []; s.vistos = set(); s.ag = []; s.sel = []
     def handle_starttag(s, t, a):
+        if t in VACIOS: return
         s.vistos.add(t)
-        if t in TAGS: s.pila.append(t)
+        clase = (dict(a).get("class") or "").split()[:1]
+        if clase == ["ag"]: s.ag.append([x for x, _ in s.pila])
+        if t == "select": s.sel.append([x for x, _ in s.pila])
+        s.pila.append((t, clase))
     def handle_endtag(s, t):
-        if t in TAGS:
-            assert s.pila and s.pila.pop() == t, (t, s.getpos())
+        if t in VACIOS: return
+        assert s.pila and s.pila.pop()[0] == t, (t, s.pila, s.getpos())
+def saltar_expr(s, j):
+    """s[j:] empieza por «${»: índice justo después de su «}» (las plantillas internas pueden tener llaves)."""
+    prof, k = 1, j + 2
+    while prof:
+        assert k < len(s), "expresión ${ sin cerrar"
+        if s[k] == "`":
+            k = leer_plantilla(s, k)[1]
+            continue
+        prof += {"{": 1, "}": -1}.get(s[k], 0)
+        k += 1
+    return k
+def leer_plantilla(s, i):
+    """s[i] es «`»: (contenido, índice tras la «`» de cierre)."""
+    j = i + 1
+    while s[j] != "`":
+        j = saltar_expr(s, j) if s.startswith("${", j) else j + 1
+    return s[i + 1:j], j + 1
+def expandir(txt, todo):
+    """Quita los ${…}; con `todo`, los sustituye por sus plantillas internas pintadas (campos condicionales)."""
+    out, i = [], 0
+    while i < len(txt):
+        if txt.startswith("${", i):
+            fin = saltar_expr(txt, i)
+            cuerpo, k = txt[i + 2:fin - 1], 0
+            while todo and k < len(cuerpo):
+                if cuerpo[k] == "`":
+                    cont, k = leer_plantilla(cuerpo, k)
+                    out.append(expandir(cont, todo))
+                else:
+                    k += 1
+            i = fin
+        else:
+            out.append(txt[i]); i += 1
+    return "".join(out)
 h = open("panel.html", encoding="utf-8").read()
 cuerpo = re.search(r"function htmlAgente\(p, t\) \{(.*?)\n\}", h, re.S).group(1)
-trozos = [re.search(r"map\(a => `(.*?)`\)", cuerpo, re.S).group(1)] + re.findall(r"return `(.*?)`;", cuerpo, re.S)
-assert len(trozos) == 3, trozos
-p = P()
-for trozo in trozos:
-    p.feed(re.sub(r"\$\{[^}]*\}", "", trozo))
-assert not p.pila, p.pila
-assert {"label", "select", "option", "span"} <= p.vistos, p.vistos
-assert "${htmlAgente(p, t)}" in h
+opcion = re.search(r"map\(a => `(.*?)`\)", cuerpo, re.S).group(1)
+ramas = re.findall(r"return `(.*?)`;", cuerpo, re.S)
+assert len(ramas) == 2 and all("${opciones}" in r for r in ramas[1:]), ramas
+fijo = ramas[0]                                        # Doing o después: texto
+editable = ramas[1].replace("${opciones}", opcion * 2)  # Backlog, Planning, To Do: desplegable con sus opciones
+dist = re.search(r"return `(.*?)`;", re.search(r"function htmlDistintivo\(t\) \{(.*?)\n\}", h, re.S).group(1),
+                 re.S).group(1)
+# La fila de la tarjeta (div.tarj) con el agente ya pintado (en sus dos formas), sin y con los campos condicionales:
+# todo bien anidado y el agente (y su desplegable) como hijo directo de div.tarj, nunca dentro del enlace del título.
+fila = re.search(r'activas\.map\(t => `(<div class="tarj">.*?</div>)`\)', h, re.S).group(1)
+assert fila.count("${htmlAgente(p, t)}") == 1, fila
+for rama, con_select in ((fijo, False), (editable, True)):
+    for todo in (False, True):
+        txt = fila.replace("${htmlAgente(p, t)}", rama).replace("${htmlDistintivo(t)}", dist)
+        p = P(); p.feed(expandir(txt, todo)); p.close()
+        assert not p.pila, (todo, p.pila)
+        assert p.ag == [["div"]], (con_select, todo, p.ag)
+        assert p.sel == ([["div", "label"]] if con_select else []), (todo, p.sel)
+        if con_select:
+            assert {"label", "select", "option", "a", "span"} <= p.vistos, p.vistos
 # La lista pinta todas las columnas que devuelve la API (Done y PRO incluidas, y cualquier otra), con su agente.
 lista = re.search(r"const LISTA = \[(.*?)\];", h).group(1)
 assert [x.strip().strip('"') for x in lista.split(",")] == ["Testing / Review", "Doing", "To Do", "Planning", "Backlog",

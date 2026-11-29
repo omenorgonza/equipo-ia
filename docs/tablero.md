@@ -62,7 +62,9 @@ Un cambio del campo en **Doing** o después, o a un agente **inactivo**, se desh
 por qué. Si cambian a la vez el campo y la etiqueta, gana la etiqueta. Las opciones del campo son los agentes
 activos: `python3 equipo.py <proyecto> agente` (sin argumentos) o `preparar` crean el campo o ajustan sus opciones
 y sincronizan todas las tarjetas; el coordinador lo hace también al empezar cada ciclo, y solo escribe lo que
-cambia. Para saber quién cambió qué, guarda el valor sincronizado en `proyectos/<p>/estado/agentes-tablero.json`.
+cambia. Para saber quién cambió qué, guarda el valor sincronizado en `proyectos/<p>/estado/agentes-tablero.json`; para una tarjeta que aún no está ahí
+(nueva, o con el equipo y el panel parados), compara con el campo «Agente» del cuerpo, así que lo elegido en el
+tablero se aplica también en la primera sincronización.
 
 **Paso manual (1 min) para verlo en las tarjetas**: GitHub añade el campo nuevo **oculto** en las vistas que ya
 existen y su API no permite elegir los campos visibles de una vista. En la vista «Tablero»: menú ▾ de la vista →
