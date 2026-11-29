@@ -20,7 +20,9 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
   que no es Estado (p. ej. Status), secreto TABLERO_TOKEN, PR de instalación, campo Siguiente que falta.
 - **Una tarjeta por proyecto**: estado del README, resumen, contadores por columna, repos con su CI, tareas en
   curso, enlaces al tablero y botones Arrancar/Parar/Ver log. Las tareas de To Do que esperan una dependencia
-  (sección o «Blocked by») muestran «espera a #N» con enlace a la dependencia.
+  (sección o «Blocked by») muestran «espera a #N» con enlace a la dependencia. Cada tarea de To Do lleva su
+  distintivo de la cola: 🟢 independiente / orden libre o 🟡 en cola tras #N, con el motivo al pasar el ratón
+  (ver [Dejar varias tareas en To Do](guia-uso.md#dejar-varias-tareas-en-to-do)).
 
 ## Arrancar / Parar / Ver log
 

@@ -29,7 +29,8 @@ python3 equipo.py nuevo contestspy --repo contestspy --stack vacio --descripcion
 ## Cola y prioridades
 
 **Qué tarjeta coge primero.** Solo las de **To Do**, por prioridad (P0 → P3; sin prioridad, al final) y, a
-igual prioridad, la más antigua. Se salta las que tienen Bloqueo o esperan una dependencia. Hay **un trabajador
+igual prioridad, la más antigua. Se salta las que tienen Bloqueo, esperan una dependencia o comparten archivos
+con trabajo abierto ([varias tareas en To Do](#dejar-varias-tareas-en-to-do)). Hay **un trabajador
 por agente**: Claude y el local trabajan en paralelo, pero cada uno con una sola tarea a la vez. Una P0 no
 interrumpe la tarea en curso del mismo agente: espera a que termine.
 
@@ -49,12 +50,74 @@ integra antes la primera. Si la dependencia sigue en Backlog o Planning, la depe
 muévelas juntas o deja la dependiente fuera de To Do (el panel lo avisa en «Requiere tu atención»). El log lo
 muestra como `esperando_dependencias: [N]`.
 
+## Dejar varias tareas en To Do
+
+Puedes autorizar **varias tarjetas a la vez**: no hace falta integrar cada PR antes de pasar la siguiente a To Do.
+El equipo las coge en el orden de la cola (prioridad y antigüedad) y decide, para cada una, si puede arrancar ya:
+
+- **🟢 independiente**: no comparte archivos con nada abierto. Arranca en cuanto le toque al agente, aunque las
+  PR anteriores sigan sin integrar. Con dos tarjetas del mismo agente, se hacen una detrás de otra.
+- **🟡 en cola tras #N**: comparte archivos permitidos con trabajo abierto: la PR abierta de #N, #N en curso
+  (Doing) o #N, que va antes en To Do. Se queda **sola en To Do**, sin Bloqueo, hasta que eso se libere; cuando
+  integras la PR de #N, arranca en el ciclo siguiente **desde el `main` actualizado** (con los cambios de #N), así
+  que no choca. No tienes que hacer nada.
+- **🟢 orden libre**: la tarjeta tiene la etiqueta `orden:libre` y arranca aunque comparta archivos. Úsala cuando
+  sepas que los cambios no se pisan (por ejemplo, funciones distintas del mismo archivo); si al final chocan, la PR
+  queda con Bloqueo por conflictos al integrar la otra (ver abajo). Mientras tanto ocupa sus archivos: las tarjetas
+  que van detrás y los comparten esperan con 🟡 en cola tras ella.
+- **🟡 en cola: sin comprobar solapes**: GitHub no ha devuelto las PR abiertas de su repo. Ninguna tarjeta de ese
+  repo sin `orden:libre` arranca a ciegas; se vuelve a comprobar en la próxima vuelta. Las de los demás repos se
+  comprueban con normalidad. Aun así, el campo Siguiente de las tarjetas de To Do se actualiza (con este aviso, su
+  distintivo o «reanudar» si tienen Bloqueo); el de las demás no se toca.
+- **🟡 espera dependencia #N**: su dependencia aún no está en Review ni integrada. El coordinador no la mira
+  todavía, así que tampoco hace esperar a las que van detrás.
+
+Solo cuentan los solapes con trabajo del **mismo repo**: un archivo con el mismo nombre en otro repo no hace esperar.
+
+README, `docs/` y los ensayos **no cuentan** como solape: casi todas las tareas los tocan y se reconcilian sin
+problema. Se comparan los archivos permitidos de la tarjeta con los archivos cambiados de verdad en cada PR
+abierta del repo y con los permitidos de las tareas en Doing.
+
+**Dónde se ve.** En el panel, cada tarjeta de To Do lleva su distintivo (🟢 / 🟡; el motivo, al pasar el ratón) y el
+banner «¿Qué hago ahora?» lista las que están en cola. En el tablero, el campo **Siguiente** dice lo mismo con el
+motivo (`🟡 en cola tras #24: comparte coordinador.py con su PR #33 (arranca al integrarla)`). En el log del
+coordinador aparece la espera (`en_cola_tras_solape: [N]`) y la salida de la cola.
+
+**Al integrar una PR del equipo**, en ese mismo ciclo el coordinador pone al día las demás PR abiertas del equipo:
+
+- sin conflictos con el nuevo `main`, hace **Update branch** él solo (la CI vuelve a pasar y la tarjeta sigue en
+  Testing / Review: espera a verla en verde antes de integrarla);
+- con conflictos, la tarjeta vuelve a To Do con **Bloqueo** («PR con conflictos con main tras integrar #N … »,
+  con los archivos) y la sugerencia: «Reintentar con el agente» en el panel o `reanudar N --desde agente`. El
+  agente parte del `main` actualizado y recibe los archivos en conflicto.
+
+Si el coordinador no puede traer `origin` o se corta a mitad de esta puesta al día, no da la integración por
+procesada: la repite en la vuelta siguiente (las PR que ya están al día se saltan).
+
+Si GitHub rechaza el Update branch por otro motivo (red, permisos, rama protegida), se anota en el log
+(`prs_sin_actualizar`) y se reintenta en las vueltas siguientes, aunque no se integre nada más; tras 5 intentos
+fallidos se deja: púlsalo tú en la PR. GitHub aplica el Update branch en diferido, así que aceptar la solicitud no
+basta: en la vuelta siguiente el coordinador comprueba que el `main` ya está dentro de la rama y, si no, lo vuelve a
+pedir (con el mismo límite de 5). Una tarjeta que esperó en cola arranca siempre desde el `main` actual, aunque
+tuviera un commit base de un intento anterior o ya existiera su rama o su worktree. Si la rama tiene commits propios,
+no se descartan: se les incorpora el `main` actual con un merge (si chocan, la tarjeta queda en Bloqueo para que lo
+resuelvas). Si el worktree tiene cambios sin confirmar (un agente interrumpido), tampoco se borran: Bloqueo hasta que
+los confirmes o descartes. Si el listado de PR abiertas omite una PR, el coordinador pregunta por ella antes de
+olvidar su puesta al día. Solo se vigilan las PR integradas que abrió el equipo; si integras
+otra cosa en `main`, GitHub mostrará **Update branch** en las PR abiertas como siempre.
+
+**Apagarlo.** Con `"solapes": {"respetar": false}` en el `config.json` del proyecto, el equipo vuelve al
+comportamiento anterior: coge las tarjetas de To Do sin mirar los solapes, no actualiza las PR y el campo
+Siguiente dice `⏳ en cola: la cogerá …`. Solo se aplica con la cola en el tablero (`fuente_cola: tablero`).
+
 ## Integrar varias PR seguidas
 
-Hazlo de una en una y en el orden de la cadena. Después de cada integración, abre la siguiente: si GitHub
-muestra **Update branch**, púlsalo y espera a que la CI vuelva a salir en verde. Si dice que hay
-**conflictos**, no lo resuelvas a mano: pídeselo al TL o usa «Reintentar con el agente». Con conflictos,
-GitHub no lanza la CI y la tarea se queda esperando (el coordinador lo detecta: ver
+Hazlo de una en una y en el orden de la cadena. Después de cada integración, el coordinador actualiza las demás
+PR del equipo (ver [Dejar varias tareas en To Do](#dejar-varias-tareas-en-to-do)); espera a que su CI vuelva a
+salir en verde antes de integrar la siguiente. Si GitHub muestra **Update branch** en alguna (una PR que no es del
+equipo o con `solapes.respetar` en false), púlsalo. Si dice que hay **conflictos**, no lo resuelvas a mano:
+pídeselo al TL o usa «Reintentar con el agente». Con conflictos, GitHub no lanza la CI y la tarea se queda
+esperando (el coordinador lo detecta: ver
 [CI y pruebas](ci-y-pruebas.md#la-ci-del-proyecto-como-juez---prueba-ci)).
 
 ## Parar el equipo
@@ -121,7 +184,8 @@ Qué significa cada texto del campo Siguiente:
 | `⏸ espera: comparte coordinador.py con la PR #33 (#24)` | No la pases a To Do hasta integrar esa PR: chocarían. |
 | `⏸ espera a #21: comparte panel.py` | Otra tarjeta de Planning recomendada antes toca lo mismo: primero esa. |
 | `⏸ espera dependencia #24 (en review, sin integrar)` | La dependencia aún no está en `main`: intégrala antes. |
-| `⏳ espera la CI de la PR #33` · `⏳ en cola: la cogerá claude` · `⚙ en curso (local)` | Nada: el equipo sigue solo. |
+| `⏳ espera la CI de la PR #33` · `🟢 independiente: la cogerá claude` · `⚙ en curso (local)` | Nada: el equipo sigue solo. |
+| `🟡 en cola tras #24: comparte coordinador.py con su PR #33 (arranca al integrarla)` | Nada: arranca sola al integrar esa PR ([varias tareas en To Do](#dejar-varias-tareas-en-to-do)). |
 | `✎ completar la issue: falta agente, comando de prueba` | Rellena esos campos de la issue antes de autorizarla. |
 
 Las esperas por **archivos compartidos** comparan los archivos permitidos de la tarjeta con los de las PR abiertas

@@ -111,6 +111,9 @@
   "contexto_minimo_local": 16384,
   "escalar_fallos": true,
   "fallos_para_escalar": 2,
+  "solapes": {
+    "respetar": true
+  },
   "revision": {
     "rondas_minimas": 2,
     "rondas_maximas": 3,
@@ -121,6 +124,7 @@
     "reservas": {
       "codex": "claude"
     },
-    "senior": "claude"
+    "senior": "claude",
+    "criterio": "normal"
   }
 }

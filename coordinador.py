@@ -57,6 +57,7 @@ CLAVES_COMPARTIDAS = ("agentes", "ollama_url", "gh_bin", "git_bin", "max_trabaja
 # Escalado automático al senior: el panel cambia estas claves del config.json y `vigilar` las relee en cada ciclo.
 CLAVES_ESCALADO = ("escalar_fallos", "fallos_para_escalar", "cadena_escalado")
 FALLOS_PARA_ESCALAR = (1, 2, 3, 4, 5)  # intentos del junior antes de pasar la tarea al senior
+MAX_INTENTOS_AL_DIA = 5  # vueltas que se reintenta el «Update branch» de una PR antes de dejárselo a Óscar
 # Revisión entre agentes (equipo.json → revision; cada proyecto puede cambiar claves en su config.json).
 REVISION_DEFECTO = {
     "rondas_minimas": 2, "rondas_maximas": 3, "revisores": {"local": "claude", "claude": "claude"}, "senior": "claude",
@@ -64,7 +65,14 @@ REVISION_DEFECTO = {
     "pruebas_locales": [],     # con antes_de_pr: claves de `pruebas` que forman toda la batería
     "intensiva_cada": 0,       # con antes_de_pr: ronda intensiva antes de cada N.ª PR del proyecto (0 = nunca)
     "reservas": {},            # revisor sin cuota → quién revisa en su lugar (p. ej. {"codex": "claude"})
+    # "normal": bloquean solo criterios incumplidos, fallos del uso normal y seguridad, con cómo reproducirlos; los
+    # bloqueantes nuevos de la ronda 2+ que no son pendientes ni regresiones cuentan como menores.
+    # "estricto": cualquier bloqueante del revisor bloquea (comportamiento anterior a la #53).
+    "criterio": "normal",
+    # tarjeta_flecos (true/false): PR aprobada con menores → una tarjeta de flecos en Planning. Sin la clave: true con
+    # criterio normal y false con estricto.
 }
+CRITERIOS_REVISION = ("normal", "estricto")
 ESTADO = PD / "estado"
 DB_PATH = ESTADO / "registro.db"
 LOCK_PATH = ESTADO / "coordinador.lock"
@@ -179,6 +187,19 @@ def normalizar_cadena(valor) -> list[str]:
     return list(dict.fromkeys(x.strip() for x in valor if isinstance(x, str) and x.strip()))
 
 
+def normalizar_criterio(valor) -> str:
+    """revision.criterio: "normal" o "estricto" (mayúsculas y espacios dan igual). Otro valor → "normal", con aviso."""
+    c = valor.strip().lower() if isinstance(valor, str) else valor
+    if c in CRITERIOS_REVISION:
+        return c
+    marca = f"revision.criterio={valor!r}"
+    if marca not in _avisos_bool:
+        _avisos_bool.add(marca)
+        log(f"⚠ revision.criterio: valor no válido {json.dumps(valor, ensure_ascii=False)} en el config.json; "
+            "uso \"normal\" (escribe \"normal\" o \"estricto\")")
+    return "normal"
+
+
 def recargar_escalado(cfg: dict) -> None:
     """Relee del config.json las claves del escalado (las cambia el panel) sin reiniciar `vigilar`.
     Si el archivo no se puede leer en ese instante, se mantienen los valores anteriores."""
@@ -224,8 +245,14 @@ def cargar_config() -> dict:
     rev["rondas_minimas"] = max(2, int(rev["rondas_minimas"]))  # nunca menos de dos rondas
     rev["rondas_maximas"] = max(rev["rondas_minimas"], int(rev["rondas_maximas"]))
     rev["antes_de_pr"] = normalizar_bool(rev.get("antes_de_pr", AUSENTE), False, "revision.antes_de_pr")
+    rev["criterio"] = normalizar_criterio(rev.get("criterio"))
+    rev["tarjeta_flecos"] = normalizar_bool(rev.get("tarjeta_flecos", AUSENTE), rev["criterio"] != "estricto",
+                                            "revision.tarjeta_flecos")
     cfg["revision"] = rev
-    autores = cfg.get("autores_autorizados") or [cfg.get("autor_autorizado", "")]
+    # varias tarjetas en To Do: las que chocarían con trabajo abierto esperan en cola (false: comportamiento anterior)
+    sol = cfg.get("solapes") if isinstance(cfg.get("solapes"), dict) else {}
+    cfg["solapes"] = {**sol, "respetar": normalizar_bool(sol.get("respetar", AUSENTE), True, "solapes.respetar")}
+    autores =cfg.get("autores_autorizados") or [cfg.get("autor_autorizado", "")]
     cfg["autores_autorizados"] = [a.lower() for a in autores if a]
     for k in ("git_bin", "gh_bin"):
         if isinstance(cfg[k], str):
@@ -899,8 +926,8 @@ class GH:
         self.run("pr", "comment", str(numero), "--repo", self.repo, "--body-file", "-", stdin_text=cuerpo)
 
     def crear_issue(self, titulo: str, etiqueta: str, cuerpo: str) -> int:
-        url = self.run("issue", "create", "--repo", self.repo, "--title", titulo, "--label", etiqueta,
-                       "--body-file", "-", stdin_text=cuerpo)
+        url = self.run("issue", "create", "--repo", self.repo, "--title", titulo,
+                       *(["--label", etiqueta] if etiqueta else []), "--body-file", "-", stdin_text=cuerpo)
         return int(url.strip().rstrip("/").split("/")[-1])
 
     def pr_de_rama(self, rama: str) -> dict | None:
@@ -966,6 +993,7 @@ class ColaTablero:
         self.cfg, self.gh = cfg, gh
         tb = cfg["tablero"]
         self.t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
+        self.items: list[dict] = []
 
     def _item(self, numero: int) -> dict | None:
         return self.t.item_de_issue(self.cfg["repo"], numero)
@@ -979,7 +1007,8 @@ class ColaTablero:
 
     def candidatos(self) -> list[dict]:
         """To Do del repo permitido, abiertas, sin bloqueo; P0→P3 y después antigüedad."""
-        items = [it for it in self.t.items()
+        self.items = self.t.items()  # la misma lectura sirve para ver qué hay en Doing (solapes de la cola)
+        items = [it for it in self.items
                  if it["repo"].lower() == self.cfg["repo"].lower() and it["abierta"]
                  and it["estado"] == T.TODO and not it["bloqueo"]]
         items.sort(key=lambda it: (T.rango_prioridad(it["prioridad"]), it["creada"], it["numero"]))
@@ -1055,12 +1084,13 @@ def actualizar_siguiente(cfg: dict) -> dict | None:
     tb = cfg["tablero"]
     try:
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
-        rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=True)
+        rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=True,
+                          solapes=(cfg.get("solapes") or {}).get("respetar", True))
     except Exception as e:  # noqa: BLE001
         log(f"Siguiente paso: no pude actualizarlo ({str(e)[:200]})")
         return None
     if rec.get("error_prs"):
-        log(f"Siguiente paso: sin las PR abiertas no escribo el campo ({rec['error_prs'][:200]})")
+        log(f"Siguiente paso: sin las PR abiertas solo escribo el distintivo de To Do ({rec['error_prs'][:200]})")
     texto = rec["resumen"] + (f" · {rec['escritas']} tarjeta(s) actualizada(s)" if rec.get("escritas") else "")
     if rec.get("escritas") or _ultimo_siguiente.get(cfg["repo"]) != rec["resumen"]:
         log(texto)
@@ -1872,8 +1902,17 @@ def extraer_veredicto(texto: str) -> dict | None:
         if not isinstance(h, dict) or not str(h.get("detalle") or "").strip():
             return None
         gravedad = str(h.get("gravedad") or "").strip().lower()
-        hallazgos.append({"gravedad": "menor" if gravedad == "menor" else "bloqueante",  # ante la duda, bloqueante
-                          "archivo": _corto(h.get("archivo") or "-", 200), "detalle": _corto(h["detalle"], 1200)})
+        x = {"gravedad": "menor" if gravedad == "menor" else "bloqueante",  # ante la duda, bloqueante
+             "archivo": _corto(h.get("archivo") or "-", 200), "detalle": _corto(h["detalle"], 1200)}
+        repro = h.get("como_reproducir")
+        if isinstance(repro, list):
+            repro = " · ".join(str(p) for p in repro if str(p).strip())
+        if isinstance(repro, (str, int, float)) and str(repro).strip():
+            x["como_reproducir"] = _corto(str(repro), 800)
+        relacion = str(h.get("relacion") or "").strip().lower()
+        if relacion in ("pendiente", "regresion", "regresión", "nuevo"):
+            x["relacion"] = relacion.replace("ó", "o")
+        hallazgos.append(x)
     if veredicto == "cambios" and not hallazgos:
         return None
     riesgos = obj.get("riesgos") if isinstance(obj.get("riesgos"), list) else []
@@ -1884,6 +1923,55 @@ def bloqueantes(ronda: dict | None) -> list[dict]:
     return [h for h in (ronda or {}).get("hallazgos", []) if h["gravedad"] == "bloqueante"]
 
 
+def _ruta_hallazgo(archivo: str) -> str:
+    """Ruta comparable de un hallazgo: sin «./», comillas ni «:línea» al final."""
+    r = str(archivo or "").strip().strip("`'\"").replace("\\", "/")
+    r = re.sub(r":\d+(?:[-:]\d+)?$", "", r)
+    return r[2:] if r.startswith("./") else r
+
+
+REBAJA_SIN_REPRO = "sin cómo reproducirlo"
+REBAJA_NUEVO = "nuevo en esta ronda: no es un pendiente de una ronda anterior ni una regresión de las correcciones"
+REBAJA_SIN_RELACION = "sin `relacion` con las rondas anteriores: no consta que sea un pendiente ni una regresión"
+
+
+def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str]) -> list[dict]:
+    """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir` y, en una ronda de
+    regresiones, si el revisor lo declara (campo `relacion`) como pendiente de un archivo con un bloqueante de una
+    ronda anterior del ciclo (`pendientes`) o como regresión, en cualquier archivo (una corrección puede romper a un
+    consumidor que no edita). Sin `relacion`, con "nuevo" o con un "pendiente" sin bloqueante anterior en ese archivo,
+    pasa a «menor» con el motivo en `rebajado`. Las pruebas en rojo bloquean siempre. "estricto": tal cual."""
+    if criterio == "estricto":
+        return hallazgos
+    for h in hallazgos:
+        if h["gravedad"] != "bloqueante" or h.get("origen") == "pruebas":
+            continue
+        motivo = ""
+        if not h.get("como_reproducir"):
+            motivo = REBAJA_SIN_REPRO
+        elif tipo == "regresiones":
+            relacion = h.get("relacion")
+            if not relacion:
+                motivo = REBAJA_SIN_RELACION
+            elif relacion == "nuevo" or (relacion == "pendiente" and _ruta_hallazgo(h["archivo"]) not in pendientes):
+                motivo = REBAJA_NUEVO
+        if motivo:
+            h["gravedad"], h["rebajado"] = "menor", motivo
+    return hallazgos
+
+
+def menores_del_ciclo(rev: dict) -> list[dict]:
+    """Hallazgos menores (también los rebajados) de las rondas del ciclo, sin repetir archivo y detalle."""
+    vistos, salida = set(), []
+    for r in rev.get("rondas", []):
+        for h in r.get("hallazgos", []):
+            k = (_ruta_hallazgo(h["archivo"]), h["detalle"].strip())
+            if h["gravedad"] == "menor" and k not in vistos:
+                vistos.add(k)
+                salida.append(h)
+    return salida
+
+
 def publicable(texto) -> str:
     """Texto escrito por un agente listo para GitHub: sin secretos, sin avisar a nadie ni enlazar o cerrar issues."""
     texto = redactar(str(texto)).replace("<!--", "<!​--")
@@ -1892,16 +1980,22 @@ def publicable(texto) -> str:
 
 def linea_hallazgo(h: dict) -> str:
     archivo = h["archivo"].replace("`", "'")
-    return f"- **{h['gravedad']}** `{archivo}`: {h['detalle']}"
+    rebaja = f" (el revisor lo marcó bloqueante; cuenta como menor: {h['rebajado']})" if h.get("rebajado") else ""
+    linea = f"- **{h['gravedad']}**{rebaja} `{archivo}`: {h['detalle']}"
+    if h.get("como_reproducir"):
+        linea += f"\n  - Cómo reproducirlo: {h['como_reproducir']}"
+    return linea
 
 
 def texto_ronda(r: dict, minimas: int) -> str:
     bloq = len(bloqueantes(r))
     resultado = f"cambios: {bloq} bloqueante(s)" if bloq else "aprobada"
     menores = len(r["hallazgos"]) - bloq
+    rebajados = sum(1 for h in r["hallazgos"] if h.get("rebajado"))
     return (f"Revisión {r['n']}/{max(r['n'], minimas)} · revisor: {r['revisor']} · {TIPOS_REVISION[r['tipo']][0]} · "
             f"autor: {r['autor']} · commit `{r['sha'][:10]}` → **{resultado}**"
             + (f", {menores} menor(es)" if menores else "")
+            + (f" ({rebajados} rebajado(s) de bloqueante a menor por el criterio de revisión)" if rebajados else "")
             + "".join("\n" + linea_hallazgo(h) for h in r["hallazgos"]))
 
 
@@ -1910,7 +2004,7 @@ def historial_revision(rev: dict, minimas: int, limite: int = 8000) -> str:
 
 
 def prompt_revisor(numero: int, titulo: str, datos: dict, autor: str, n: int, total: int, tipo: str, diff: str,
-                   pruebas: str, rev: dict, minimas: int) -> str:
+                   pruebas: str, rev: dict, minimas: int, criterio: str = "normal") -> str:
     """Contexto limpio: issue, diff, pruebas, lecciones del autor y hallazgos anteriores. Nada de la conversación."""
     m = secrets.token_hex(4)  # el contenido no puede cerrar su propio bloque
     lecc = "\n".join(f"- {l}" for l in lecciones_de(autor)) or "(ninguna)"
@@ -1945,11 +2039,42 @@ Criterios de aceptación:
 {diff}{cortado}
 [{m} FIN]
 
-Un hallazgo es «bloqueante» si incumple un criterio, rompe algo, abre un problema de seguridad o privacidad, o deja sin
+{criterio_revisor(criterio, tipo)}"""
+
+
+def criterio_revisor(criterio: str, tipo: str) -> str:
+    """Qué cuenta como bloqueante y forma de la respuesta (revision.criterio)."""
+    if criterio == "estricto":
+        return """Un hallazgo es «bloqueante» si incumple un criterio, rompe algo, abre un problema de seguridad o privacidad, o deja sin
 probar lo que la tarea exige. Lo demás es «menor». Cita el archivo y explica qué falla y cómo se nota, en una frase.
 Responde SOLO con un objeto JSON de esta forma (hallazgos vacío si no hay ninguno; riesgos: lo que queda sin cubrir):
+{"veredicto": "aprobada" | "cambios", "hallazgos": [{"gravedad": "bloqueante" | "menor", "archivo": "ruta", \
+"detalle": "qué falla"}], "riesgos": ["riesgo residual"]}
+"""
+    ronda2, relacion = "", ""
+    if tipo == "regresiones":
+        relacion = ', "relacion": "pendiente" | "regresion" | "nuevo"'
+        ronda2 = """
+En esta ronda indica en cada bloqueante su `relacion` con las rondas anteriores: "pendiente" (un bloqueante anterior
+que sigue sin corregir), "regresion" (algo que funcionaba y las correcciones han roto, aunque se note en un archivo
+que no han tocado) o "nuevo". Un bloqueante nuevo que no es pendiente ni regresión cuenta como menor: si lo ves ahora,
+anótalo como menor. Un bloqueante sin `relacion` también cuenta como menor.
+"""
+    return f"""Un hallazgo es «bloqueante» SOLO si es un fallo real de una de estas tres clases:
+1. Incumple un criterio de aceptación de la tarea (o deja sin probar lo que la tarea exige probar).
+2. Rompe el uso normal: algo que fallará al usar el cambio como se espera, con datos y pasos habituales.
+3. Abre un problema de seguridad o privacidad (secretos, permisos, datos personales, ejecución no prevista).
+Todo lo demás es «menor» y no bloquea: casos rarísimos o muy improbables (carreras con escrituras parciales de GitHub,
+combinaciones de agentes inactivos, caídas justo entre dos pasos), mejoras, estilo, deuda, cosas que la tarea no pide o
+que la plataforma no permite (p. ej. configurar vistas del tablero que la API de Projects no expone). Los menores no se
+pierden: van a una tarjeta de flecos para que Óscar decida.
+Cada bloqueante DEBE llevar `como_reproducir`: pasos concretos de uso normal (o el criterio exacto) y qué se ve mal.
+Un bloqueante sin `como_reproducir` cuenta como menor.
+{ronda2}Cita el archivo y explica qué falla y cómo se nota, en una frase.
+Responde SOLO con un objeto JSON de esta forma (hallazgos vacío si no hay ninguno; riesgos: lo que queda sin cubrir):
 {{"veredicto": "aprobada" | "cambios", "hallazgos": [{{"gravedad": "bloqueante" | "menor", "archivo": "ruta", \
-"detalle": "qué falla"}}], "riesgos": ["riesgo residual"]}}
+"detalle": "qué falla", "como_reproducir": "pasos y resultado (obligatorio en los bloqueantes)"{relacion}}}], \
+"riesgos": ["riesgo residual"]}}
 """
 
 
@@ -1984,6 +2109,17 @@ def seccion_revision(tiempos: dict, cfg: dict) -> str:
     else:
         lineas.append(f"Resultado: ⏳ pendiente ({len(rondas)} de {rc['rondas_minimas']} rondas mínimas).")
     lineas += ["", publicable(historial_revision(rev, rc["rondas_minimas"], 6000)), ""]
+    if rc.get("criterio") == "estricto":
+        lineas.append("- Criterio de revisión: estricto (bloquea cualquier hallazgo bloqueante del revisor).")
+    else:
+        rebajados = sum(1 for r in rondas for h in r["hallazgos"] if h.get("rebajado"))
+        lineas.append("- Criterio de revisión: normal (bloquean solo criterios incumplidos, fallos del uso normal y "
+                      "seguridad, con cómo reproducirlos)"
+                      + (f"; {rebajados} hallazgo(s) marcados como bloqueantes cuentan como menores." if rebajados else "."))
+    flecos = meta.get("flecos")
+    if flecos and flecos.get("issue") and not rev.get("repetir"):
+        lineas.append(f"- Flecos: los {flecos['menores']} hallazgo(s) menor(es) están en la tarjeta #{flecos['issue']} "
+                      "(Planning), para que Óscar decida.")
     esc = meta.get("escalada")
     if esc:
         lineas.append(f"- Escalada de `{esc['de']}` a `{esc['a']}`: {publicable(esc['motivo'])}")
@@ -2110,6 +2246,158 @@ class Procesador:
     def dependencias_listas(self, deps: list) -> list:
         """Dependencias pendientes: las de este repo que no están en review ni cerradas y las abiertas de otro repo."""
         return [d for d in deps if isinstance(d, str) or not self.cola.dependencia_lista(d)]
+
+    # ---- varias tarjetas en To Do (solapes.respetar): PR abiertas, integraciones y PR al día
+    def prs_abiertas(self) -> dict | None:
+        """PR abiertas del repo por (repo, issue) con sus archivos cambiados; None si GitHub no responde."""
+        try:
+            return {(self.repo.lower(), n): info for n, info in T.prs_abiertas(self.repo, self.cfg["gh_bin"]).items()}
+        except T.ErrorTablero as e:
+            log(f"Cola: no pude leer las PR abiertas ({_corto(str(e), 200)}); las tarjetas que no son «orden:libre» "
+                "esperan a la próxima vuelta para no arrancar a ciegas")
+            return None
+
+    def al_integrar(self, con, prs: dict, resumen: dict) -> list[int]:
+        """Detecta las PR del equipo que se han integrado desde la vuelta anterior y, en ese mismo ciclo, pone al día
+        las demás PR abiertas del equipo: sin conflictos, «Update branch» (la base entra en la rama y la CI vuelve a
+        correr); con conflictos, la tarjeta queda con Bloqueo y la sugerencia de reintentar con el agente.
+        Devuelve los números de issue integrados."""
+        filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='revision' AND pr_numero IS NOT NULL",
+                            (self.repo,)).fetchall()
+        integradas = []
+        marcar: list[tuple[int, dict]] = []  # se guardan como procesadas solo al terminar de poner al día las demás
+        for f in filas:
+            t = json.loads(f["tiempos"] or "{}")
+            if t.get("integrada") or (self.repo.lower(), f["issue"]) in prs:
+                continue
+            try:
+                pr = json.loads(self.gh.run("pr", "view", str(f["pr_numero"]), "--repo", self.repo,
+                                            "--json", "state,mergedAt") or "{}")
+            except RuntimeError as e:
+                log(f"#{f['issue']}: no pude ver la PR #{f['pr_numero']} ({_corto(str(e), 160)})")
+                continue
+            if pr.get("state") == "OPEN":
+                continue  # la lista de PR abiertas no la trajo (límite, retraso de GitHub): se mira en otra vuelta
+            t["integrada"] = bool(pr.get("mergedAt")) or pr.get("state") == "MERGED"
+            t["pr_cerrada"] = True
+            if t["integrada"]:
+                integradas.append(f["issue"])
+                marcar.append((f["issue"], t))
+                log(f"#{f['issue']}: PR #{f['pr_numero']} integrada; pongo al día las demás PR abiertas del equipo")
+            else:  # cerrada sin integrar: no hay nada que poner al día
+                actualizar(con, self.repo, f["issue"], tiempos=json.dumps(t))
+        # PR que una vuelta anterior no pudo actualizar (fallo de GitHub): se reintentan aunque no haya integraciones
+        pendientes = [f for f in filas if f["issue"] not in integradas
+                      and json.loads(f["tiempos"] or "{}").get("al_dia_pendiente")]
+        if not integradas and not pendientes:
+            return []
+        tras = ", ".join(f"#{n}" for n in integradas) or ", ".join(
+            sorted({json.loads(f["tiempos"])["al_dia_pendiente"].get("tras", "") for f in pendientes}))
+        try:
+            with self.git_lock:
+                self.git.run("fetch", "origin", "--prune")
+        except (RuntimeError, Transitorio) as e:  # sin marcar nada: la próxima vuelta repite la integración y la puesta al día
+            log(f"Cola: integrada(s) {tras}, pero no pude traer origin ({_corto(str(e), 200)}); pongo al día las PR "
+                "en la próxima vuelta")
+            return []
+        if integradas:
+            resumen.setdefault("integradas", []).extend(integradas)
+            self._poner_al_dia(con, filas, prs, integradas, tras, resumen)
+        else:
+            self._poner_al_dia(con, pendientes, prs, integradas, tras, resumen)
+        # Hecho el trabajo, ya se puede recordar: si el ciclo se corta antes, la próxima vuelta lo repite (las PR ya
+        # al día se saltan por `merge-base --is-ancestor` y las bloqueadas ya no están en revisión).
+        for n, t in marcar:
+            actualizar(con, self.repo, n, tiempos=json.dumps(t))
+        return integradas
+
+    def _poner_al_dia(self, con, filas, prs: dict, integradas: list[int], tras: str, resumen: dict) -> None:
+        """Update branch en las PR abiertas del equipo sin conflictos; Bloqueo con sugerencia en las que chocan.
+        Cada solicitud (aceptada o fallida) se anota en su registro (`al_dia_pendiente`): GitHub la aplica de forma
+        asíncrona, así que solo se da por buena cuando una vuelta siguiente ve la base dentro de la rama. Hasta
+        entonces se reintenta, hasta MAX_INTENTOS_AL_DIA; luego se deja para que Óscar pulse «Update branch»."""
+        def pendiente(n: int, valor: dict | None) -> None:
+            fila = obtener(con, self.repo, n)
+            t = json.loads((fila["tiempos"] if fila else None) or "{}")
+            if valor is None and "al_dia_pendiente" not in t:
+                return
+            if valor is None:
+                t.pop("al_dia_pendiente", None)
+            else:
+                t["al_dia_pendiente"] = valor
+            actualizar(con, self.repo, n, tiempos=json.dumps(t))
+
+        for f in filas:
+            if f["issue"] in integradas or not f["rama"]:
+                continue
+            if (self.repo.lower(), f["issue"]) not in prs:
+                # El listado puede omitir una PR abierta (límite, retraso de GitHub): se pregunta por ella antes de
+                # olvidar su puesta al día; solo una PR cerrada deja de tener nada que poner al día.
+                try:
+                    estado = json.loads(self.gh.run("pr", "view", str(f["pr_numero"]), "--repo", self.repo,
+                                                    "--json", "state") or "{}").get("state")
+                except (RuntimeError, Transitorio) as e:
+                    log(f"#{f['issue']}: no pude ver la PR #{f['pr_numero']} ({_corto(str(e), 160)}); "
+                        "la pongo al día en la próxima vuelta")
+                    if not json.loads(f["tiempos"] or "{}").get("al_dia_pendiente"):
+                        pendiente(f["issue"], {"tras": tras, "intentos": 0})
+                    continue
+                if estado != "OPEN":
+                    pendiente(f["issue"], None)  # ya no está abierta: nada que poner al día
+                    continue
+            n, pr, rama = f["issue"], f["pr_numero"], f["rama"]
+            previo = json.loads(f["tiempos"] or "{}").get("al_dia_pendiente") or {}
+            base = f["rama_base"] or self.git.rama_por_defecto()
+            al_dia = ejecutar(self.cfg["git_bin"] + ["merge-base", "--is-ancestor", f"origin/{base}", f"origin/{rama}"],
+                              cwd=self.git.clon, timeout=120)
+            if al_dia.returncode == 0:
+                pendiente(n, None)
+                continue
+            r = ejecutar(self.cfg["git_bin"] + ["-c", "core.quotepath=false", "merge-tree", "--write-tree",
+                                                "--name-only", "--no-messages", f"origin/{base}", f"origin/{rama}"],
+                         cwd=self.git.clon, timeout=120)
+            archivos = [l.strip() for l in (r.stdout or "").splitlines()[1:] if l.strip()] if r.returncode == 1 else []
+            if r.returncode != 1:
+                intentos = int(previo.get("intentos") or 0) + 1
+                try:
+                    self.gh.run("api", "-X", "PUT", f"repos/{self.repo}/pulls/{pr}/update-branch")
+                    # GitHub solo acepta la solicitud (202): la actualización es asíncrona y puede no aplicarse.
+                    # El reintento se conserva hasta que la próxima vuelta vea la base dentro de la rama (arriba,
+                    # `merge-base --is-ancestor` tras el fetch); si nunca entra, se avisa tras MAX_INTENTOS_AL_DIA.
+                    log(f"#{n}: pedido «Update branch» de la PR #{pr} con {base} tras integrar {tras}; "
+                        "compruebo en la próxima vuelta que se ha aplicado (la CI vuelve a correr)")
+                    resumen.setdefault("prs_actualizadas", []).append(n)
+                    if intentos >= MAX_INTENTOS_AL_DIA:
+                        log(f"#{n}: la PR #{pr} sigue sin {base} tras {intentos} solicitudes; si no se actualiza, "
+                            "pulsa «Update branch» en la PR")
+                        pendiente(n, None)
+                    else:
+                        pendiente(n, {"tras": previo.get("tras") or tras, "intentos": intentos, "solicitado": True})
+                    continue
+                except (RuntimeError, Transitorio) as e:
+                    if "conflict" not in str(e).lower():  # red, permisos, rama protegida…: aviso, sin bloquear la tarea
+                        resumen.setdefault("prs_sin_actualizar", []).append(n)
+                        if intentos >= MAX_INTENTOS_AL_DIA:
+                            log(f"#{n}: GitHub no pudo actualizar la PR #{pr} tras {intentos} intentos "
+                                f"({_corto(str(e), 200)}); pulsa «Update branch» en la PR")
+                            pendiente(n, None)
+                        else:
+                            log(f"#{n}: GitHub no pudo actualizar la PR #{pr} ({_corto(str(e), 200)}); lo reintento "
+                                "en la próxima vuelta")
+                            pendiente(n, {"tras": tras, "intentos": intentos})
+                        continue
+                    log(f"#{n}: GitHub no puede actualizar la PR #{pr}: tiene conflictos con {base}")
+            pendiente(n, None)
+            fila = obtener(con, self.repo, n)
+            t = json.loads((fila["tiempos"] if fila else f["tiempos"]) or "{}")
+            t["conflicto"] = {"base": base, "archivos": archivos, "pr": pr}
+            actualizar(con, self.repo, n, tiempos=json.dumps(t))
+            self._bloquear(con, n, Bloqueo(
+                f"PR con conflictos con {base} tras integrar {tras} (PR #{pr})"
+                + (f": {', '.join(archivos)}" if archivos else ""),
+                "«Reintentar con el agente» en el panel o "
+                f"`reanudar {n} --desde agente`: el agente parte de {base} actualizada y recibe los archivos en conflicto."))
+            resumen.setdefault("prs_con_conflictos", []).append(n)
 
     def procesar(self, issue_gh: dict) -> str:
         con = db()
@@ -2354,23 +2642,60 @@ class Procesador:
         progreso_iniciar(numero, agente, wt)
         lim_git = 300
 
-        # 1. worktree desde el commit base registrado
-        if not paso_hecho(f, "worktree"):
+        # 1. worktree desde el commit base registrado.
+        # Tras esperar en cola por un solape, cualquier commit base guardado (el de la issue o el de un intento
+        # anterior) es anterior a la PR que esperaba: se parte del main actual, también si la rama o el worktree
+        # ya existían de un intento anterior (salvo que la rama tenga commits propios, que no se descartan).
+        tras_solape = bool(issue_gh.get("_tras_solape") or json.loads(f["tiempos"] or "{}").get("tras_solape"))
+        if not paso_hecho(f, "worktree") or tras_solape:
             self._paso(numero, "worktree", lim_git)
             t0 = time.time()
             with self.git_lock:
                 self.git.run("fetch", "origin", "--prune")
-                base = datos["rama_base"] or self.git.rama_por_defecto()
-                commit = f["commit_base"] or datos["commit_base"] or self.git.run("rev-parse", f"origin/{base}")
-                commit = self.git.run("rev-parse", "--verify", f"{commit}^{{commit}}")
+                base = (f["rama_base"] if paso_hecho(f, "worktree") else "") or datos["rama_base"] \
+                    or self.git.rama_por_defecto()
+                actual = self.git.run("rev-parse", "--verify", f"origin/{base}^{{commit}}")
+                anterior = f["commit_base"] or datos["commit_base"]
+                commit = actual if tras_solape else self.git.run(
+                    "rev-parse", "--verify", f"{anterior or actual}^{{commit}}")
                 self.git.run("worktree", "prune", comprobar=False)
-                if wt.exists():
+                existe_rama = bool(self.git.run("branch", "--list", rama, comprobar=False))
+                if paso_hecho(f, "worktree") and wt.exists():
+                    # worktree de un intento anterior que no llegó al agente: se rehace sobre la base actual.
+                    # Nunca se descarta trabajo: con cambios sin confirmar (p. ej. un agente interrumpido), Bloqueo.
+                    if self._sucio(wt):
+                        raise Bloqueo(
+                            f"{wt} tiene cambios sin confirmar de un intento anterior; no los descarto para partir "
+                            f"de {base} actualizada",
+                            "Revísalos en el worktree: confírmalos o descártalos y ejecuta `reanudar`.")
+                    if self._commits_propios(rama, base, cwd=wt):
+                        if tras_solape:
+                            commit = self._incorporar_base(numero, wt, rama, base, actual)
+                        else:
+                            commit = self._base_conservada(rama, base, anterior)
+                            log(f"#{numero}: la rama {rama} ya tiene commits propios; conserva su base {commit[:10]}")
+                    else:
+                        self.git.run("reset", "--hard", commit, cwd=wt)
+                elif wt.exists():
                     raise Bloqueo(f"Ya existe {wt} sin registro coherente", "Revísalo a mano y elimínalo o ejecuta `reanudar`.")
-                if self.git.run("branch", "--list", rama, comprobar=False):
-                    self.git.run("worktree", "add", str(wt), rama)
+                elif existe_rama:
+                    if tras_solape and not self._commits_propios(rama, base):
+                        # rama sin trabajo propio de un intento anterior: se recoloca en la base actual
+                        self.git.run("worktree", "add", "-B", rama, str(wt), commit)
+                    else:
+                        self.git.run("worktree", "add", str(wt), rama)
+                        if tras_solape:  # sus commits se conservan, pero encima del main actualizado
+                            try:
+                                commit = self._incorporar_base(numero, wt, rama, base, actual)
+                            except Bloqueo:
+                                # worktree recién creado (y merge abortado): se quita para que `reanudar` lo rehaga
+                                self.git.run("worktree", "remove", "--force", str(wt), comprobar=False)
+                                raise
                 else:
                     self.git.run("worktree", "add", "-b", rama, str(wt), commit)
-            actualizar(con, self.repo, numero, rama_base=base, commit_base=commit)
+            t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
+            t_reg.pop("tras_solape", None)  # ya consumida: el commit base real queda en el registro
+            actualizar(con, self.repo, numero, rama_base=base, commit_base=commit, tiempos=json.dumps(t_reg))
             self._marcar(con, numero, "worktree", t0)
             log(f"#{numero}: worktree {wt} rama {rama} base {commit[:10]}")
         f = obtener(con, self.repo, numero)
@@ -2534,6 +2859,7 @@ class Procesador:
 
         # 7. review
         self._paso(numero, "review", 120)
+        self.tarjeta_flecos(con, numero, titulo, datos, obtener(con, self.repo, numero))
         self.publicar_seccion_revision(con, numero, f["pr_numero"])
         self.pr_lista(f["pr_numero"])
         self.cola.a_review(numero)
@@ -2734,6 +3060,35 @@ class Procesador:
     def _head(self, wt: Path) -> str:
         return self.git.run("rev-parse", "HEAD", cwd=wt)
 
+    def _commits_propios(self, rama: str, base: str, cwd: Path | None = None) -> bool:
+        """¿Tiene la rama local commits que no están en origin/<base>? (trabajo que no se debe descartar)"""
+        n = self.git.run("rev-list", "--count", f"origin/{base}..{rama}", cwd=cwd, comprobar=False)
+        return not (n or "").strip().isdigit() or int(n.strip()) > 0
+
+    def _base_conservada(self, rama: str, base: str, anterior: str | None) -> str:
+        """Commit base real de una rama que se conserva: el registrado si es ancestro suyo; si no, el ancestro común."""
+        if anterior:
+            sha = self.git.run("rev-parse", "--verify", f"{anterior}^{{commit}}", comprobar=False)
+            if sha and self.git.run("merge-base", sha, rama, comprobar=False) == sha:  # ancestro de la rama
+                return sha
+        return self.git.run("merge-base", f"origin/{base}", rama)
+
+    def _incorporar_base(self, numero: int, wt: Path, rama: str, base: str, actual: str) -> str:
+        """Tras esperar en cola: una rama con commits propios no se descarta, pero se le incorpora la base actual
+        (merge de origin/<base>) para que el agente trabaje con lo recién integrado. Si chocan, Bloqueo sin tocar nada.
+        Devuelve el nuevo commit base (la base actual, ya ancestro de la rama)."""
+        r = ejecutar(self.cfg["git_bin"] + ["merge", "--no-edit", "-m",
+                                            f"Issue #{numero}: incorpora {base} actualizada tras la cola", actual],
+                     cwd=wt, timeout=300)
+        if r.returncode != 0:
+            ejecutar(self.cfg["git_bin"] + ["merge", "--abort"], cwd=wt, timeout=120)
+            raise Bloqueo(
+                f"La rama {rama} tiene commits propios que chocan con {base} actualizada"
+                + (f": {_corto((r.stderr or r.stdout or '').strip(), 200)}" if (r.stderr or r.stdout) else ""),
+                f"Resuelve el merge de origin/{base} en {wt} y ejecuta `reanudar`, o borra la rama para empezar de cero.")
+        log(f"#{numero}: la rama {rama} conserva sus commits propios e incorpora {base} actualizada ({actual[:10]})")
+        return actual
+
     def _sucio(self, wt: Path) -> bool:
         return bool(self.git.run("status", "--porcelain", "--untracked-files=all", cwd=wt))
 
@@ -2859,7 +3214,9 @@ class Procesador:
                                   for p in evidencia)
         else:
             pruebas = str(self._tiempos(con, numero).get("pruebas") or "")
-        prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas)
+        criterio = self.cfg["revision"].get("criterio", "normal")
+        prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas,
+                                criterio)
         intento, usados = 0, {revisor}
         while intento < 2:
             intento += 1
@@ -2903,9 +3260,12 @@ class Procesador:
                 rojas = [{"gravedad": "bloqueante", "archivo": "(pruebas)", "origen": "pruebas",
                           "detalle": _corto(f"La prueba «{p['clave']}» falla (código {p['codigo']}): {p['salida'][-600:]}", 900)}
                          for p in evidencia if p["estado"] == "rojo"]
+                hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"])
+                cambios = any(h["gravedad"] == "bloqueante" for h in hallazgos)
                 return {"n": n, "tipo": tipo, "revisor": revisor, "autor": autor, "sha": sha, "cuando": ahora(),
-                        "veredicto": "cambios" if rojas else veredicto["veredicto"],
-                        "hallazgos": rojas + veredicto["hallazgos"], "riesgos": veredicto["riesgos"],
+                        "veredicto": veredicto["veredicto"] if criterio == "estricto" and not rojas
+                        else ("cambios" if cambios else "aprobada"),
+                        "hallazgos": hallazgos, "riesgos": veredicto["riesgos"],
                         "pruebas": [{**p, "salida": p["salida"][-600:]} for p in evidencia], "publicada": False}
             motivo = motivo or "el veredicto no es un JSON válido"
             log(f"#{numero}: la revisión {n} no cuenta: {motivo}")
@@ -2915,6 +3275,14 @@ class Procesador:
                 self._publicar_rondas(con, numero, rev, meta)
         raise Bloqueo(f"Revisión entre agentes: la ronda {n} no es válida ({motivo})",
                       f"Revisa el log del revisor ({revisor}) y ejecuta `reanudar {numero}`: la ronda se repite.", f"Log: {logp}")
+
+    def _criterio(self, wt: Path, rev: dict, criterio: str, tipo: str, sha: str, hallazgos: list[dict]) -> list[dict]:
+        """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
+        bloqueante en una ronda anterior de este ciclo."""
+        if criterio == "estricto":
+            return hallazgos
+        pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
+        return aplicar_criterio(hallazgos, criterio, tipo, pendientes)
 
     def _reserva_revisor(self, revisor: str, usados: set[str], autor: str,
                          original: str | None = None) -> tuple[str | None, str]:
@@ -3148,6 +3516,69 @@ class Procesador:
             log(f"#{numero}: {e['a']} delega en {e['de']} la subtarea #{hija}")
             self.gh.comentar(numero, f"`{e['a']}` delega en `{e['de']}` la subtarea #{hija} (pendiente de que Óscar la autorice).")
 
+    def tarjeta_flecos(self, con, numero: int, titulo: str, datos: dict, f) -> int | None:
+        """PR aprobada con hallazgos menores → UNA tarjeta de flecos en Planning con la lista (revision.tarjeta_flecos).
+        Sin menores, o con tarjeta_flecos false, no crea nada. Una por tarea: si ya existe, no se repite. Un fallo al
+        crearla no bloquea la tarea (ya está aprobada): se anota en el log."""
+        if not self.cfg["revision"].get("tarjeta_flecos"):
+            return None
+        t = self._tiempos(con, numero)
+        rev, meta = t.get("revision") or {}, t.get("revision_meta") or {}
+        if (meta.get("flecos") or {}).get("issue") or not rev.get("completa_sha"):
+            return (meta.get("flecos") or {}).get("issue")
+        menores = menores_del_ciclo(rev)
+        if not menores:
+            return None
+        autor = (meta.get("escalada") or {}).get("de") or rev["rondas"][0]["autor"]
+        ag = self.cfg["agentes"].get(autor) or {}
+        archivos = list(dict.fromkeys(_ruta_hallazgo(h["archivo"]) for h in menores
+                                      if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
+
+        def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
+            """Cuerpo con TODOS los menores; solo se acortan los textos. largo_criterio 0 = un criterio que remite a
+            la lista (para no duplicarla cuando son muchos)."""
+            lista = []
+            for h in menores:
+                ruta = _corto(publicable(h["archivo"]), largo_ruta).replace("`", "'")
+                nota = (" (el revisor lo marcó bloqueante; cuenta como menor por el criterio de revisión)"
+                        if h.get("rebajado") else "")
+                lista.append(f"- `{ruta}`: {_corto(publicable(h['detalle']), largo_detalle)}{nota}")
+            criterios = ("\n".join(f"- Resuelto: `{_corto(publicable(h['archivo']), largo_ruta).replace('`', chr(39))}`: "
+                                   f"{_corto(publicable(h['detalle']), largo_criterio)}" for h in menores)
+                         if largo_criterio else
+                         f"- Resueltos (o borrados de la lista por Óscar) los {len(menores)} hallazgos del objetivo.")
+            return (f"### Objetivo\n\nFlecos de la revisión entre agentes de #{numero} ({_corto(publicable(titulo), 120)}): "
+                    f"{len(menores)} hallazgo(s) menor(es) que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles "
+                    "merecen arreglo (borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
+                    + f"\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{f['rama_base']}\n\n### Commit base\n\n_No response_"
+                    "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
+                    + "\n\n### Criterios de aceptación\n\n" + criterios
+                    + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
+
+        # GitHub admite cuerpos de hasta 65536 caracteres: se acortan los textos, nunca se quitan hallazgos.
+        for largos in ((600, 300, 200), (300, 150, 160), (300, 0, 160), (150, 0, 120), (60, 0, 80)):
+            cuerpo = armar(*largos)
+            if len(cuerpo) <= 60000:
+                break
+        try:
+            hija = self.gh.crear_issue(_corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
+        except Exception as e:  # noqa: BLE001
+            log(f"#{numero}: no pude crear la tarjeta de flecos ({str(e)[:160]}); la tarea sigue")
+            return None
+        meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"]}
+        self._guardar_meta(con, numero, flecos=meta["flecos"])
+        log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en Planning")
+        if isinstance(self.cola, ColaTablero):
+            try:
+                nodo = json.loads(self.gh.run("issue", "view", str(hija), "--repo", self.repo, "--json", "id"))["id"]
+                item = self.cola.t.anadir(nodo)
+                self.cola.t.mover(item, T.PLANNING)
+                self.cola.t.poner_opcion(item, T.CAMPO_PRIORIDAD, T.prioridad_por_codigo("P3"))
+            except Exception as e:  # noqa: BLE001
+                log(f"#{numero}: la tarjeta de flecos #{hija} no ha llegado a Planning ({str(e)[:160]}); "
+                    "añádela a mano al tablero")
+        return hija
+
     def cuerpo_pr(self, numero: int, agente: str, f, meta: dict) -> str:
         t = {k: v for k, v in meta.items() if isinstance(v, (int, float))}
         return (f"Closes #{numero}\n\n"
@@ -3170,6 +3601,24 @@ def liberar(con: sqlite3.Connection, repo: str, numero: int, previa) -> None:
         con.execute("DELETE FROM tareas WHERE repo=? AND issue=?", (repo, numero))
     else:
         actualizar(con, repo, numero, estado=previa["estado"], pid=previa["pid"])
+
+
+COLA_SOLAPES_PATH = ESTADO / "cola-solapes.json"  # tarjetas de To Do que esperan por solape: {n: {tras, texto}}
+
+
+def leer_cola_solapes() -> dict:
+    try:
+        d = json.loads(COLA_SOLAPES_PATH.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_cola_solapes(d: dict) -> None:
+    ESTADO.mkdir(parents=True, exist_ok=True)
+    tmp = COLA_SOLAPES_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, COLA_SOLAPES_PATH)
 
 
 def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
@@ -3200,6 +3649,14 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     resumen: dict[str, list[int]] = {}
     candidatos: list[dict] = []
     vistos: set[int] = set()
+    # Varias tarjetas en To Do: con el tablero y solapes.respetar, primero se ponen al día las PR si se ha integrado
+    # alguna y después una tarjeta que comparte archivos con una PR abierta o con trabajo por delante espera en cola.
+    respetar = cola.nombre == "tablero" and cfg["solapes"]["respetar"]
+    prs = None
+    if respetar:
+        prs = proc.prs_abiertas()
+        if prs is not None and proc.al_integrar(con, prs, resumen):
+            prs = proc.prs_abiertas()  # las PR bloqueadas por conflictos siguen abiertas: cuentan igual
 
     # a) tareas huérfanas del registro (caída tras reservar) y reanudaciones pedidas a mano
     for f in con.execute("SELECT * FROM tareas WHERE repo=? AND estado IN ('en_curso','pendiente')", (cfg["repo"],)):
@@ -3221,6 +3678,9 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
 
     seleccion: list[tuple[dict, str]] = []
     por_proveedor: dict[str, int] = {}
+    ocupado = T.ocupantes(getattr(cola, "items", []) or [], prs) if respetar and prs is not None else []
+    por_delante: list[dict] = []  # tarjetas que van antes en la cola (elegidas o esperando su turno)
+    en_cola = leer_cola_solapes() if respetar else {}
     for issue in candidatos:
         n = issue["number"]
         etq = {l["name"] for l in issue.get("labels", [])}
@@ -3240,6 +3700,23 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             if deps and proc.dependencias_listas(deps):
                 resumen.setdefault("esperando_dependencias", []).append(n)
                 continue
+        if respetar:
+            archivos = parsear_issue(issue.get("body", ""))["archivos"]
+            empezada = huerfana or (f is not None and f["estado"] != "revision" and paso_hecho(f, "agente"))
+            if not empezada and not T.orden_libre(etq):
+                if prs is None:
+                    resumen.setdefault("en_cola_sin_comprobar", []).append(n)
+                    continue
+                m = T.motivo_cola(cfg["repo"], n, archivos, ocupado, por_delante)
+                por_delante.append({"repo": cfg["repo"], "numero": n, "archivos": archivos})
+                if m:
+                    if (en_cola.get(str(n)) or {}).get("texto") != m["texto"]:
+                        log(f"#{n}: {m['texto']}")
+                    en_cola[str(n)] = {"tras": m["tras"], "texto": m["texto"]}
+                    resumen.setdefault("en_cola_tras_solape", []).append(n)
+                    continue
+            else:
+                por_delante.append({"repo": cfg["repo"], "numero": n, "archivos": archivos})
         prov = (ag or {}).get("proveedor", "?")
         if por_proveedor.get(prov, 0) >= cfg["max_por_proveedor"] or len(seleccion) >= cfg["max_trabajadores"]:
             resumen.setdefault("en_espera", []).append(n)
@@ -3250,6 +3727,13 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             continue
         if f and f["estado"] == "revision":  # vuelta a To Do tras revisión: repetir desde el agente
             actualizar(con, cfg["repo"], n, paso="worktree")
+        if str(n) in en_cola:
+            # Esperó a otra PR: su worktree debe partir del main actual. Se guarda en el registro ANTES de sacarla
+            # de cola-solapes.json, para que una recuperación tras una caída no la arranque del commit viejo.
+            fila = obtener(con, cfg["repo"], n)
+            t = json.loads((fila["tiempos"] if fila else None) or "{}")
+            t["tras_solape"] = True
+            actualizar(con, cfg["repo"], n, tiempos=json.dumps(t))
         # Reserva hecha: comprobar de nuevo la elegibilidad y mover a Doing ANTES de invocar al agente.
         try:
             confirmado = cola.a_doing(n, agente_de_etiquetas(cfg, etq))
@@ -3262,8 +3746,13 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             resumen.setdefault("no_confirmadas", []).append(n)
             continue
         por_proveedor[prov] = por_proveedor.get(prov, 0) + 1
+        if en_cola.pop(str(n), None):
+            issue["_tras_solape"] = True  # esperó a otra PR: parte del main actual, no de un commit base viejo
+            log(f"#{n}: ya no comparte archivos con trabajo abierto; sale de la cola y arranca desde el main actual")
         seleccion.append((issue, agente))
     con.close()
+    if respetar:  # solo las que siguen en To Do: una tarjeta que Óscar ha sacado de la cola no se recuerda
+        guardar_cola_solapes({k: v for k, v in en_cola.items() if int(k) in vistos})
     cerrojo.close()  # lo elegido ya está en Doing: el panel puede volver a cambiar agentes (fuera de Doing)
 
     # Siguiente paso en el tablero: ya con las tarjetas elegidas en Doing y otra vez al terminar el trabajo.

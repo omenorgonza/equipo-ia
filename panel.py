@@ -228,8 +228,9 @@ def log_progreso(nombre: str, numero: int) -> dict:
 def siguiente_json(rec: dict) -> dict:
     """Recomendación de T.recomendar → JSON para el banner «¿Qué hago ahora?» (sin las claves tupla)."""
     if not rec:
-        return {"resumen": "", "acciones": [], "esperas": [], "error": None}
+        return {"resumen": "", "acciones": [], "esperas": [], "en_cola": [], "error": None}
     return {"resumen": rec.get("resumen", ""), "acciones": rec.get("acciones", []), "esperas": rec.get("esperas", []),
+            "en_cola": rec.get("en_cola", []),
             "error": rec.get("error") or rec.get("error_prs"), "escritas": rec.get("escritas")}
 
 
@@ -303,7 +304,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             its = t.items()
         try:
             escribir = parado and T.CAMPO_SIGUIENTE in t.campos
-            rec = t.siguiente(repos, escribir=escribir, items=its)
+            rec = t.siguiente(repos, escribir=escribir, items=its, solapes=T.respetar_solapes(cfg))
         except Exception as e:  # noqa: BLE001 — sin recomendación, el resto del panel sigue
             rec = {"error": str(e)[:300]}
         return {"items": its, "siguiente": rec}
@@ -336,6 +337,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             tarjeta = {"numero": it["numero"], "titulo": it["titulo"], "url": it["url"], "prioridad": it["prioridad"],
                        "bloqueo": it["bloqueo"], "pr": prs.get(it["numero"]), "repo": it["repo"],
                        "siguiente": (rec.get("tarjetas") or {}).get((it["repo"].lower(), it["numero"]), ""),
+                       # 🟢 independiente / 🟡 en cola tras #N (solo To Do, con solapes.respetar)
+                       "distintivo": (rec.get("distintivos") or {}).get((it["repo"].lower(), it["numero"])),
                        "agente": agente_tarjeta(it, etiqueta_de),
                        "agente_editable": bool(salida["agentes_tablero"]) and it["abierta"]
                        and it["estado"] in T.AGENTE_EDITABLE and cfg.get("fuente_cola") == "tablero"}
@@ -362,7 +365,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} bloqueada: {it['bloqueo'][:160]}",
                                            "url": it["url"], "reintentar": "CI en rojo" in it["bloqueo"]
-                                           or "sin modificar" in it["bloqueo"] or "Pruebas fallidas" in it["bloqueo"],
+                                           or "sin modificar" in it["bloqueo"] or "Pruebas fallidas" in it["bloqueo"]
+                                           or "PR con conflictos" in it["bloqueo"],
                                            "reanudar": True})
             elif e == T.REVIEW:
                 salida["atencion"].append({"nivel": "alta", "tipo": "revision",
