@@ -203,6 +203,42 @@ def cmd_issue_al_tablero(_a) -> None:
     anotar("issue-al-tablero", "simulado" if simulado else "verificado",
            a.get("estado") == T.PLANNING and a.get("prioridad") == "P1 alta" and b.get("estado") == T.TODO,
            f"suelta #{suelta}: {a.get('estado')}/{a.get('prioridad')}; colocada #{colocada}: {b.get('estado')}")
+    if simulado:
+        abierta_antes_que_etiquetada(cfg, t)
+    else:
+        anotar("issue-al-tablero-etiqueta-ajena", "pendiente", True,
+               "Necesita una segunda cuenta: abre una issue y, durante la espera inicial, pon `estado:todo` y "
+               "`prioridad:p0` desde la otra cuenta; la tarjeta debe quedar en Planning sin P0 y las etiquetas quitadas")
+
+
+def abierta_antes_que_etiquetada(cfg, t) -> None:
+    """Un tercero pone `estado:todo` y `prioridad:p0` durante la espera inicial de una issue recién abierta, e
+    issue-abierta termina antes de que issue-etiquetada procese esas etiquetas: la apertura no debe aplicarlas
+    (la tarjeta queda en Planning sin P0) y, después, issue-etiquetada las rechaza y las quita."""
+    autorizados, _yo = autor_del_ensayo(cfg)
+    n = int(gh(cfg, "issue", "create", "--repo", cfg["repo"], "--title", "Issue con etiquetas de un tercero",
+               "--body-file", "-", stdin_text="Issue abierta por un autor autorizado.").strip().rstrip("/").split("/")[-1])
+    etiquetas = ("estado:todo", "prioridad:p0")
+    for e in etiquetas:  # las pone el tercero durante la espera inicial
+        gh(cfg, "issue", "edit", str(n), "--repo", cfg["repo"], "--add-label", e)
+    # issue-abierta primero; sin espera a las etiquetas, para forzar que sus eventos `labeled` sigan pendientes
+    accion(cfg, "tablero-issue.yml", ["sincronizar.py", "issue-abierta", "--issue", str(n), "--espera", "0",
+                                      "--espera-etiquetas", "0"])
+    tras_abrir = {k: item(t, cfg, n).get(k) for k in ("estado", "prioridad")}
+    for e in etiquetas:
+        accion(cfg, "tablero-issue.yml", ["sincronizar.py", "issue-etiquetada", "--issue", str(n), "--etiqueta", e,
+                                          "--autor", "intruso-ensayo"],
+               env_extra={"AUTORES_AUTORIZADOS": ",".join(autorizados)})
+    final = {k: item(t, cfg, n).get(k) for k in ("estado", "prioridad")}
+    v = json.loads(gh(cfg, "issue", "view", str(n), "--repo", cfg["repo"], "--json", "labels,comments"))
+    quedan = [l["name"] for l in v.get("labels", []) if l["name"] in etiquetas]
+    rechazos = sum(1 for c in v.get("comments", []) if "ignorada" in c["body"] and "intruso-ensayo" in c["body"])
+    ok = (tras_abrir["estado"] == T.PLANNING and tras_abrir["prioridad"] != "P0 urgente"
+          and final["estado"] == T.PLANNING and final["prioridad"] != "P0 urgente" and not quedan and rechazos == 2)
+    anotar("issue-al-tablero-etiqueta-ajena", "simulado", ok,
+           f"#{n}: tras issue-abierta {tras_abrir['estado']}/{tras_abrir['prioridad']}; tras issue-etiquetada del "
+           f"tercero {final['estado']}/{final['prioridad']}; etiquetas que quedan={quedan}; comentarios de rechazo={rechazos}")
+    t.mover(item(t, cfg, n)["item_id"], T.BACKLOG)  # fuera de la cola de los ensayos siguientes
 
 
 def autor_del_ensayo(cfg) -> tuple[list[str], str]:

@@ -180,14 +180,6 @@ def ver_issue(numero: int) -> dict:
     return json.loads(gh("issue", "view", str(numero), "--repo", REPO, "--json", "id,labels,state"))
 
 
-def _segundos(iso: str | None) -> float:
-    from datetime import datetime
-    try:
-        return datetime.fromisoformat((iso or "").replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
-
-
 def cambios_de_estado(t: T.Tablero, numero: int) -> list[dict] | None:
     """Últimos cambios de Estado de la tarjeta en este tablero (timeline de la issue), del más antiguo al más
     reciente. None si GitHub no los ofrece (o el doble de pruebas no los conoce)."""
@@ -206,37 +198,50 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, puede
     """Mueve la tarjeta a `estado` sin pisar un cambio ajeno. Projects no tiene escritura condicional: se relee
     justo antes de escribir y, después, la timeline dice qué estado sustituyó nuestra escritura; si era uno que no
     se puede pisar (el coordinador la pasó a Doing, issue-etiquetada ya la colocó…), se restaura.
+    Solo cuentan los eventos que no estaban en la timeline antes de escribir: un cambio anterior (p. ej. el paso a
+    Planning de hace un momento) nunca se toma por la confirmación de nuestra escritura.
     Devuelve el estado en que queda la tarjeta."""
+    antes = cambios_de_estado(t, numero)  # antes de releer: lo que llegue después es posterior a esta foto
+    vistos = {_clave_cambio(x) for x in antes or []}
     fresco = (t.item_de_issue(REPO, numero) or {}).get("estado")
     if not puede_pisar(fresco) or fresco == estado:
         return fresco
-    desde = time.time() - 5  # margen por la diferencia de reloj con GitHub
     t.mover(item_id, estado)
-    for intento in range(4):  # la timeline tarda un poco en reflejar el cambio
-        cambios = cambios_de_estado(t, numero)
-        if cambios is None:
-            break
-        ultimo = cambios[-1] if cambios else None
-        if ultimo and _segundos(ultimo.get("createdAt")) >= desde:
-            if ultimo.get("status") != estado:
-                ahora = (t.item_de_issue(REPO, numero) or {}).get("estado")
-                if ahora != estado:
-                    return ahora  # alguien la movió después que nosotros: manda su cambio
-                ajeno = ultimo.get("status") or None  # cambio ajeno anterior al nuestro, aún sin reflejar el nuestro
-                if puede_pisar(ajeno):
-                    return estado
-                t.mover(item_id, ajeno)
-                print(f"#{numero}: pasó a {ajeno} mientras se movía a {estado}; restaurada en {ajeno}.")
-                return ajeno
-            previo = ultimo.get("previousStatus") or None
-            if not puede_pisar(previo):
-                t.mover(item_id, previo)
-                print(f"#{numero}: pasó a {previo} mientras se movía a {estado}; restaurada en {previo}.")
-                return previo
-            return estado
-        if intento < 3:
-            time.sleep(3)
-    return (t.item_de_issue(REPO, numero) or {}).get("estado")
+    nuevos: list[dict] = []
+    if antes is not None:
+        for intento in range(6):  # la timeline tarda un poco en reflejar el cambio
+            cambios = cambios_de_estado(t, numero)
+            if cambios is None:
+                break
+            nuevos = [x for x in cambios if _clave_cambio(x) not in vistos]
+            propios = [i for i, x in enumerate(nuevos) if (x.get("status") or None) == estado]
+            if propios:
+                i = propios[-1]
+                if i < len(nuevos) - 1:  # alguien la movió después que nosotros: manda su cambio
+                    return (t.item_de_issue(REPO, numero) or {}).get("estado")
+                previo = nuevos[i].get("previousStatus") or None
+                if not puede_pisar(previo):
+                    return _restaurar(t, numero, item_id, estado, previo)
+                return estado
+            if intento < 5:
+                time.sleep(3)
+    ahora = (t.item_de_issue(REPO, numero) or {}).get("estado")
+    # Sin ver nuestro evento: si la tarjeta muestra nuestro estado pero apareció un cambio ajeno que no se puede
+    # pisar, ese cambio fue anterior a nuestra escritura (si fuera posterior, la tarjeta lo mostraría).
+    ajenos = [x.get("status") or None for x in nuevos if (x.get("status") or None) != estado]
+    if ahora == estado and ajenos and not puede_pisar(ajenos[-1]):
+        return _restaurar(t, numero, item_id, estado, ajenos[-1])
+    return ahora
+
+
+def _clave_cambio(x: dict) -> tuple:
+    return (x.get("createdAt"), x.get("previousStatus"), x.get("status"))
+
+
+def _restaurar(t: T.Tablero, numero: int, item_id: str, estado: str, previo: str) -> str:
+    t.mover(item_id, previo)
+    print(f"#{numero}: pasó a {previo} mientras se movía a {estado}; restaurada en {previo}.")
+    return previo
 
 
 def cmd_issue_abierta(a) -> None:
