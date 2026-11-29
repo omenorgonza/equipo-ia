@@ -1809,6 +1809,9 @@ if pg is None:
 check(isinstance(pg["minutos"], int) and pg["limite_s"] and pg["limite_min"] and pg["ultima_actividad"]
       and isinstance(pg["inactivo_s"], int) and pg["agente"] == "claude",
       "progreso con minutos, límite, última actividad y agente", pg)
+mo = esperar(lambda: (lambda x: x if x and x.get("motor") == "claude" else None)(prog(demo())))
+check(bool(mo) and mo["papel"] == "autor" and mo["esperando_turno"] is False,
+      "el coordinador en marcha anota el motor (claude) y su papel (autor) en el progreso", mo or prog(demo()))
 # Mientras piensa: una sola línea viva «pensando… N s» con N creciente, y sin aviso de atasco.
 vistos, atascado, viva = [], False, None
 fin = time.time() + 30
@@ -1894,6 +1897,199 @@ token_filtrado() {
 for _ in $(seq 1 20); do token_filtrado && break; sleep 0.5; done
 token_filtrado && ok "el token de la salida del agente se filtra en los logs" \
   || { grep -n "stderr" "$LOGP" | tail -5 || true; mal "token sin filtrar en los logs"; }
+
+echo "== 5a bis. Vista «Motores»: quién trabaja, en qué papel y con qué carga (GET /api/motores)"
+cp proyectos/demo/config.json "$S.demo-config-motores-vista.bak"
+cp proyectos/demo/estado/progreso.json "$S.progreso-motores.bak" 2>/dev/null || true
+PUERTO=$PUERTO S="$S" python3 - <<'PY' || FALLOS=$((FALLOS + 1))
+import json, os, sys, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+fallos = 0
+def check(cond, msg, detalle=""):
+    global fallos
+    print(("OK    " if cond else "FALLO ") + msg + ("" if cond else f" — {str(detalle)[:1500]}"))
+    fallos += 0 if cond else 1
+# Ollama simulado con un modelo cargado: 8 GiB de 10 GiB en la GPU (80 %), como `ollama ps`.
+GIB = 1024 ** 3
+class Ollama(BaseHTTPRequestHandler):
+    def do_GET(self):
+        d = {"models": [{"name": "qwen-sim:7b", "model": "qwen-sim:7b", "size": 10 * GIB, "size_vram": 8 * GIB}]} \
+            if self.path == "/api/ps" else {}
+        b = json.dumps(d).encode(); self.send_response(200); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a): pass
+srv = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c["ollama_url"] = f"http://127.0.0.1:{srv.server_address[1]}"
+ags = c.setdefault("agentes", {})
+ags.setdefault("claude", {}).update(activo=True, etiqueta="agent:claude", proveedor="anthropic")
+ags.setdefault("codex", {}).update(activo=True, etiqueta="agent:codex", proveedor="codex")
+ags.setdefault("local", {}).update(activo=True, etiqueta="agent:local", proveedor="ollama", modelo="ollama/qwen-sim:7b")
+ags.setdefault("local-plus", {}).update(activo=False)
+c.setdefault("revision", {})["revisores"] = {"claude": "codex", "codex": "claude", "local": "claude"}
+json.dump(c, open(ruta, "w"), indent=2)
+def motores():
+    return json.load(urllib.request.urlopen(f"http://127.0.0.1:{os.environ['PUERTO']}/api/motores?proyecto=demo", timeout=60))
+def progreso(tareas):  # progreso.json como lo escribe un coordinador vivo (este proceso hace de coordinador)
+    t = time.time()
+    json.dump({"pid": os.getpid(), "actualizado": "", "tareas": {str(x["issue"]): {
+        "paso": "agente", "inicio_paso_ts": t - 120, "ultima_actividad_ts": t, "ultima_linea": "…", **x} for x in tareas}},
+        open("proyectos/demo/estado/progreso.json", "w"))
+# Sin tareas en curso: todos inactivos, ninguna flecha activa y ningún error.
+progreso([])
+m = motores()
+por = {a["nombre"]: a for a in m["agentes"]}
+check(set(por) == {"claude", "codex", "local"} and all(a["estado"] == "inactivo" and not a["tareas"] for a in por.values())
+      and not any(f["activa"] for f in m["flechas"]) and m["ci"]["estado"] == "inactivo"
+      and m["coordinador"]["estado"] != "trabajando" and not m["errores"] and not m["tareas"],
+      "motores sin tareas en curso: todos los agentes activos (y solo ellos) inactivos, sin flechas activas ni errores", m)
+# «claude autor de #1», «codex revisor de #2» (tarea de claude) y local esperando turno en #3.
+progreso([{"issue": 1, "agente": "claude", "paso": "agente", "motor": "claude", "papel": "autor", "esperando_turno": False},
+          {"issue": 2, "agente": "claude", "paso": "revision-agentes", "motor": "codex", "papel": "revisor",
+           "esperando_turno": False},
+          {"issue": 3, "agente": "local", "paso": "agente", "motor": "local", "papel": "autor", "esperando_turno": True},
+          {"issue": 4, "agente": "claude", "paso": "ci", "motor": None, "papel": None, "esperando_turno": False}])
+m = motores()
+por = {a["nombre"]: a for a in m["agentes"]}
+fl = {(f["de"], f["a"]): f for f in m["flechas"]}
+check(por["claude"]["estado"] == "trabajando" and por["claude"]["por_papel"] == {"autor": "trabajando"}
+      and [(t["numero"], t["papel"], t["paso"]) for t in por["claude"]["tareas"]] == [(1, "autor", "agente")]
+      and por["claude"]["tareas"][0]["minutos"] == 2,
+      "claude sale como autor de #1 (paso agente, minutos)", por.get("claude"))
+check(por["codex"]["estado"] == "trabajando" and por["codex"]["por_papel"] == {"revisor": "trabajando"}
+      and [(t["numero"], t["papel"], t["autor"]) for t in por["codex"]["tareas"]] == [(2, "revisor", "claude")],
+      "codex sale como revisor de #2 (tarea de claude)", por.get("codex"))
+check(por["local"]["estado"] == "esperando" and por["local"]["por_papel"] == {"autor": "esperando"},
+      "local espera turno (ámbar) en #3", por.get("local"))
+check(fl[("claude", "codex")]["activa"] and fl[("claude", "codex")]["tipo"] == "revisa"
+      and fl[("claude", "codex")]["tareas"] == ["demo#2"] and fl[("coordinador", "claude")]["activa"]
+      and not fl[("coordinador", "local")]["activa"] and not fl[("local", "claude")]["activa"]
+      and fl[("claude", "ci")]["activa"] and m["ci"]["estado"] == "trabajando"
+      and [t["numero"] for t in m["ci"]["tareas"]] == [4] and "codex" in m["revisores"] and "claude" in m["revisores"],
+      "flechas: claude → codex revisor activa, coordinador → claude activa, claude → CI activa (#4); las demás no", m["flechas"])
+# Métricas: Ollama con el modelo cargado → VRAM y % GPU; Claude y Codex sin porcentaje de cuota.
+ml = por["local"]["metricas"]
+check(ml["tipo"] == "ollama" and ml["cargado"] and ml["vram_mb"] == 8192 and ml["gpu_pct"] == 80 and not ml["error"],
+      "local: VRAM y % GPU del modelo cargado en Ollama (api/ps)", ml)
+for n in ("claude", "codex"):
+    mc = por[n]["metricas"]
+    check(mc["tipo"] == "cuota" and mc["cuota_pct"] is None and "%" not in json.dumps(mc) and mc["motivo"],
+          f"{n}: sin porcentaje de cuota (el CLI no lo da)", mc)
+# % de uso de la GPU: sin nvidia-smi sale «—» con el motivo; con un nvidia-smi simulado, el porcentaje real.
+import panel as P
+P.NVIDIA_SMI = "nvidia-smi-que-no-existe"
+g = P.uso_gpu()
+check(g["uso_pct"] is None and "nvidia-smi" in g["motivo"], "sin nvidia-smi: % de uso de GPU vacío con el motivo", g)
+falso = os.path.join(os.environ["S"] + ".bin-nvidia", "nvidia-smi")
+os.makedirs(os.path.dirname(falso), exist_ok=True)
+open(falso, "w").write("#!/bin/sh\necho '37, 8300, 12288'\necho '5, 100, 8192'\n"); os.chmod(falso, 0o755)
+P.NVIDIA_SMI = falso
+g = P.uso_gpu()
+check(g == {"uso_pct": 37, "vram_usada_mb": 8300, "vram_total_mb": 12288, "motivo": None}, "nvidia-smi simulado: % real", g)
+mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/qwen-sim:7b"}, c["ollama_url"],
+                       {"uso_pct": None, "motivo": "sin nvidia-smi: no se puede medir el uso de la GPU"})
+check(mt["gpu_pct"] == 80 and mt["uso_gpu_pct"] is None and "nvidia-smi" in mt["uso_gpu_motivo"],
+      "Ollama cargado sin nvidia-smi: VRAM y % GPU, y el uso de GPU «—» con el motivo", mt)
+mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/otro:1b"}, c["ollama_url"], g)
+check(not mt["cargado"] and mt["vram_mb"] is None and not mt["error"], "modelo no cargado: sin VRAM y sin error", mt)
+mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/qwen-sim:7b"}, "http://127.0.0.1:9", g)
+check(mt["error"] and not mt["cargado"], "Ollama parado: aviso en la métrica, sin romper la vista", mt)
+# Entrada de un coordinador anterior (sin «motor»): en el paso agente trabaja el autor de la tarea.
+check(P.motor_de({"agente": "claude", "paso": "agente"}) == {"motor": "claude", "papel": "autor", "esperando_turno": False}
+      and P.motor_de({"agente": "claude", "paso": "ci"})["motor"] is None, "progreso antiguo sin motor: compatible")
+srv.shutdown()
+sys.exit(fallos)
+PY
+cp "$S.demo-config-motores-vista.bak" proyectos/demo/config.json
+if [ -f "$S.progreso-motores.bak" ]; then cp "$S.progreso-motores.bak" proyectos/demo/estado/progreso.json; else rm -f proyectos/demo/estado/progreso.json; fi
+python3 - <<'PY' && ok "coordinador: turno() anota motor y papel (esperando turno → trabajando → libre) en progreso.json" || mal "coordinador: motor y papel en el progreso"
+import json, tempfile, threading, time, types
+from pathlib import Path
+import coordinador as C
+d = Path(tempfile.mkdtemp())
+C.ESTADO, C.PROGRESO_PATH, C.AGENTES_LOGS = d, d / "progreso.json", d / "agentes"
+C.progreso_iniciar(7, "claude", d)
+yo = types.SimpleNamespace(cfg={"agentes": {"codex": {"proveedor": "codex"}}, "max_por_proveedor": 1},
+                           turnos={}, turnos_lock=threading.Lock())
+turno = lambda: C.Procesador.turno(yo, 7, "codex", "revisor")
+leer = lambda: json.loads(C.PROGRESO_PATH.read_text(encoding="utf-8"))["tareas"]["7"]
+with turno():
+    e = leer(); assert (e["motor"], e["papel"], e["esperando_turno"]) == ("codex", "revisor", False), e
+    vistos = []
+    def otro():
+        with turno():
+            vistos.append(leer())
+    h = threading.Thread(target=otro); h.start()
+    for _ in range(50):
+        if leer().get("esperando_turno"): break
+        time.sleep(0.05)
+    e = leer(); assert e["esperando_turno"] and e["motor"] == "codex", e
+h.join(10)
+assert vistos and vistos[0]["motor"] == "codex" and not vistos[0]["esperando_turno"], vistos
+e = leer(); assert e["motor"] is None and e["papel"] is None and not e["esperando_turno"], e
+PY
+python3 - <<'PY' && ok "HTML de la vista Motores bien anidado (nodos y diagrama con todos los campos pintados)" || mal "HTML de la vista Motores mal anidado"
+import re
+from html.parser import HTMLParser
+VACIOS = {"br", "img", "input", "meta", "hr"}
+class P(HTMLParser):
+    def __init__(s): super().__init__(); s.pila = []; s.nodos = []; s.clases = set()
+    def handle_starttag(s, t, a):
+        if t in VACIOS: return
+        a = dict(a); s.clases.update((a.get("class") or "").split())
+        if "data-nodo" in a: s.nodos.append([x for x, _ in s.pila])
+        s.pila.append((t, a.get("class") or ""))
+    def handle_endtag(s, t):
+        if t in VACIOS: return
+        assert s.pila and s.pila.pop()[0] == t, (t, s.pila, s.getpos())
+def saltar_expr(s, j):
+    prof, k = 1, j + 2
+    while prof:
+        assert k < len(s), "expresión ${ sin cerrar"
+        if s[k] == "`":
+            k = leer_plantilla(s, k)[1]; continue
+        prof += {"{": 1, "}": -1}.get(s[k], 0); k += 1
+    return k
+def leer_plantilla(s, i):
+    j = i + 1
+    while s[j] != "`":
+        j = saltar_expr(s, j) if s.startswith("${", j) else j + 1
+    return s[i + 1:j], j + 1
+def con_todo(txt, sustituir):
+    """Cada ${…} se sustituye por sus plantillas internas (recursivamente) o, si es una llamada de `sustituir`, por
+    la plantilla de esa función: el HTML que se pinta con todos los campos condicionales presentes."""
+    out, i = [], 0
+    while i < len(txt):
+        if txt.startswith("${", i):
+            fin = saltar_expr(txt, i)
+            cuerpo, k = txt[i + 2:fin - 1], 0
+            llamada = next((v for f, v in sustituir.items() if f in cuerpo), None)
+            if llamada is not None:  # el nodo pintado y, además, las alternativas (p. ej. «Sin agentes activos»)
+                out.append(con_todo(llamada, sustituir))
+            while k < len(cuerpo):
+                if cuerpo[k] == "`":
+                    cont, k = leer_plantilla(cuerpo, k); out.append(con_todo(cont, sustituir))
+                else:
+                    k += 1
+            i = fin
+        else:
+            out.append(txt[i]); i += 1
+    return "".join(out)
+h = open("panel.html", encoding="utf-8").read()
+def plantilla(fn):
+    cuerpo = re.search(r"function " + fn + r"\([^)]*\) \{(.*?)\n\}", h, re.S).group(1)
+    return leer_plantilla(cuerpo, cuerpo.index("`", cuerpo.index("return `") if "return `" in cuerpo else cuerpo.index("innerHTML = `")))[0]
+nodo = plantilla("htmlNodo")
+p = P(); p.feed(con_todo(nodo, {})); p.close()
+assert not p.pila and p.nodos == [[]] and {"nodo", "modelo", "est", "tarea", "met"} <= p.clases, (p.pila, p.nodos, p.clases)
+diag = plantilla("pintarMotores")
+p = P(); p.feed(con_todo(diag, {"htmlNodo(": nodo, "nodoAgente(": nodo})); p.close()
+assert not p.pila, p.pila
+assert len(p.nodos) == 4 and all(x == ["div"] for x in p.nodos), p.nodos  # cada nodo, hijo directo de su columna
+assert {"columna", "flechas", "vacio", "nodo"} <= p.clases, p.clases
+for x in ("trabajando", "esperando", ".flechas path.activa", 'id="motores-box"', "/api/motores", "alternarMotores()"):
+    assert x in h, x
+PY
 kill $PANEL 2>/dev/null || true
 python3 -c "
 import re; h=open('panel.html').read(); open('$S.panel.js','w').write(re.search(r'<script>(.*)</script>', h, re.S).group(1))"

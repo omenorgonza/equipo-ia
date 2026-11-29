@@ -205,8 +205,178 @@ def progreso_tareas(nombre: str, cfg: dict) -> dict[int, dict]:
             "pensando_s": e["pensando_s"] if isinstance(e.get("pensando_s"), int) else None,
             "archivos_cambiados": archivos_cambiados(e.get("worktree")),
             "estimado_min": round(sum(previos) / len(previos) / 60, 1) if previos else None,
-            "atasco": inactivo > umbral, "umbral_atasco_s": int(umbral)}
+            "atasco": inactivo > umbral, "umbral_atasco_s": int(umbral), **motor_de(e)}
     return salida
+
+
+# --------------------------------------------------------------------------- vista «Motores»
+# Qué modelo trabaja ahora, en qué papel y en qué tarea, a partir de estado/progreso.json (el coordinador anota
+# `motor`, `papel` y `esperando_turno` en Procesador.turno) y, donde se puede medir, con porcentajes reales: VRAM y
+# % en GPU del modelo cargado en Ollama (api/ps) y % de uso de la GPU (nvidia-smi). Claude y Codex no dan cuota.
+
+NVIDIA_SMI = "nvidia-smi"
+SIN_CUOTA = "el CLI no da el porcentaje de cuota"
+
+
+def motor_de(e: dict) -> dict:
+    """Motor, papel y espera de turno de una entrada de progreso.json. Entradas de un coordinador anterior (sin
+    `motor`): en el paso agente trabaja el autor; en los demás, nadie (el coordinador o la CI)."""
+    if "motor" in e:
+        motor = e.get("motor") if isinstance(e.get("motor"), str) and e.get("motor") else None
+        papel = e.get("papel") if e.get("papel") in ("autor", "revisor") else "autor"
+        return {"motor": motor, "papel": papel if motor else None, "esperando_turno": bool(motor and e.get("esperando_turno"))}
+    if e.get("paso") == "agente" and isinstance(e.get("agente"), str):
+        return {"motor": e["agente"], "papel": "autor", "esperando_turno": False}
+    return {"motor": None, "papel": None, "esperando_turno": False}
+
+
+def nombre_modelo_ollama(modelo) -> str | None:
+    if not isinstance(modelo, str) or not modelo.strip():
+        return None
+    m = modelo.strip()
+    return m.split("/", 1)[1] if m.startswith("ollama/") else m
+
+
+def ollama_ps(url: str) -> dict:
+    """Modelos cargados en Ollama (api/ps): {"modelos": [...]} o {"error": motivo}. Nunca lanza."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/ps", timeout=2) as r:
+            d = json.loads(r.read().decode("utf-8") or "{}")
+    except Exception as e:  # noqa: BLE001 — Ollama parado o inaccesible: se informa, sin error del panel
+        return {"error": f"Ollama no responde en {url}: {str(e)[:120]}"}
+    ms = d.get("models") if isinstance(d, dict) else None
+    return {"modelos": [m for m in ms if isinstance(m, dict)] if isinstance(ms, list) else []}
+
+
+def uso_gpu() -> dict:
+    """% de uso de la GPU según nvidia-smi (la más ocupada). Sin nvidia-smi o si falla: uso_pct None y el motivo."""
+    import shutil
+    if not shutil.which(NVIDIA_SMI):
+        return {"uso_pct": None, "motivo": "sin nvidia-smi: no se puede medir el uso de la GPU"}
+    try:
+        r = subprocess.run([NVIDIA_SMI, "--query-gpu=utilization.gpu,memory.used,memory.total",
+                            "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"uso_pct": None, "motivo": f"nvidia-smi falló: {str(e)[:120]}"}
+    filas = []
+    for linea in (r.stdout or "").splitlines():
+        partes = [x.strip() for x in linea.split(",")]
+        try:
+            filas.append((int(float(partes[0])), int(float(partes[1])), int(float(partes[2]))))
+        except (IndexError, ValueError):
+            continue
+    if r.returncode != 0 or not filas:
+        return {"uso_pct": None, "motivo": f"nvidia-smi no dio datos: {(r.stderr or r.stdout or '').strip()[:120]}"}
+    uso, usada, total = max(filas)
+    return {"uso_pct": uso, "vram_usada_mb": usada, "vram_total_mb": total, "motivo": None}
+
+
+def metricas_agente(ag: dict, ollama_url: str, gpu: dict) -> dict:
+    prov = ag.get("proveedor")
+    if prov != "ollama":
+        return {"tipo": "cuota", "cuota_pct": None, "motivo": SIN_CUOTA}
+    modelo = nombre_modelo_ollama(ag.get("modelo"))
+    salida = {"tipo": "ollama", "modelo": modelo, "cargado": False, "vram_mb": None, "gpu_pct": None,
+              "uso_gpu_pct": gpu.get("uso_pct"), "uso_gpu_motivo": gpu.get("motivo"), "error": None}
+    ps = cacheado(f"ollama-ps:{ollama_url}", 5, lambda: ollama_ps(ollama_url))
+    if ps.get("error"):
+        salida["error"] = ps["error"]
+        return salida
+    for m in ps.get("modelos") or []:
+        nombres = {str(m.get("name") or ""), str(m.get("model") or "")}
+        if modelo and (modelo in nombres or f"{modelo}:latest" in nombres):
+            total, vram = m.get("size"), m.get("size_vram")
+            salida["cargado"] = True
+            if isinstance(vram, (int, float)) and not isinstance(vram, bool):
+                salida["vram_mb"] = int(vram // (1024 * 1024))
+                if isinstance(total, (int, float)) and not isinstance(total, bool) and total > 0:
+                    salida["gpu_pct"] = max(0, min(100, round(vram * 100 / total)))
+            break
+    return salida
+
+
+def estado_motores(solo: str | None = None) -> dict:
+    """GET /api/motores: el esquema del equipo (coordinador → autores → revisores → CI) con lo que hace cada uno ahora.
+    `agentes`: todos los activos de los proyectos, con estado (trabajando / esperando / inactivo), sus tareas (papel,
+    paso, minutos) y métricas; `flechas`: las aristas del diagrama, `activa` si ahora mismo pasa algo por ella."""
+    nombres = [p for p in E.proyectos() if solo is None or p == solo]
+    agentes: dict[str, dict] = {}
+    revisa: dict[str, set[str]] = {}
+    tareas: list[dict] = []
+    coordinadores, errores = [], []
+    ahora = time.time()
+    gpu = cacheado("nvidia-smi", 5, uso_gpu)
+    for nombre in nombres:
+        try:
+            cfg = E.cfg_proyecto(nombre)
+        except (OSError, ValueError) as e:
+            errores.append(f"{nombre}: config.json ilegible ({str(e)[:120]})")
+            continue
+        ags = cfg.get("agentes") if isinstance(cfg.get("agentes"), dict) else {}
+        activos = C.agentes_activos(ags)
+        url = cfg.get("ollama_url") or "http://127.0.0.1:11434"
+        cfg_rev = {"agentes": {n: a for n, a in ags.items() if isinstance(a, dict)},
+                   "revision": C.fusionar(C.REVISION_DEFECTO, cfg.get("revision") or {})}
+        for n in activos:
+            if n not in agentes:
+                a = ags[n]
+                agentes[n] = {"nombre": n, "proveedor": a.get("proveedor"), "modelo": a.get("modelo"),
+                              "proyectos": [], "tareas": [], "metricas": metricas_agente(a, url, gpu)}
+            agentes[n]["proyectos"].append(nombre)
+            try:
+                r = C.revisor_de(cfg_rev, n)
+            except Exception:  # noqa: BLE001 — revision mal escrita: sin flecha de revisión
+                r = None
+            if r in activos:
+                revisa.setdefault(n, set()).add(r)
+        if E.coordinador_activo(nombre):
+            coordinadores.append(nombre)
+        for e in leer_progreso(nombre).values():
+            try:
+                numero = int(e["issue"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            m = motor_de(e)
+            t = {"proyecto": nombre, "numero": numero, "autor": e.get("agente"), "paso": e.get("paso") or "?",
+                 "minutos": int((ahora - float(e.get("inicio_paso_ts") or ahora)) // 60),
+                 "ultima_linea": C.redactar(str(e.get("ultima_linea") or ""))[:200], **m}
+            tareas.append(t)
+    tareas.sort(key=lambda t: (t["proyecto"], t["numero"]))
+    for t in tareas:
+        if t["motor"] in agentes:
+            agentes[t["motor"]]["tareas"].append(t)
+    for a in agentes.values():
+        papeles: dict[str, str] = {}
+        for t in a["tareas"]:
+            actual = "esperando" if t["esperando_turno"] else "trabajando"
+            if papeles.get(t["papel"]) != "trabajando":
+                papeles[t["papel"]] = actual
+        a["por_papel"] = papeles
+        a["estado"] = ("trabajando" if "trabajando" in papeles.values()
+                       else "esperando" if papeles else "inactivo")
+        a["carga"] = len(a["tareas"])
+    en_ci = [t for t in tareas if t["motor"] is None and t["paso"] == "ci"]
+    en_coord = [t for t in tareas if t["motor"] is None and t["paso"] != "ci"]
+    flechas = []
+    for autor in agentes:
+        trabajo = [t for t in tareas if t["motor"] == autor and t["papel"] == "autor"]
+        flechas.append({"de": "coordinador", "a": autor, "tipo": "reparte", "activa": any(not t["esperando_turno"] for t in trabajo),
+                        "tareas": [f"{t['proyecto']}#{t['numero']}" for t in trabajo]})
+        for r in sorted(revisa.get(autor, ())):
+            rv = [t for t in tareas if t["motor"] == r and t["papel"] == "revisor" and t["autor"] == autor]
+            flechas.append({"de": autor, "a": r, "tipo": "revisa", "activa": any(not t["esperando_turno"] for t in rv),
+                            "tareas": [f"{t['proyecto']}#{t['numero']}" for t in rv]})
+        ci = [t for t in en_ci if t["autor"] == autor]
+        flechas.append({"de": autor, "a": "ci", "tipo": "ci", "activa": bool(ci),
+                        "tareas": [f"{t['proyecto']}#{t['numero']}" for t in ci]})
+    revisores = sorted({r for rs in revisa.values() for r in rs}, key=list(agentes).index)
+    return {"generado": C.ahora(), "proyectos": nombres, "agentes": list(agentes.values()),
+            "autores": list(agentes), "revisores": revisores, "tareas": tareas, "flechas": flechas,
+            "coordinador": {"estado": "trabajando" if en_coord else "en marcha" if coordinadores else "inactivo",
+                            "proyectos": coordinadores, "tareas": en_coord},
+            "ci": {"estado": "trabajando" if en_ci else "inactivo", "tareas": en_ci},
+            "gpu": gpu, "errores": errores}
 
 
 def log_progreso(nombre: str, numero: int) -> dict:
@@ -722,6 +892,11 @@ class Manejador(BaseHTTPRequestHandler):
             return self.wfile.write(b)
         if ruta == "/api/estado":
             return self._json(estado_general(forzar="refrescar" in self.path))
+        if ruta == "/api/motores":
+            m = re.search(r"[?&]proyecto=([a-z0-9-]+)", self.path)
+            if m and m.group(1) not in E.proyectos():
+                return self._json({"error": "proyecto desconocido"}, 404)
+            return self._json(estado_motores(m.group(1) if m else None))
         if ruta == "/api/repos":
             return self._json(repos_disponibles())
         m = re.match(r"^/api/trabajos/(\w+)$", ruta)

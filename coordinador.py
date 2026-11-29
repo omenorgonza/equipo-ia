@@ -544,6 +544,20 @@ def progreso_agente(numero: int, agente: str) -> None:
             _volcar_progreso()
 
 
+def progreso_motor(numero: int, motor: str | None, papel: str | None = None, esperando: bool = False) -> None:
+    """Qué modelo trabaja ahora en la tarea y en qué papel («autor» o «revisor»), para la vista Motores del panel.
+    `esperando`: el motor espera turno de su proveedor (max_por_proveedor). `motor=None`: ningún modelo corre (el
+    coordinador hace sus pasos o espera a la CI)."""
+    with _progreso_lock:
+        e = _progreso.get(str(numero))
+        if e is None:
+            return
+        nuevo = {"motor": motor, "papel": papel if motor else None, "esperando_turno": bool(motor and esperando)}
+        if any(e.get(k) != v for k, v in nuevo.items()):
+            e.update(nuevo)
+            _volcar_progreso()
+
+
 def _fin_pensar(numero: int) -> None:
     """Cierra el «pensando… N s» en curso: deja una sola línea «pensó N s» en issue-N.log."""
     with _progreso_lock:
@@ -2164,16 +2178,21 @@ class Procesador:
         self.turnos_lock = threading.Lock()
 
     @contextlib.contextmanager
-    def turno(self, numero: int, agente: str):
-        """Como mucho max_por_proveedor agentes a la vez por proveedor, contando a los revisores."""
+    def turno(self, numero: int, agente: str, papel: str = "autor"):
+        """Como mucho max_por_proveedor agentes a la vez por proveedor, contando a los revisores. Anota en el progreso
+        qué motor trabaja (o espera turno) y en qué papel: lo pinta la vista Motores del panel."""
         prov = self.cfg["agentes"][agente]["proveedor"]
         with self.turnos_lock:
             sem = self.turnos.setdefault(prov, threading.Semaphore(max(1, int(self.cfg["max_por_proveedor"]))))
-        while not sem.acquire(timeout=30):
-            progreso_actividad(numero, f"esperando turno de {agente} ({prov})")
+        if not sem.acquire(blocking=False):
+            progreso_motor(numero, agente, papel, esperando=True)
+            while not sem.acquire(timeout=30):
+                progreso_actividad(numero, f"esperando turno de {agente} ({prov})")
+        progreso_motor(numero, agente, papel)
         try:
             yield
         finally:
+            progreso_motor(numero, None)
             sem.release()
 
     def _log_archivo(self, issue: int, paso: str, contenido: str) -> Path:
@@ -3222,7 +3241,7 @@ class Procesador:
             intento += 1
             log(f"#{numero}: revisión {n}/{total} · revisor: {revisor} ({TIPOS_REVISION[tipo][0]})")
             foto = self._foto(wt)
-            with self.turno(numero, revisor):
+            with self.turno(numero, revisor, "revisor"):
                 r, _evid = invocar_agente(self.cfg, revisor, wt, prompt, PROMPTS / f"issue-{numero}-revision-{n}.md",
                                           al_linea=lambda texto: progreso_actividad(numero, texto and f"[revisor] {texto}"),
                                           solo_lectura=True)

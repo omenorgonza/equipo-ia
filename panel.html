@@ -149,6 +149,36 @@
   @media (prefers-color-scheme: dark) {
     .prog.atasco, .at.atasco { background: #3a2e14; } .prog.atasco .aviso { color: #f3cf7a; }
   }
+  /* Vista «Motores»: coordinador → autores → revisores → CI, de izquierda a derecha como el flujo de
+     docs/arquitectura.md. Rojo = trabajando ahora; ámbar = esperando turno; gris = inactivo. */
+  .motores { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  .diagrama { position: relative; display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 18px 56px;
+              align-items: center; }
+  .diagrama svg.flechas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  .columna { display: flex; flex-direction: column; gap: 14px; position: relative; z-index: 1; }
+  .columna > h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase;
+                  letter-spacing: .04em; text-align: center; }
+  .nodo { background: var(--bg); border: 2px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 13px;
+          text-align: center; }
+  .nodo b { display: block; font-size: 14px; }
+  .nodo .modelo, .nodo .met, .nodo .tarea { display: block; color: var(--muted); font-size: 12px; }
+  .nodo .est { display: inline-block; font-size: 11.5px; padding: 0 7px; border-radius: 99px; background: var(--chip); margin: 3px 0; }
+  .nodo.trabajando { border-color: #d64545; background: #fdeceb; box-shadow: 0 0 0 3px #f6c9c5; }
+  .nodo.trabajando .est { background: #d64545; color: #fff; }
+  .nodo.esperando { border-color: var(--warn); background: #fdf3dc; }
+  .nodo.esperando .est { background: var(--warn); color: #fff; }
+  .nodo.inactivo { opacity: .75; }
+  .flechas path { fill: none; stroke: var(--line); stroke-width: 2; }
+  .flechas path.activa { stroke: #d64545; stroke-width: 3.5; }
+  .flechas marker path { fill: var(--muted); stroke: none; }
+  .flechas marker#punta-activa path { fill: #d64545; }
+  .motores .leyenda { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
+  .motores .activas { margin: 8px 0 0; font-size: 13px; }
+  .motores .activas b { color: #b3362b; }
+  @media (prefers-color-scheme: dark) {
+    .nodo.trabajando { background: #3a1d1b; box-shadow: 0 0 0 3px #5a2622; } .nodo.esperando { background: #3a2e14; }
+    .motores .activas b { color: #f08a7e; }
+  }
 </style>
 </head>
 <body>
@@ -157,6 +187,7 @@
   <span class="sub" id="gen">cargando…</span>
   <span class="sp"></span>
   <button onclick="cargar(true)">Actualizar</button>
+  <button id="b-motores" onclick="alternarMotores()">Motores</button>
   <button onclick="mostrar('importar')">Añadir proyecto existente</button>
   <button class="primary" onclick="mostrar('nuevo')">Nuevo proyecto</button>
 </header>
@@ -230,6 +261,16 @@
   <section id="trabajo" hidden>
     <h2 id="trabajo-t">Trabajo</h2>
     <pre id="trabajo-log"></pre>
+  </section>
+
+  <section id="motores-box" hidden>
+    <h2>Motores · quién trabaja ahora</h2>
+    <div class="motores">
+      <div class="diagrama" id="motores"><div class="vacio">Cargando…</div></div>
+      <p class="activas" id="motores-activas"></p>
+      <p class="leyenda">Rojo: trabajando ahora · ámbar: esperando turno de su proveedor · gris: inactivo. La flecha
+        roja es la que está en uso (p. ej. claude → codex revisor). Se actualiza cada 5 s mientras está abierta.</p>
+    </div>
   </section>
 
   <h2>¿Qué hago ahora?</h2>
@@ -585,6 +626,101 @@ async function seguir(id) {
   document.getElementById("trabajo-log").textContent = t.lineas.join("\n");
   if (t.estado === "en curso") setTimeout(() => seguir(id), 1500); else cargar(true);
 }
+
+// Vista «Motores» (GET /api/motores): coordinador → autores → revisores → CI. Cada agente activo de la configuración
+// es un nodo de «Autores»; los que revisan a otro (revision.revisores) también salen en «Revisores». Rojo: trabajando
+// ahora en ese papel; ámbar: esperando turno; la flecha por la que pasa algo ahora mismo, en rojo.
+let motoresTimer = null, motores = null;
+const ESTADO_MOTOR = {trabajando: "trabajando", esperando: "esperando turno", inactivo: "inactivo", "en marcha": "en marcha"};
+function alternarMotores() {
+  const box = document.getElementById("motores-box"), abrir = box.hidden;
+  box.hidden = !abrir;
+  clearInterval(motoresTimer); motoresTimer = null;
+  if (!abrir) return;
+  refrescarMotores();
+  motoresTimer = setInterval(refrescarMotores, 5000);   // solo mientras está abierta
+  box.scrollIntoView({behavior: "smooth"});
+}
+async function refrescarMotores() {
+  try { motores = await (await fetch("/api/motores")).json(); }
+  catch (e) { document.getElementById("motores-activas").textContent = "No se pudo contactar con el panel"; return; }
+  pintarMotores(motores);
+}
+function gb(mb) { return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`; }
+// Métricas reales cuando se pueden medir. Claude y Codex: sin porcentaje de cuota (su CLI no lo da).
+function textoMetricas(a) {
+  const m = a.metricas || {};
+  if (m.tipo !== "ollama") return `cuota: — (${m.motivo || "sin datos"})`;
+  const partes = [];
+  if (m.error) partes.push(m.error);
+  else if (!m.cargado) partes.push("modelo no cargado en Ollama");
+  else partes.push(`VRAM ${m.vram_mb != null ? gb(m.vram_mb) : "—"}`, `${m.gpu_pct != null ? m.gpu_pct + "%" : "—"} en GPU`);
+  partes.push(m.uso_gpu_pct != null ? `uso GPU ${m.uso_gpu_pct}%` : `uso GPU — (${m.uso_gpu_motivo || "sin datos"})`);
+  return partes.join(" · ");
+}
+function textoTarea(t) {
+  return `${t.proyecto}#${t.numero} · paso ${t.paso} · ${t.minutos} min${t.esperando_turno ? " · esperando turno" : ""}`;
+}
+function htmlNodo(id, nombre, sub, estado, tareas, met) {
+  return `<div class="nodo ${esc(estado)}" data-nodo="${esc(id)}" title="${esc(nombre)}: ${esc(ESTADO_MOTOR[estado] || estado)}">
+      <b>${esc(nombre)}</b>${sub ? `<span class="modelo">${esc(sub)}</span>` : ""}
+      <span class="est">${esc(ESTADO_MOTOR[estado] || estado)}</span>
+      ${tareas.map(t => `<span class="tarea">${esc(textoTarea(t))}</span>`).join("")}
+      ${met ? `<span class="met">${esc(met)}</span>` : ""}
+    </div>`;
+}
+function nodoAgente(a, papel) {
+  const tareas = (a.tareas || []).filter(t => t.papel === papel);
+  const estado = (a.por_papel || {})[papel] || "inactivo";
+  return htmlNodo(`${papel}:${a.nombre}`, a.nombre, a.modelo || a.proveedor || "", estado, tareas, textoMetricas(a));
+}
+function pintarMotores(m) {
+  const caja = document.getElementById("motores");
+  const por = Object.fromEntries((m.agentes || []).map(a => [a.nombre, a]));
+  const coord = m.coordinador || {estado: "inactivo", tareas: [], proyectos: []};
+  const ci = m.ci || {estado: "inactivo", tareas: []};
+  const autores = (m.autores || []).filter(n => por[n]), revisores = (m.revisores || []).filter(n => por[n]);
+  caja.innerHTML = `<svg class="flechas" aria-hidden="true"></svg>
+    <div class="columna"><h4>Coordinador</h4>
+      ${htmlNodo("coordinador", "coordinador", (coord.proyectos || []).length ? `en marcha: ${coord.proyectos.join(", ")}` : "parado",
+                 coord.estado, coord.tareas || [], "")}</div>
+    <div class="columna"><h4>Autores</h4>
+      ${autores.map(n => nodoAgente(por[n], "autor")).join("") || `<div class="vacio">Sin agentes activos</div>`}</div>
+    <div class="columna"><h4>Revisores</h4>
+      ${revisores.map(n => nodoAgente(por[n], "revisor")).join("") || `<div class="vacio">Sin revisores</div>`}</div>
+    <div class="columna"><h4>CI</h4>
+      ${htmlNodo("ci", "CI", "checks de la PR", ci.estado, ci.tareas || [], "")}</div>`;
+  const activas = (m.flechas || []).filter(f => f.activa);
+  document.getElementById("motores-activas").innerHTML = activas.length
+    ? "Ahora: " + activas.map(f => `<b>${esc(f.de)} → ${esc(f.a === "ci" ? "CI" : f.a)}${f.tipo === "revisa" ? " (revisor)" : ""}</b> ${esc((f.tareas || []).join(", "))}`).join(" · ")
+    : (m.tareas || []).length ? "Ahora: el coordinador hace sus pasos (sin ningún modelo trabajando)" : "Sin tareas en curso: todos inactivos.";
+  dibujarFlechas(m);
+}
+// Flechas del diagrama: curvas SVG del borde derecho de un nodo al izquierdo del siguiente.
+function dibujarFlechas(m) {
+  const caja = document.getElementById("motores"), svg = caja.querySelector("svg.flechas");
+  if (!svg) return;
+  const base = caja.getBoundingClientRect(), punto = (id, lado) => {
+    const el = caja.querySelector(`[data-nodo="${CSS.escape(id)}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {x: (lado === "der" ? r.right : r.left) - base.left, y: r.top + r.height / 2 - base.top};
+  };
+  const caminos = (m.flechas || []).map(f => {
+    const de = f.de === "coordinador" ? "coordinador" : `autor:${f.de}`;
+    const a = f.tipo === "reparte" ? `autor:${f.a}` : f.tipo === "revisa" ? `revisor:${f.a}` : "ci";
+    const p = punto(de, "der"), q = punto(a, "izq");
+    if (!p || !q) return "";
+    const dx = Math.max(30, (q.x - p.x) / 2), baja = f.tipo === "ci" ? 40 : 0;
+    return `<path class="${f.activa ? "activa" : ""}" marker-end="url(#${f.activa ? "punta-activa" : "punta"})"
+      d="M${p.x},${p.y} C${p.x + dx},${p.y + baja} ${q.x - dx},${q.y + baja} ${q.x - 4},${q.y}"><title>${esc(f.de)} → ${esc(f.a)}</title></path>`;
+  });
+  svg.innerHTML = `<defs>
+      <marker id="punta" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"></path></marker>
+      <marker id="punta-activa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"></path></marker>
+    </defs>` + caminos.filter(Boolean).sort((x, y) => x.includes('class="activa"') - y.includes('class="activa"')).join("");
+}
+window.addEventListener("resize", () => { if (motores && !document.getElementById("motores-box").hidden) dibujarFlechas(motores); });
 
 cargar(false);
 setInterval(() => cargar(false), 60000);
