@@ -98,6 +98,9 @@ def accion(cfg, workflow: str, script: list[str], inputs: dict | None = None, en
             # Las etiquetas del tablero (issue-abierta / issue-etiquetada) se ensayan con la versión del
             # laboratorio, la que lleva las guardas de remitente, orden de eventos y comentario antes de quitar.
             guion = LAB / ".equipo-ia" / script[0]
+            # el doble no conoce la timeline: se declara para que la guarda sea la marca de Bloqueo (con GitHub,
+            # sin timeline no se mueve nada)
+            env["SINCRONIZAR_SIN_TIMELINE"] = "marca"
         r = C.ejecutar(["{python}", str(guion), *script[1:]], cwd=clon, timeout=600, env=env)
         print((r.stdout + r.stderr)[-2500:])
         return f"local:{script[0]} código {r.returncode}"

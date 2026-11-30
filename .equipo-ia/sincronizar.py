@@ -22,7 +22,8 @@
       o en columnas posteriores no se mueven (se comenta por qué), tampoco si pasan a Doing mientras se mueven.
       Se comenta antes de quitar la etiqueta: si falla el comentario, un reintento repite la operación entera.
       Si la timeline no confirma qué estado sustituyó el movimiento, falla sin comentar ni quitar la etiqueta. Sin
-      timeline, el movimiento solo se hace con la marca de Bloqueo puesta (el coordinador no la toma entretanto).
+      timeline no se mueve (falla igual; solo el doble de pruebas, con SINCRONIZAR_SIN_TIMELINE=marca, se guarda
+      con la marca de Bloqueo). Un reintento que encuentra la marca de un intento sin confirmar lo verifica antes.
 Arrastrar una tarjeta nunca ejecuta un despliegue: ningún workflow se dispara por cambios del tablero.
 """
 from __future__ import annotations
@@ -289,14 +290,14 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guard
     timeline aún no muestre los cambios que lo siguieron.
     Si la marca y la timeline respondieron antes de escribir, GitHub las ofrece: un fallo después de escribir es
     transitorio, se reintenta y, si persiste o la timeline no llega a mostrar nuestra escritura, se lanza
-    SinConfirmar en vez de dar el movimiento por bueno. Cuando no responden ni antes de escribir (fallo de GitHub o el
-    doble de pruebas, que no las conoce), la guarda es la marca de Bloqueo (`_mover_sin_timeline`).
+    SinConfirmar en vez de dar el movimiento por bueno. Cuando no responden ni antes de escribir, no se mueve
+    (SinConfirmar); solo el doble de pruebas, que no las conoce, usa la marca de Bloqueo (`_mover_sin_timeline`).
     Restaurar también relee el campo: si cambió después de nuestra escritura, manda ese cambio.
     Devuelve el estado en que queda la tarjeta."""
     puede_pisar = GUARDAS[guarda]
     antes = _consultar(lambda: cambios_de_estado(t, numero), 2, 2)
     previa = _consultar(lambda: momento_de_escritura(t, item_id), 2, 2) if antes is not None else None
-    if previa is None:  # sin hora del campo ni timeline: la marca de Bloqueo es la única guarda
+    if previa is None:  # sin hora del campo ni timeline: no se mueve (salvo el doble de pruebas, con la marca)
         return _mover_sin_timeline(t, numero, item_id, estado, guarda)
     bloqueo = _consultar(lambda: marca_de_bloqueo(t, item_id), 2, 2)
     pendiente = _MARCA_RE.match(bloqueo["texto"]) if bloqueo else None
@@ -418,13 +419,22 @@ def _restaurar(t: T.Tablero, numero: int, item_id: str, estado: str, previo: str
     return previo
 
 
+SIN_TIMELINE = "SINCRONIZAR_SIN_TIMELINE"  # = "marca": solo el doble de pruebas, que no conoce la timeline
+
+
 def _mover_sin_timeline(t: T.Tablero, numero: int, item_id: str, estado: str, guarda: str) -> str | None:
-    """Ruta sin hora del campo Estado ni timeline (fallo de GitHub o el doble de pruebas, que no las conoce). Sin
-    ellas no se puede saber después qué sustituyó la escritura, así que la guarda es la marca de Bloqueo, escrita
-    ANTES de la última relectura: el coordinador no reserva tarjetas con Bloqueo y, tras pasarla a Doing, relee y no
-    lanza trabajo si la ve (ni si ya no está en Doing). Una toma que releyó antes de la marca escribió Doing antes de
-    ella, y la relectura posterior a la pausa lo ve: no se escribe. Si no se puede poner la marca, no se mueve
-    (SinConfirmar). Un Bloqueo real (no nuestro) ya impide la reserva y no se toca."""
+    """Ruta sin hora del campo Estado ni timeline. Sin ellas no se puede saber después qué sustituyó la escritura:
+    una toma del coordinador que leyó la tarjeta antes de la marca puede escribir Doing entre nuestra última lectura y
+    la escritura, y nada lo delataría. Por eso, con GitHub (donde la falta de timeline es un fallo transitorio) no se
+    mueve: SinConfirmar, sin comentar ni quitar la etiqueta, y el reintento repetirá la operación.
+    Solo el doble de pruebas, que no conoce la timeline, lo declara con SINCRONIZAR_SIN_TIMELINE=marca y usa la marca
+    de Bloqueo como guarda, escrita ANTES de la última relectura: el coordinador no reserva tarjetas con Bloqueo y,
+    tras pasarla a Doing, relee y no lanza trabajo si la ve (ni si ya no está en Doing). Si no se puede poner la marca,
+    no se mueve (SinConfirmar). Un Bloqueo real (no nuestro) ya impide la reserva y no se toca."""
+    if os.environ.get(SIN_TIMELINE) != "marca":
+        raise SinConfirmar(f"#{numero}: GitHub no devuelve la timeline ni la hora del campo Estado; sin ellas no puedo "
+                           f"saber si la escritura a {estado} pisaría un Doing recién puesto, así que no la muevo. "
+                           "Repite el workflow (el reintento repetirá la operación).")
     puede_pisar = GUARDAS[guarda]
     it = t.item_de_issue(REPO, numero) or {}
     bloqueo = (it.get("bloqueo") or "").strip()
@@ -474,11 +484,16 @@ def cmd_issue_abierta(a) -> None:
         print(f"#{a.issue}: {sorted(pendientes)} siguen sin procesar; no se aplican aquí (las decide issue-etiquetada).")
     t = tablero()
     it = t.item_de_issue(REPO, a.issue)
-    if it and it.get("estado"):
+    if it and it.get("estado") and not (it.get("bloqueo") or "").startswith(MARCA):
         print(f"#{a.issue}: ya está en el tablero ({it['estado']}); no se toca.")
         return
+    # con una marca pendiente (un intento anterior escribió sin confirmar), mover_con_guarda verifica primero esa
+    # escritura y retira la marca; con la guarda «vacía» no mueve una tarjeta ya colocada
     item_id = it["item_id"] if it else t.anadir(datos["id"])
     final = mover_con_guarda(t, a.issue, item_id, T.PLANNING, "vacía")
+    if it and it.get("estado"):
+        print(f"#{a.issue}: ya está en el tablero ({final}); escritura pendiente verificada, no se toca.")
+        return
     if final != T.PLANNING:
         print(f"#{a.issue}: otro proceso la colocó en {final} entretanto; no se toca.")
         return
@@ -555,8 +570,9 @@ def cmd_issue_etiquetada(a) -> None:
     else:
         item_id = it["item_id"] if it else t.anadir(datos["id"])
         nueva = False
-        if not actual:  # sin columna no se vería en el tablero
-            nueva = mover_con_guarda(t, a.issue, item_id, T.PLANNING, "vacía") == T.PLANNING
+        # sin columna no se vería en el tablero; con una marca pendiente, se verifica antes esa escritura
+        if not actual or (it.get("bloqueo") or "").startswith(MARCA):
+            nueva = mover_con_guarda(t, a.issue, item_id, T.PLANNING, "vacía") == T.PLANNING and not actual
         nombre = T.prioridad_por_codigo(pri)
         t.poner_opcion(item_id, T.CAMPO_PRIORIDAD, nombre)
         texto = f"Prioridad {nombre} por etiqueta · {autor}" + (f" (en {T.PLANNING})" if nueva else "")
