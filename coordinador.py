@@ -2848,6 +2848,11 @@ class Procesador:
                               culpa=True)
             self.git.run("add", "-A", cwd=wt)
             entrada_specs = self.entrada_specs(wt, datos)  # tasks.md validado, antes de que corran las pruebas
+            dest_specs = destino_specs(datos.get("specs") or "")
+            if dest_specs:
+                # las pruebas deben ver el tasks.md que irá en el commit (el de la base): las ediciones del agente en
+                # ese archivo se descartan ya, no después de haber dado las pruebas por buenas con ellas
+                self._restaurar_specs(wt, dest_specs[0], commit)
             if datos["prueba"] == "ci":
                 resultado_pruebas = (f"Juez: **CI del proyecto** (checks requeridos: "
                                      f"{', '.join(self.cfg['ci']['checks'])}). La PR se abre como borrador y pasa a "
@@ -3155,6 +3160,29 @@ class Procesador:
         else:
             self._git_bytes(wt, "update-index", "--force-remove", "--", ruta)
         return self._indice_crudo(wt, ruta) != antes
+
+    def _restaurar_specs(self, wt: Path, ruta: str, fuente: str) -> bool:
+        """Como `_fijar_specs`, pero también deja el worktree igual que el índice. Se llama **antes** de las pruebas
+        locales: así corren sobre el tasks.md que llevará el commit (el de `fuente`; la casilla, que la pone el
+        coordinador, es lo único que cambiará después) y no sobre una edición del agente que luego se descarta.
+        Devuelve si había algo distinto que descartar en el índice."""
+        cambio = self._fijar_specs(wt, ruta, fuente)
+        p = wt / ruta
+        try:
+            dentro = p.parent.resolve().is_relative_to(wt.resolve())
+        except OSError:
+            dentro = False
+        if not dentro:
+            return cambio  # la carpeta se sale del worktree por un enlace: no se toca nada fuera
+        if self._indice_crudo(wt, ruta):
+            if self._git_bytes(wt, "checkout-index", "-f", "--", ruta) is None:
+                log(f"no se pudo restaurar {ruta} en el worktree antes de las pruebas")
+        elif p.is_symlink() or p.is_file():
+            try:
+                p.unlink()  # no está en `fuente`: tampoco entrará en el commit
+            except OSError as e:
+                log(f"no se pudo quitar {ruta} del worktree antes de las pruebas: {e}")
+        return cambio
 
     def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str, fuente: str,
                      entrada: bytes | None = None, marcar: bool = True) -> dict | None:
@@ -3713,7 +3741,7 @@ class Procesador:
                               "Revierte esos archivos en el worktree (o amplía 'Archivos permitidos') y ejecuta `reanudar`.")
             self.git.run("add", "-A", cwd=wt)
             dest = destino_specs(datos.get("specs") or "")
-            if dest and self._fijar_specs(wt, dest[0], "HEAD"):
+            if dest and self._restaurar_specs(wt, dest[0], "HEAD"):  # también en el worktree: lo ven las pruebas
                 # «Tarea de specs»: tasks.md solo cambia en su casilla, y esa la pone el coordinador
                 log(f"#{numero}: se descartan los cambios de la corrección en {dest[0]}")
                 t = self._tiempos(con, numero)

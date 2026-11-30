@@ -179,6 +179,9 @@ python3 - <<'PY'
 import json
 ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
 c.setdefault("pruebas", {})["docs-tarea"] = ["{python}", "-c", "import glob,sys; sys.exit(0 if glob.glob('docs/*.md') else 1)"]
+# G: la prueba exige el tasks.md que irá en el commit (el de la base), no la reescritura del agente que se descarta
+c["pruebas"]["specs-base"] = ["{python}", "-c", "import sys; t = open('specs/003-pruebas/tasks.md').read(); "
+                              "sys.exit(0 if '- [ ] T017 Invitar' in t and 'reescrito' not in t else 1)"]
 json.dump(c, open(ruta, "w"), indent=2)
 PY
 python3 equipo.py demo tablero nueva "Specs mal escrita" --specs "specs/../tasks.md#T1" > "$S.specs0.log" 2>&1 \
@@ -267,6 +270,27 @@ assert git("diff", "--name-only", f"{commits[0]}..{rama}", "--", t) == "", "otro
 assert git("show", f"{rama}:{t}").endswith("- [x] T016 Crear el hogar\n- [ ] T017 Invitar a la familia\n")
 assert "reescrito" not in git("show", f"{rama}:{t}")
 assert "esos cambios se han descartado" in cuerpo, cuerpo
+PY
+# G: el agente reescribe tasks.md (permitido) y la prueba local lee tasks.md. Las pruebas deben correr sobre el
+#    tasks.md que lleva el commit (la base; luego solo cambia la casilla), no sobre la edición que se descarta: si
+#    corrieran sobre la reescritura, la prueba fallaría aquí (y una prueba que la diera por buena aprobaría un commit
+#    que no la contiene).
+subir_a main specs/003-pruebas/tasks.md $'# Tareas\n\n- [ ] T016 Crear el hogar\n- [ ] T017 Invitar a la familia'
+NSG=$(EXTRA="[COLA:specs/003-pruebas/tasks.md=reescrito]" nueva_tarea_specs docs/specs-g.md specs-base \
+  --archivo 'specs/003-*/tasks.md' --specs specs/003-pruebas/tasks.md#T016)
+python3 equipo.py demo una-vez > "$S.specs8.log" 2>&1 || true
+[ -n "$NSG" ] && grep -q "#$NSG: PR " "$S.specs8.log" && NSG="$NSG" REM="$REM" python3 - <<'PY' \
+  && ok "las pruebas locales ven el tasks.md del commit (sin la edición descartada del agente) y el commit marca solo la casilla" \
+  || { cat "$S.specs8.log"; mal "Tarea de specs: las pruebas corrieron sobre un tasks.md distinto del que se publica"; }
+import json, os, subprocess
+n = os.environ["NSG"]; rama = f"agente/local/issue-{n}"; t = "specs/003-pruebas/tasks.md"
+git = lambda *a: subprocess.run(["git", "-C", os.environ["REM"], *a], capture_output=True, text=True, check=True).stdout
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+pr = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")]
+assert len(pr) == 1, pr
+assert sorted(git("diff", "--name-only", f"main...{rama}").split()) == ["docs/specs-g.md", t]
+assert git("show", f"{rama}:{t}") == "# Tareas\n\n- [x] T016 Crear el hogar\n- [ ] T017 Invitar a la familia\n", git("show", f"{rama}:{t}")
+assert "esos cambios se han descartado" in pr[0]["body"], pr[0]["body"]
 PY
 # E: juez CI en rojo. El commit que se sube a la PR borrador no lleva la casilla, y sigue sin llevarla tras el fallo.
 python3 - <<'PY'
@@ -394,6 +418,20 @@ r = P.marcar_specs(12, wt, datos, base, base, P.entrada_specs(wt, datos), marcar
 assert r["resultado"] == "pendiente-ci", r
 assert g("show", ":specs/001-hogar/tasks.md") == original and t.read_bytes() == original
 assert "se marcará en un commit propio" in C.seccion_specs(r)
+# 2 sexies) antes de las pruebas, _restaurar_specs deja índice y worktree como en la base: las pruebas ven el tasks.md
+#    del commit (y marcar_specs aún detecta el descarte con la instantánea tomada antes)
+g("reset", "-q", "--hard", base)
+t.write_bytes(original.replace(b"T017 Otra", b"T017 Otra editada")); g("add", "-A")
+entrada = P.entrada_specs(wt, datos)
+assert P._restaurar_specs(wt, "specs/001-hogar/tasks.md", base)
+assert t.read_bytes() == original and g("show", ":specs/001-hogar/tasks.md") == original
+r = P.marcar_specs(12, wt, datos, base, base, entrada)
+assert r["resultado"] == "marcada" and r.get("descartados") and t.read_bytes() == esperado, r
+#    si tasks.md no está en la base, también sale del worktree (no entrará en el commit)
+g("reset", "-q", "--hard", base)
+otro = wt / "specs/002-nuevo/tasks.md"; otro.parent.mkdir(parents=True); otro.write_bytes(b"- [ ] T1 x\n"); g("add", "-A")
+P._restaurar_specs(wt, "specs/002-nuevo/tasks.md", base)
+assert not otro.exists() and g("ls-files", "--", "specs/002-nuevo") == b""
 # 3) _solo_casilla_specs: la casilla sola vale; casilla + bit ejecutable, no
 g("reset", "-q", "--hard", base)
 t.write_bytes(esperado)

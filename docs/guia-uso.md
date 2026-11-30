@@ -58,7 +58,8 @@ En proyectos con specs (`specs/*/tasks.md`, como family-finance), la issue puede
 `- [ ] T016` por `- [x] T016` partiendo de la versión de tasks.md del commit base, y deja esa misma versión en el
 worktree: la casilla va en el mismo commit que el trabajo y **es lo único que cambia en tasks.md**. Lo que el
 agente o las pruebas escriban en él no entra en el commit; si «Archivos permitidos» cubre tasks.md y el agente lo
-ha editado, esos cambios se descartan y la PR lo avisa (lo mismo en las correcciones de la revisión). tasks.md no
+ha editado, esos cambios se descartan **antes de las pruebas** (así las pruebas ven el tasks.md que se publica) y
+la PR lo avisa (lo mismo en las correcciones de la revisión). tasks.md no
 necesita estar en «Archivos permitidos»: la casilla no cuenta como fuera de alcance, pero cualquier otro cambio
 del agente en un tasks.md no permitido, incluido su modo o bit ejecutable, sí. Solo se marca la primera línea con
 ese ID exacto (`T016` no marca `T0160` ni `T016.1`; un ID no puede terminar en punto, porque en
