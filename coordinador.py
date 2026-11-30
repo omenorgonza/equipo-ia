@@ -1641,7 +1641,11 @@ def seccion_specs(specs: dict | None) -> str:
         return ""
     ref = f"`{specs['ruta']}#{specs['id']}`" if specs.get("ruta") else f"`{_corto(publicable(specs.get('valor', '')), 120)}`"
     texto = {
-        "marcada": f"✅ Casilla {ref} marcada en este commit (`- [ ]` → `- [x]`).",
+        "marcada": f"✅ Casilla {ref} marcada en el commit `{specs['commit_propio'][:10]}` (`- [ ]` → `- [x]`), "
+                   "con la CI en verde." if specs.get("commit_propio") else
+                   f"✅ Casilla {ref} marcada en este commit (`- [ ]` → `- [x]`).",
+        "pendiente-ci": f"⏳ La casilla {ref} se marcará en un commit propio cuando la CI esté en verde y la revisión "
+                        "entre agentes aprobada.",
         "ya-marcada": f"ℹ️ La casilla {ref} ya estaba marcada en la rama base; no se ha tocado tasks.md.",
         "no-encontrada": f"⚠️ **Aviso:** no hay ninguna línea `- [ ] {specs.get('id', '')}` en `{specs.get('ruta', '')}`; "
                          "la casilla queda sin marcar (márcala a mano si procede).",
@@ -1650,6 +1654,9 @@ def seccion_specs(specs: dict | None) -> str:
         "formato-no-valido": f"⚠️ **Aviso:** {ref} no tiene el formato `specs/<carpeta>/tasks.md#<ID>`; "
                              "no se ha marcado nada.",
     }.get(specs.get("resultado"), f"⚠️ **Aviso:** {ref}: resultado inesperado; no se ha marcado nada.")
+    if specs.get("descartados"):
+        texto += (f" ⚠️ **Aviso:** el agente había editado `{specs.get('ruta', '')}`; esos cambios se han descartado "
+                  "porque la PR solo cambia la casilla en ese archivo.")
     return f"### Tarea de specs\n{texto}\n\n"
 
 
@@ -2849,7 +2856,9 @@ class Procesador:
                 resultado_pruebas = "Pruebas locales ejecutadas en cada ronda: ver «Revisión entre agentes»."
             else:
                 resultado_pruebas = self.pruebas(numero, wt, datos["prueba"])  # culpa solo si quedan en rojo
-            specs = self.marcar_specs(numero, wt, datos, commit, entrada_specs)  # pruebas verificadas: la casilla entra en este commit
+            # pruebas verificadas: la casilla entra en este commit (tasks.md = base + casilla, nada más). Con juez CI
+            # las pruebas aún no han corrido: tasks.md queda como en la base y se marca tras la CI en verde (paso 6 quater)
+            specs = self.marcar_specs(numero, wt, datos, commit, commit, entrada_specs, marcar=datos["prueba"] != "ci")
             diff = self.git.run("diff", "--cached", "--stat", commit, cwd=wt, comprobar=False)
             diff_full = self.git.run("diff", "--cached", commit, cwd=wt, comprobar=False)
             self._log_archivo(numero, "diff", diff_full)
@@ -2934,6 +2943,9 @@ class Procesador:
         else:
             raise Bloqueo("La rama de la PR cambia mientras se revisa",
                           f"Cuando no haya más commits, ejecuta `reanudar {numero} --desde ci`.")
+        # 6 quater. juez CI: la casilla de specs se marca solo ahora, con la CI en verde y la revisión aprobada
+        if datos["prueba"] == "ci" and datos.get("specs"):
+            self.marcar_specs_tras_ci(con, numero, titulo, datos, agente, wt, rama, base, commit, f["pr_numero"])
         self._marcar(con, numero, "revision-agentes", t0)
 
         # 7. review
@@ -3125,13 +3137,35 @@ class Procesador:
         dest = destino_specs(datos.get("specs") or "")
         return self._indice_crudo(wt, dest[0]) if dest else None
 
-    def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str, entrada: bytes | None) -> dict | None:
-        """Tras las pruebas y antes del commit: `- [ ] <ID>` → `- [x] <ID>` en el tasks.md de «### Tarea de specs».
-        Parte de `entrada`, la instantánea del índice tomada tras la validación de alcance y antes de las pruebas, y
-        deja en el índice ese blob (marcado o no) con el mismo modo: lo que las pruebas escriban o añadan con
-        `git add` en tasks.md no entra en el commit. Después copia esa versión al worktree (`checkout-index`), para
-        que el worktree quede igual que el commit. Trabaja sobre bytes (latin-1), así que no altera nada más del
-        archivo sea cual sea su codificación. Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR.
+    def _entrada_en(self, wt: Path, ref: str, ruta: str) -> tuple[str, str] | None:
+        """(modo, sha) de `ruta` en el árbol de `ref`, o None si no está (o git falla)."""
+        crudo = (self._git_bytes(wt, "ls-tree", "-z", ref, "--", ruta) or b"").split(b"\0")[0].decode("latin-1")
+        partes = crudo.split("\t", 1)[0].split()
+        if len(partes) != 3 or not re.fullmatch(r"[0-9a-f]{40,64}", partes[2]):
+            return None
+        return partes[0], partes[2]
+
+    def _fijar_specs(self, wt: Path, ruta: str, fuente: str) -> bool:
+        """Deja en el índice la entrada de `ruta` que hay en `fuente` (o la quita si allí no está): los cambios del
+        agente o de las pruebas en tasks.md no entran en el commit. Devuelve si había algo distinto que descartar."""
+        antes = self._indice_crudo(wt, ruta)
+        e = self._entrada_en(wt, fuente, ruta)
+        if e:
+            self._git_bytes(wt, "update-index", "--add", "--cacheinfo", f"{e[0]},{e[1]},{ruta}")
+        else:
+            self._git_bytes(wt, "update-index", "--force-remove", "--", ruta)
+        return self._indice_crudo(wt, ruta) != antes
+
+    def marcar_specs(self, numero: int, wt: Path, datos: dict, commit: str, fuente: str,
+                     entrada: bytes | None = None, marcar: bool = True) -> dict | None:
+        """Tras verificar las pruebas y antes del commit: `- [ ] <ID>` → `- [x] <ID>` en el tasks.md de «### Tarea
+        de specs». Parte de la versión de tasks.md en `fuente` (el commit base en el commit de la tarea; HEAD en el
+        commit propio tras la CI), no del worktree: así el commit lleva la casilla marcada **y nada más** en tasks.md,
+        aunque el agente lo haya editado (si «Archivos permitidos» lo cubre, sus cambios se descartan y la PR lo
+        avisa) o las pruebas lo hayan tocado. `entrada` es la instantánea del índice tras la validación de alcance,
+        solo para detectar esos cambios descartados. Con `marcar=False` (juez CI) deja tasks.md como en `fuente` y
+        aplaza la casilla hasta que la CI esté en verde. Trabaja sobre bytes (latin-1), así que no altera nada más
+        del archivo sea cual sea su codificación. Nunca bloquea: si algo no cuadra, devuelve el aviso para la PR.
         None sin la sección."""
         valor = datos.get("specs") or ""
         if not valor:
@@ -3142,21 +3176,25 @@ class Procesador:
             return {"valor": valor, "resultado": "formato-no-valido"}
         ruta, ident = dest
         info = {"valor": valor, "ruta": ruta, "id": ident}
-        partes = (entrada or b"").split(b"\0")[0].decode("latin-1").split("\t", 1)[0].split()
-        contenido = None
-        if len(partes) == 3 and partes[0] in ("100644", "100755") and partes[2] == "0" \
-                and re.fullmatch(r"[0-9a-f]{40,64}", partes[1]):
-            contenido = self._git_bytes(wt, "cat-file", "blob", partes[1])
+        e = self._entrada_en(wt, fuente, ruta)
+        contenido = self._git_bytes(wt, "cat-file", "blob", e[1]) if e and e[0] in ("100644", "100755") else None
+        if entrada is not None:
+            previa = entrada.split(b"\0")[0].decode("latin-1").split("\t", 1)[0].split()[:2]
+            if previa != (list(e) if e else []):
+                # el agente dejó otra versión: solo es un descarte si no es la de `fuente` con la casilla marcada
+                suya = self._git_bytes(wt, "cat-file", "blob", previa[1]) if len(previa) == 2 else None
+                marcada = None if contenido is None else marcar_casilla(contenido.decode("latin-1"), ident)[0]
+                if suya is None or marcada is None or suya.decode("latin-1") != marcada or previa[0] != e[0]:
+                    info["descartados"] = True
+                    log(f"#{numero}: se descartan los cambios del agente en {ruta}: solo entra la casilla {ident}")
+        self._fijar_specs(wt, ruta, fuente)
         if contenido is None:
-            if entrada is not None and self._indice_crudo(wt, ruta) != entrada:
-                # las pruebas han tocado su entrada del índice: vuelve a la validada (o sale, si no estaba)
-                if entrada:
-                    self._git_bytes(wt, "update-index", "-z", "--index-info", entrada=entrada)
-                else:
-                    self._git_bytes(wt, "update-index", "--force-remove", "--", ruta)
-            log(f"#{numero}: {ruta} no está en el índice como archivo normal; la casilla {ident} queda sin marcar")
+            log(f"#{numero}: {ruta} no está en {fuente} como archivo normal; la casilla {ident} queda sin marcar")
             return {**info, "resultado": "sin-archivo"}
-        modo, sha = partes[0], partes[1]
+        if not marcar:
+            self._git_bytes(wt, "checkout-index", "-f", "--", ruta)
+            return {**info, "resultado": "pendiente-ci"}
+        modo, sha = e
         nuevo, resultado = marcar_casilla(contenido.decode("latin-1"), ident)
         if resultado == "marcada":
             sha = (self._git_bytes(wt, "hash-object", "-w", "--no-filters", "--stdin",
@@ -3174,6 +3212,70 @@ class Procesador:
                 resultado = "marcada"  # la marcó un intento anterior (o el agente) sobre una base sin marcar
         log(f"#{numero}: tarea de specs {ruta}#{ident}: {resultado}")
         return {**info, "resultado": resultado}
+
+    def marcar_specs_tras_ci(self, con, numero: int, titulo: str, datos: dict, agente: str, wt: Path, rama: str,
+                             base: str, commit: str, pr: int) -> None:
+        """Juez CI: las pruebas son la CI, así que la casilla no puede ir en el commit que la CI aún no ha juzgado.
+        Con la CI en verde y la revisión aprobada, un commit propio cambia solo esa casilla en tasks.md, se sube y
+        se espera su CI. Si sale en rojo (o no se puede juzgar), el commit se retira de la rama y la casilla queda
+        sin marcar. Idempotente: no repite nada si el HEAD ya es el commit que la marcó."""
+        t = self._tiempos(con, numero)
+        previo = t.get("specs") or {}
+        if previo.get("ci_sha") and previo["ci_sha"] == self._head(wt):
+            return
+        if self._sucio(wt):
+            self._limpiar(wt)  # restos de la revisión: el commit de la casilla no debe llevar nada más
+        antes = self._head(wt)
+        specs = self.marcar_specs(numero, wt, datos, commit, "HEAD")
+        if not specs:
+            return
+        if specs["resultado"] == "marcada" and self._git_bytes(wt, "diff", "--cached", "--quiet") is None:
+            ruta, ident = specs["ruta"], specs["id"]
+            self._paso(numero, "commit", 300)
+            self.git.run("commit", "-m", f"Issue #{numero}: marca {ruta}#{ident}\n\n"
+                                         f"La CI del proyecto está en verde.\n\nAgente-IA: {agente}", cwd=wt)
+            nuevo = self._head(wt)
+            try:
+                self.git.run("push", "origin", f"{rama}:{rama}", cwd=wt)
+                self._paso(numero, "ci", self.cfg["ci"].get("timeout_s", 2400))
+                self.esperar_ci(con, numero, pr, nuevo, wt, rama, base)
+            except (Bloqueo, RuntimeError):
+                # la casilla solo vale con la CI en verde: retira el commit (local y, si llegó, en GitHub)
+                self.git.run("reset", "--hard", "-q", antes, cwd=wt, comprobar=False)
+                self.git.run("push", f"--force-with-lease={rama}:{nuevo}", "origin", f"{rama}:{rama}", cwd=wt,
+                             comprobar=False)
+                t = self._tiempos(con, numero)
+                t["specs"] = {**specs, "resultado": "pendiente-ci"}
+                actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+                self.publicar_seccion_specs(pr, t["specs"])
+                log(f"#{numero}: la CI no validó el commit de {ruta}#{ident}; la casilla queda sin marcar")
+                raise
+            specs["commit_propio"] = nuevo
+        specs["ci_sha"] = self._head(wt)
+        t = self._tiempos(con, numero)
+        rev = t.get("revision") or {}
+        if specs.get("commit_propio") and rev.get("completa_sha") == antes:
+            rev["completa_sha"] = specs["ci_sha"]  # solo cambia la casilla: la aprobación de la revisión sigue valiendo
+        t["specs"] = specs
+        actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+        self.publicar_seccion_specs(pr, specs)
+
+    def publicar_seccion_specs(self, pr: int, specs: dict) -> None:
+        """Actualiza solo la sección «Tarea de specs» de la descripción de la PR (no bloquea si GitHub falla)."""
+        try:
+            cuerpo = json.loads(self.gh.run("api", f"repos/{self.repo}/pulls/{pr}") or "{}").get("body") or ""
+            seccion = seccion_specs(specs)
+            patron = re.compile(r"### Tarea de specs\n.*?\n\n", re.S)
+            if patron.search(cuerpo):
+                nuevo = patron.sub(lambda _m: seccion, cuerpo, count=1)
+            elif MARCA_REVISION[0] in cuerpo:
+                nuevo = cuerpo.replace(MARCA_REVISION[0], seccion + MARCA_REVISION[0], 1)
+            else:
+                nuevo = f"{cuerpo}\n\n{seccion}"
+            if nuevo != cuerpo:
+                self.gh.editar_cuerpo_pr(pr, nuevo)
+        except (RuntimeError, ValueError) as e:
+            log(f"PR #{pr}: no se pudo actualizar la sección «Tarea de specs»: {e}")
 
     def _solo_casilla_specs(self, wt: Path, commit: str, datos: dict, ruta: str) -> bool:
         """El único cambio de `ruta` frente a la base es la casilla de «### Tarea de specs» (no cuenta como fuera):
@@ -3610,21 +3712,35 @@ class Procesador:
                 raise Bloqueo(f"Diff fuera de alcance: {', '.join(fuera)}",
                               "Revierte esos archivos en el worktree (o amplía 'Archivos permitidos') y ejecuta `reanudar`.")
             self.git.run("add", "-A", cwd=wt)
-            if datos["prueba"] != "ci" and not self.cfg["revision"]["antes_de_pr"]:
-                try:
-                    resultado = self.pruebas(numero, wt, datos["prueba"])
-                except Bloqueo as b:
-                    b.culpa = False  # la corrección tras la revisión tiene su propio escalado (#24)
-                    raise
+            dest = destino_specs(datos.get("specs") or "")
+            if dest and self._fijar_specs(wt, dest[0], "HEAD"):
+                # «Tarea de specs»: tasks.md solo cambia en su casilla, y esa la pone el coordinador
+                log(f"#{numero}: se descartan los cambios de la corrección en {dest[0]}")
                 t = self._tiempos(con, numero)
-                t["pruebas"] = resultado
+                if isinstance(t.get("specs"), dict):
+                    t["specs"]["descartados"] = True
+                    actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+            if dest and self._git_bytes(wt, "diff", "--cached", "--quiet", "HEAD") is not None:
+                self._limpiar(wt)  # solo había cambios en tasks.md: no hay nada que confirmar
+                log(f"#{numero}: la corrección solo tocaba {dest[0]}; no hay commit")
+            else:
+                if datos["prueba"] != "ci" and not self.cfg["revision"]["antes_de_pr"]:
+                    try:
+                        resultado = self.pruebas(numero, wt, datos["prueba"])
+                    except Bloqueo as b:
+                        b.culpa = False  # la corrección tras la revisión tiene su propio escalado (#24)
+                        raise
+                    t = self._tiempos(con, numero)
+                    t["pruebas"] = resultado
+                    actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+                if dest:
+                    self._fijar_specs(wt, dest[0], "HEAD")  # lo que las pruebas hayan añadido a tasks.md tampoco entra
+                self.git.run("commit", "-m", f"Issue #{numero}: corrige la revisión entre agentes\n\nAgente-IA: {agente}", cwd=wt)
+                self._limpiar(wt)
+                t = self._tiempos(con, numero)
+                t["diffstat"] = self.git.run("diff", "--stat", self._base_del_diff(wt, base, con, numero), "HEAD", cwd=wt,
+                                             comprobar=False)
                 actualizar(con, self.repo, numero, tiempos=json.dumps(t))
-            self.git.run("commit", "-m", f"Issue #{numero}: corrige la revisión entre agentes\n\nAgente-IA: {agente}", cwd=wt)
-            self._limpiar(wt)
-            t = self._tiempos(con, numero)
-            t["diffstat"] = self.git.run("diff", "--stat", self._base_del_diff(wt, base, con, numero), "HEAD", cwd=wt,
-                                         comprobar=False)
-            actualizar(con, self.repo, numero, tiempos=json.dumps(t))
         elif rev["rondas"] and self._head(wt) == rev["rondas"][-1]["sha"]:
             log(f"#{numero}: '{agente}' no ha cambiado nada; decide la siguiente ronda")
         if publicada:

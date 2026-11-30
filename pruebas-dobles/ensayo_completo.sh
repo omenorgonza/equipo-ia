@@ -170,25 +170,42 @@ grep -q "CI en verde" "$S.ajeno2.log" && ok "reanudar --desde ci y CI en verde" 
 
 echo "== 4 quater bis. Tarea de specs (#12): la casilla de specs/*/tasks.md se marca en el commit de la tarea"
 subir_a main specs/001-hogar/tasks.md $'# Tareas\n\n- [ ] T0160 Casi el mismo ID\n- [ ] T016 Crear el hogar\n- [ ] T017 Invitar a la familia\n- [x] T015 Ya hecha'
-nueva_tarea_specs() {  # nueva_tarea_specs <archivo> [--specs valor] → número de la issue
-  local f=$1; shift
-  python3 equipo.py demo tablero nueva "Tarea $f" --agente local --objetivo "Crea el archivo $f con un título." \
-    --archivo "$f" --criterio "existe $f" --prueba ci --todo "$@" | sed -n 's/^#\([0-9]*\) creada.*/\1/p'
+nueva_tarea_specs() {  # nueva_tarea_specs <archivo> <prueba> [más opciones] → número de la issue
+  local f=$1 prueba=$2; shift 2
+  python3 equipo.py demo tablero nueva "Tarea $f" --agente local --objetivo "Crea el archivo $f con un título. ${EXTRA:-}" \
+    --archivo "$f" --criterio "existe $f" --prueba "$prueba" --todo "$@" | sed -n 's/^#\([0-9]*\) creada.*/\1/p'
 }
+python3 - <<'PY'
+import json
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c.setdefault("pruebas", {})["docs-tarea"] = ["{python}", "-c", "import glob,sys; sys.exit(0 if glob.glob('docs/*.md') else 1)"]
+json.dump(c, open(ruta, "w"), indent=2)
+PY
 python3 equipo.py demo tablero nueva "Specs mal escrita" --specs "specs/../tasks.md#T1" > "$S.specs0.log" 2>&1 \
   && mal "tablero.py nueva aceptó un --specs sin el formato specs/<carpeta>/tasks.md#<ID>" \
   || { grep -q "specs/<carpeta>/tasks.md#<ID>" "$S.specs0.log" && ok "tablero.py nueva rechaza un --specs mal formado" \
        || { cat "$S.specs0.log"; mal "--specs mal formado sin el mensaje esperado"; }; }
-NSA=$(nueva_tarea_specs docs/specs-a.md --specs specs/001-hogar/tasks.md#T016)
+# A: prueba local → la casilla entra en el commit de la tarea. B: sin la sección. C: ID ausente (juez CI).
+NSA=$(nueva_tarea_specs docs/specs-a.md docs-tarea --specs specs/001-hogar/tasks.md#T016)
 python3 equipo.py demo una-vez > "$S.specs1.log" 2>&1 || true
-NSB=$(nueva_tarea_specs docs/specs-b.md)
+NSB=$(nueva_tarea_specs docs/specs-b.md ci)
 python3 equipo.py demo una-vez > "$S.specs2.log" 2>&1 || true
-NSC=$(nueva_tarea_specs docs/specs-c.md --specs specs/001-hogar/tasks.md#T999)
+NSC=$(nueva_tarea_specs docs/specs-c.md ci --specs specs/001-hogar/tasks.md#T999)
 python3 equipo.py demo una-vez > "$S.specs3.log" 2>&1 || true
-[ -n "$NSA" ] && [ -n "$NSB" ] && [ -n "$NSC" ] && grep -q "CI en verde" "$S.specs1.log" && grep -q "CI en verde" "$S.specs2.log" \
-  && grep -q "CI en verde" "$S.specs3.log" && ok "tareas con y sin «Tarea de specs» llegan a revisión (#$NSA, #$NSB, #$NSC)" \
-  || { cat "$S.specs1.log" "$S.specs2.log" "$S.specs3.log"; mal "tareas con «Tarea de specs»"; }
-NSA="$NSA" NSB="$NSB" NSC="$NSC" REM="$REM" python3 - <<'PY' && ok "con la sección: el commit de la tarea marca - [x] T016 y nada más en tasks.md; sin ella, como siempre; ID ausente: aviso en la PR sin bloquear" \
+# D: juez CI en verde → la casilla va en un commit propio, tras la CI. F: el agente reescribe tasks.md (permitido)
+NSD=$(nueva_tarea_specs docs/specs-d.md ci --specs specs/001-hogar/tasks.md#T017)
+python3 equipo.py demo una-vez > "$S.specs4.log" 2>&1 || true
+#    (carpeta propia: con specs/001-hogar esperaría en la cola de solapes tras las PR de A y D, que ya lo tocan)
+subir_a main specs/002-fondo/tasks.md $'# Tareas\n\n- [ ] T016 Crear el hogar\n- [ ] T017 Invitar a la familia'
+NSF=$(EXTRA="[COLA:specs/002-fondo/tasks.md=reescrito]" nueva_tarea_specs docs/specs-f.md docs-tarea \
+  --archivo 'specs/002-*/tasks.md' --specs specs/002-fondo/tasks.md#T016)
+python3 equipo.py demo una-vez > "$S.specs5.log" 2>&1 || true
+[ -n "$NSA" ] && [ -n "$NSB" ] && [ -n "$NSC" ] && [ -n "$NSD" ] && [ -n "$NSF" ] \
+  && grep -q "#$NSA: PR " "$S.specs1.log" && grep -q "CI en verde" "$S.specs2.log" && grep -q "CI en verde" "$S.specs3.log" \
+  && grep -q "#$NSD: tarea de specs specs/001-hogar/tasks.md#T017: marcada" "$S.specs4.log" && grep -q "#$NSF: PR " "$S.specs5.log" \
+  && ok "tareas con y sin «Tarea de specs» llegan a revisión (#$NSA, #$NSB, #$NSC, #$NSD, #$NSF)" \
+  || { cat "$S.specs1.log" "$S.specs2.log" "$S.specs3.log" "$S.specs4.log" "$S.specs5.log"; mal "tareas con «Tarea de specs»"; }
+NSA="$NSA" NSB="$NSB" NSC="$NSC" NSD="$NSD" NSF="$NSF" REM="$REM" python3 - <<'PY' && ok "con la sección: el commit marca - [x] y nada más en tasks.md (aunque el agente lo edite); con juez CI, en un commit propio tras la CI en verde; sin ella, como siempre; ID ausente: aviso en la PR sin bloquear" \
   || mal "Tarea de specs: casilla, alcance o aviso en la PR"
 import json, os, subprocess
 rem, t = os.environ["REM"], "specs/001-hogar/tasks.md"
@@ -202,18 +219,22 @@ def datos(var):
     campos = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
     assert not campos.get("Bloqueo"), campos
     return rama, pr[0]["body"], s["issues"][f"oscar/demo-app#{n}"]["body"]
-# A: con la sección. Un único commit de la tarea con su archivo y la casilla; nada más cambia en tasks.md.
+def solo_casilla(commit, ident, texto):
+    cambios = [l for l in git("show", "--format=", "-U0", commit, "--", t).splitlines()
+               if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+    assert cambios == [f"-- [ ] {ident} {texto}", f"+- [x] {ident} {texto}"], cambios
+def commits_de(rama):  # del más antiguo (el de la tarea) al más reciente
+    return git("log", "--reverse", "--format=%H", f"main..{rama}").split()
+# A: con la sección y prueba local. El commit de la tarea lleva su archivo y la casilla; nada más cambia en tasks.md.
 rama, cuerpo, issue = datos("NSA")
 assert "### Tarea de specs\n\nspecs/001-hogar/tasks.md#T016\n" in issue, issue
-commits = git("log", "--format=%H", f"main..{rama}").split()
-assert len(commits) == 1, commits
+commits = commits_de(rama)
 assert sorted(git("show", "--format=", "--name-only", commits[0]).split()) == ["docs/specs-a.md", t], commits
-cambios = [l for l in git("show", "--format=", "-U0", commits[0], "--", t).splitlines()
-           if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-assert cambios == ["-- [ ] T016 Crear el hogar", "+- [x] T016 Crear el hogar"], cambios
+solo_casilla(commits[0], "T016", "Crear el hogar")
+assert git("diff", "--name-only", f"{commits[0]}..{rama}", "--", t) == "", "otro commit toca tasks.md"
 final = git("show", f"{rama}:{t}")
 assert "- [ ] T0160 Casi el mismo ID" in final and "- [ ] T017 Invitar" in final and "- [x] T015 Ya hecha" in final, final
-assert "### Tarea de specs" in cuerpo and "Casilla `specs/001-hogar/tasks.md#T016` marcada" in cuerpo, cuerpo
+assert "### Tarea de specs" in cuerpo and "Casilla `specs/001-hogar/tasks.md#T016` marcada en este commit" in cuerpo, cuerpo
 # el worktree queda igual que el commit: la casilla marcada y sin un cambio local que la revierta
 wt = f"proyectos/demo/worktrees/issue-{os.environ['NSA']}"
 assert open(f"{wt}/{t}", encoding="utf-8").read() == final, open(f"{wt}/{t}").read()
@@ -227,6 +248,66 @@ assert git("diff", "--name-only", f"main...{rama}").split() == ["docs/specs-b.md
 rama, cuerpo, issue = datos("NSC")
 assert git("diff", "--name-only", f"main...{rama}").split() == ["docs/specs-c.md"]
 assert "no hay ninguna línea `- [ ] T999` en `specs/001-hogar/tasks.md`" in cuerpo, cuerpo
+# D: juez CI. El commit de la tarea que juzga la CI no lleva la casilla; el último commit, solo la casilla.
+rama, cuerpo, issue = datos("NSD")
+commits = commits_de(rama)
+assert t not in git("show", "--format=", "--name-only", commits[0]).split(), commits
+assert git("show", "--format=", "--name-only", commits[-1]).split() == [t], commits
+solo_casilla(commits[-1], "T017", "Invitar a la familia")
+assert sorted(git("diff", "--name-only", f"main...{rama}").split()) == ["docs/specs-d.md", t]
+assert "Casilla `specs/001-hogar/tasks.md#T017` marcada en el commit" in cuerpo and "con la CI en verde" in cuerpo, cuerpo
+assert "se marcará" not in cuerpo, cuerpo
+# F: «Archivos permitidos» cubre tasks.md y el agente lo reescribe: solo entra la casilla y la PR lo avisa.
+rama, cuerpo, issue = datos("NSF")
+commits = commits_de(rama)
+t = "specs/002-fondo/tasks.md"
+assert sorted(git("show", "--format=", "--name-only", commits[0]).split()) == ["docs/specs-f.md", t], commits
+solo_casilla(commits[0], "T016", "Crear el hogar")
+assert git("diff", "--name-only", f"{commits[0]}..{rama}", "--", t) == "", "otro commit toca tasks.md"
+assert git("show", f"{rama}:{t}").endswith("- [x] T016 Crear el hogar\n- [ ] T017 Invitar a la familia\n")
+assert "reescrito" not in git("show", f"{rama}:{t}")
+assert "esos cambios se han descartado" in cuerpo, cuerpo
+PY
+# E: juez CI en rojo. El commit que se sube a la PR borrador no lleva la casilla, y sigue sin llevarla tras el fallo.
+python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st)); s["ci"]["oscar/demo-app"] = "failure"; json.dump(s, open(st, "w"))
+PY
+NSE=$(nueva_tarea_specs docs/specs-e.md ci --specs specs/001-hogar/tasks.md#T017)
+python3 equipo.py demo una-vez > "$S.specs6.log" 2>&1 || true
+python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st)); s["ci"]["oscar/demo-app"] = "success"; json.dump(s, open(st, "w"))
+PY
+NSE="$NSE" REM="$REM" python3 - <<'PY' && ok "juez CI en rojo: la PR borrador no lleva la casilla marcada y avisa de que se marcará con la CI en verde" \
+  || { cat "$S.specs6.log"; mal "Tarea de specs con la CI en rojo"; }
+import json, os, subprocess
+n = os.environ["NSE"]; rama = f"agente/local/issue-{n}"; t = "specs/001-hogar/tasks.md"
+git = lambda *a: subprocess.run(["git", "-C", os.environ["REM"], *a], capture_output=True, text=True, check=True).stdout
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+pr = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")]
+assert len(pr) == 1, pr
+assert git("diff", "--name-only", f"main...{rama}").split() == ["docs/specs-e.md"]
+assert "- [ ] T017 Invitar a la familia" in git("show", f"{rama}:{t}")
+assert "se marcará en un commit propio cuando la CI esté en verde" in pr[0]["body"], pr[0]["body"]
+PY
+grep -q "CI en rojo" "$S.specs6.log" && ok "juez CI en rojo con «Tarea de specs»: la tarea se bloquea como siempre" \
+  || { cat "$S.specs6.log"; mal "la CI en rojo no bloqueó la tarea con «Tarea de specs»"; }
+# …y con la CI ya en verde, `reanudar --desde ci` la lleva a revisión con la casilla en su commit propio
+python3 equipo.py demo reanudar "$NSE" --desde ci > /dev/null
+python3 equipo.py demo una-vez > "$S.specs7.log" 2>&1 || true
+NSE="$NSE" REM="$REM" python3 - <<'PY' && ok "tras la CI en verde, la casilla de la tarea antes en rojo entra en un commit propio" \
+  || { cat "$S.specs7.log"; mal "Tarea de specs tras reanudar con la CI en verde"; }
+import json, os, subprocess
+n = os.environ["NSE"]; rama = f"agente/local/issue-{n}"; t = "specs/001-hogar/tasks.md"
+git = lambda *a: subprocess.run(["git", "-C", os.environ["REM"], *a], capture_output=True, text=True, check=True).stdout
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+pr = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")][0]
+ultimo = git("log", "-1", "--format=%H", rama).strip()
+assert git("show", "--format=", "--name-only", ultimo).split() == [t]
+assert "- [x] T017 Invitar a la familia" in git("show", f"{rama}:{t}")
+assert sorted(git("diff", "--name-only", f"main...{rama}").split()) == ["docs/specs-e.md", t]
+assert "Casilla `specs/001-hogar/tasks.md#T017` marcada en el commit" in pr["body"] and not pr["draft"], pr
 PY
 python3 - <<'PY' && ok "marcar_casilla: solo el ID exacto, conserva CRLF; destino_specs rechaza rutas fuera de specs/<carpeta>/" \
   || mal "marcar_casilla / destino_specs"
@@ -256,7 +337,7 @@ for malo in ("specs/a/tasks.md#T016.", "specs/a/tasks.md#T016..", "specs/a/tasks
 assert C.destino_specs("specs/a/tasks.md#T016.1") == ("specs/a/tasks.md", "T016.1")
 assert C.destino_specs("specs/a/tasks.md#T-1_b") == ("specs/a/tasks.md", "T-1_b")
 PY
-python3 - <<'PY' && ok "marcar_specs: parte del índice validado (ni el worktree ni el git add de las pruebas entran), deja el worktree igual que el commit, respeta bytes no UTF-8 y el modo; el bit ejecutable cuenta como fuera de alcance" \
+python3 - <<'PY' && ok "marcar_specs: parte de la base (ni las ediciones del agente ni el git add de las pruebas entran, y se avisa), aplaza la casilla con juez CI, deja el worktree igual que el commit, respeta bytes no UTF-8 y el modo; el bit ejecutable cuenta como fuera de alcance" \
   || mal "marcar_specs / _solo_casilla_specs: índice, codificación o modo"
 import os, subprocess, sys, tempfile
 from pathlib import Path
@@ -274,8 +355,8 @@ P = object.__new__(C.Procesador); P.cfg = {"git_bin": ["git"]}
 datos = {"specs": "specs/001-hogar/tasks.md#T016"}
 # 1) codificación: solo cambia el espacio de la casilla; la «ó» en cp1252 (0xF3) sigue igual. El worktree queda
 #    igual que el índice (y que el commit): sin cambios locales que reviertan la casilla
-r = P.marcar_specs(12, wt, datos, base, P.entrada_specs(wt, datos))
-assert r["resultado"] == "marcada", r
+r = P.marcar_specs(12, wt, datos, base, base, P.entrada_specs(wt, datos))
+assert r["resultado"] == "marcada" and not r.get("descartados"), r
 esperado = original.replace(b"- [ ] T016", b"- [x] T016")
 assert g("show", ":specs/001-hogar/tasks.md") == esperado, g("show", ":specs/001-hogar/tasks.md")
 assert t.read_bytes() == esperado, t.read_bytes()
@@ -285,7 +366,8 @@ g("commit", "-qm", "tarea"); assert g("status", "--porcelain") == b"", g("status
 g("reset", "-q", "--hard", base)
 entrada = P.entrada_specs(wt, datos)  # instantánea del índice validado, antes de las pruebas
 t.write_bytes(original + b"- [ ] T099 la prueba\r\n"); g("add", "--", "specs/001-hogar/tasks.md")
-assert P.marcar_specs(12, wt, datos, base, entrada)["resultado"] == "marcada"
+r = P.marcar_specs(12, wt, datos, base, base, entrada)
+assert r["resultado"] == "marcada" and not r.get("descartados"), r
 assert g("show", ":specs/001-hogar/tasks.md") == esperado and b"T099" not in g("show", ":specs/001-hogar/tasks.md")
 assert t.read_bytes() == esperado
 # 2 bis) igual, con un ID ausente: la versión de la prueba también sale del índice
@@ -293,8 +375,25 @@ g("reset", "-q", "--hard", base)
 d999 = {"specs": "specs/001-hogar/tasks.md#T999"}
 entrada = P.entrada_specs(wt, d999)
 t.write_bytes(original + b"- [ ] T099 la prueba\r\n"); g("add", "--", "specs/001-hogar/tasks.md")
-assert P.marcar_specs(12, wt, d999, base, entrada)["resultado"] == "no-encontrada"
+assert P.marcar_specs(12, wt, d999, base, base, entrada)["resultado"] == "no-encontrada"
 assert g("show", ":specs/001-hogar/tasks.md") == original
+# 2 ter) tasks.md en «Archivos permitidos» y el agente edita T017: su cambio no entra (solo la casilla) y se avisa
+g("reset", "-q", "--hard", base)
+t.write_bytes(original.replace(b"T017 Otra", b"T017 Otra editada")); g("add", "-A")
+r = P.marcar_specs(12, wt, datos, base, base, P.entrada_specs(wt, datos))
+assert r["resultado"] == "marcada" and r.get("descartados"), r
+assert g("show", ":specs/001-hogar/tasks.md") == esperado and t.read_bytes() == esperado
+assert "esos cambios se han descartado" in C.seccion_specs(r), C.seccion_specs(r)
+# 2 quater) si el agente solo marcó la casilla, no hay nada que descartar
+g("reset", "-q", "--hard", base)
+t.write_bytes(esperado); g("add", "-A")
+r = P.marcar_specs(12, wt, datos, base, base, P.entrada_specs(wt, datos))
+assert r["resultado"] == "marcada" and not r.get("descartados"), r
+# 2 quinquies) juez CI: antes de la CI no se marca; tasks.md vuelve a la base (también la casilla del agente)
+r = P.marcar_specs(12, wt, datos, base, base, P.entrada_specs(wt, datos), marcar=False)
+assert r["resultado"] == "pendiente-ci", r
+assert g("show", ":specs/001-hogar/tasks.md") == original and t.read_bytes() == original
+assert "se marcará en un commit propio" in C.seccion_specs(r)
 # 3) _solo_casilla_specs: la casilla sola vale; casilla + bit ejecutable, no
 g("reset", "-q", "--hard", base)
 t.write_bytes(esperado)
@@ -305,8 +404,9 @@ if g("diff", "--raw", base).split()[1:2] == [b"100755"]:  # el sistema de archiv
 os.chmod(t, 0o644)
 # 4) T016.1 no es T016: no se marca y el resultado es el aviso de ID ausente
 g("reset", "-q", "--hard", base)
-t.write_bytes(b"- [ ] T016.1 Crear el hogar\n"); g("add", "-A")
-assert P.marcar_specs(12, wt, datos, base, P.entrada_specs(wt, datos))["resultado"] == "no-encontrada"
+t.write_bytes(b"- [ ] T016.1 Crear el hogar\n"); g("add", "-A"); g("commit", "-qm", "base T016.1")
+base2 = g("rev-parse", "HEAD").decode().strip()
+assert P.marcar_specs(12, wt, datos, base2, base2, P.entrada_specs(wt, datos))["resultado"] == "no-encontrada"
 assert g("show", ":specs/001-hogar/tasks.md") == b"- [ ] T016.1 Crear el hogar\n"
 PY
 
