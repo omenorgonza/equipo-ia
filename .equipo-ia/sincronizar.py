@@ -287,7 +287,8 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guard
     Nuestra escritura se reconoce por la hora en que el servidor guardó el campo y, además, debe ser posterior a la
     hora del valor leído antes de escribir: un evento anterior con el mismo destino (p. ej. un paso a To Do de hace
     un segundo, deshecho después) es por fuerza anterior a esa lectura y nunca se toma por la confirmación, aunque la
-    timeline aún no muestre los cambios que lo siguieron.
+    timeline aún no muestre los cambios que lo siguieron. Como GitHub da las horas al segundo, una escritura con la
+    misma hora que ese valor también es nuestra si la timeline la muestra después del evento que lo dejó.
     Si la marca y la timeline respondieron antes de escribir, GitHub las ofrece: un fallo después de escribir es
     transitorio, se reintenta y, si persiste o la timeline no llega a mostrar nuestra escritura, se lanza
     SinConfirmar en vez de dar el movimiento por bueno. Cuando no responden ni antes de escribir, no se mueve
@@ -340,10 +341,16 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guard
         if marca is None:
             raise SinConfirmar(f"#{numero}: GitHub no devuelve el campo Estado tras moverla a {estado}; no sé si "
                                "pisó un cambio ajeno. Revisa la tarjeta (el reintento repetirá la operación).")
-        # nuestra escritura es estrictamente posterior al valor leído antes de escribir (o, con el campo vacío, al
-        # último cambio que ya mostraba la timeline)
-        desde = previa["cuando"] or max(filter(None, (_instante(x.get("createdAt")) for x in antes)), default=None)
-        final = _verificar(t, numero, item_id, estado, puede_pisar, marca, desde, marcada)
+        # nuestra escritura es posterior al valor leído antes de escribir (o, con el campo vacío, al último cambio que
+        # ya mostraba la timeline). GitHub da las horas con precisión de segundos: si coincide con esa hora, cuenta
+        # como nuestra solo si la timeline la muestra DESPUÉS del evento que dejó ese valor (el ancla)
+        if previa["cuando"]:
+            desde, ancla = previa["cuando"], fresco
+        else:
+            desde = max(filter(None, (_instante(x.get("createdAt")) for x in antes)), default=None)
+            ancla = next(((x.get("status") or None) for x in reversed(antes)
+                          if desde and _instante(x.get("createdAt")) == desde), None)
+        final = _verificar(t, numero, item_id, estado, puede_pisar, marca, desde, marcada, ancla=ancla)
     if propia or pendiente:  # confirmado: fuera la marca (con SinConfirmar se queda para el reintento)
         _quitar_marca(t, numero, item_id)
     return final
@@ -351,9 +358,11 @@ def mover_con_guarda(t: T.Tablero, numero: int, item_id: str, estado: str, guard
 
 def _verificar(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar, marca: dict,
                desde: dt.datetime | None, marcada: dt.datetime | None = None,
-               incluir_desde: bool = False) -> str | None:
+               incluir_desde: bool = False, ancla: str | None = None) -> str | None:
     """Busca en la timeline la escritura a `estado` que dejó el campo tal como lo describe `marca` (posterior a
     `desde`, o igual con `incluir_desde`) y comprueba qué sustituyó: si la guarda no permitía pisarlo, lo restaura.
+    Con la misma hora que `desde` (GitHub redondea al segundo), también cuenta si la timeline la muestra después del
+    evento a `ancla` con esa hora: el que dejó el valor leído antes de escribir.
     Un Doing puesto con nuestra marca ya escrita (`marcada`) cuenta como To Do: esa toma del coordinador no lanzó
     trabajo. Devuelve el estado final."""
     if marca["estado"] != estado or not marca["cuando"]:  # alguien la movió después que nosotros: manda su cambio
@@ -362,9 +371,14 @@ def _verificar(t: T.Tablero, numero: int, item_id: str, estado: str, puede_pisar
         cambios = cambios_de_estado(t, numero)
         if cambios is None:  # fallo transitorio: cuenta como un intento más
             cambios = []
-        propio = next((x for x in reversed(cambios) if (x.get("status") or None) == estado
+        # posición del último evento con la hora `desde` que dejó el valor leído antes de escribir: lo que la
+        # timeline muestra después, con esa misma hora, es posterior a la lectura
+        tras = max((i for i, x in enumerate(cambios) if desde and _instante(x.get("createdAt")) == desde
+                    and (x.get("status") or None) == ancla), default=None)
+        propio = next((x for i, x in reversed(list(enumerate(cambios))) if (x.get("status") or None) == estado
                        and _cerca(_instante(x.get("createdAt")), marca["cuando"])
-                       and _posterior(_instante(x.get("createdAt")), desde, incluir_desde)), None)
+                       and (_posterior(_instante(x.get("createdAt")), desde, incluir_desde)
+                            or (tras is not None and i > tras and _instante(x.get("createdAt")) == desde))), None)
         if propio:
             cuando = _instante(propio.get("createdAt"))
             if any((_instante(x.get("createdAt")) or cuando) > cuando for x in cambios):
