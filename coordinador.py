@@ -2042,7 +2042,8 @@ _RE_CARRERA = re.compile(
     r"condici[oó]n(?:es)? de carrera|carreras? (?:entre|con) (?:procesos|hilos|ciclos|escrituras|lecturas|peticiones|"
     r"el coordinador|el panel|otro|otra|dos)|\brace condition|\bdata race|toctou|"
     r"entre (?:la|el|su|una|un) (?:última |primera |segunda )?(?:lectura|consulta|comprobación|"
-    r"validación|relectura|escritura|llamada|paso|ciclo)s? y |justo (?:entre|antes de|después de|mientras)|"
+    # «justo antes de guardar» no implica concurrencia (un solo usuario lo reproduce siempre): solo «justo entre».
+    r"validación|relectura|escritura|llamada|paso|ciclo)s? y |justo entre |"
     r"simult[aá]ne|concurren|transitori|fallo temporal|error temporal|intermitente|"
     r"escrituras? parcial|a mitad (?:de|del) (?:ciclo|paso|proceso|la escritura|una escritura)|"
     r"ca[ií]da (?:justo|entre|del coordinador|a mitad)|se interrumpe (?:a mitad|entre|el coordinador|el proceso)|"
@@ -2132,9 +2133,27 @@ def criterio_de_tarea(cfg: dict, datos: dict) -> str:
 
 
 def lineas_diff(diff: str) -> int:
-    """Líneas añadidas y quitadas de un diff unificado (sin las cabeceras ---/+++)."""
-    return sum(1 for l in (diff or "").splitlines()
-               if l[:1] in "+-" and l[:1] and not l.startswith(("+++ ", "--- ")))
+    """Líneas añadidas y quitadas de un diff unificado. Solo cuenta dentro de los fragmentos (`@@ -a,b +c,d @@`),
+    según sus recuentos: una línea de contenido como «-- comentario SQL» o «++ x» no se confunde con las cabeceras
+    ---/+++ de un archivo."""
+    total, viejas, nuevas = 0, 0, 0
+    for l in (diff or "").splitlines():
+        if viejas > 0 or nuevas > 0:
+            c = l[:1]
+            if c == "-":
+                total, viejas = total + 1, viejas - 1
+            elif c == "+":
+                total, nuevas = total + 1, nuevas - 1
+            elif c == "\\":
+                pass  # «\ No newline at end of file»
+            else:  # contexto (" " o línea vacía recortada)
+                viejas, nuevas = viejas - 1, nuevas - 1
+            continue
+        m = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", l)
+        if m:
+            viejas = int(m.group(1)) if m.group(1) is not None else 1
+            nuevas = int(m.group(2)) if m.group(2) is not None else 1
+    return total
 
 
 def crecimiento_excesivo(antes: int, ahora_: int, maximo: int) -> bool:

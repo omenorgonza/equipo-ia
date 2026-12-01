@@ -683,6 +683,13 @@ assert not C.es_carrera(prof), prof
 r = C.aplicar_criterio([dict(prof)], "laxa", "cambios", set(), 1,
                        C.lista_criterios("- El formulario guarda la carrera profesional"))
 assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
+# «justo antes de guardar» con un solo usuario no es una carrera: el criterio incumplido sigue bloqueando (laxa).
+res = b(detalle="No aparece el resumen", clase="criterio", criterio="El formulario muestra un resumen antes de guardar",
+        como_reproducir="Rellena el formulario y pulsa Continuar: justo antes de guardar no aparece el resumen")
+assert not C.es_carrera(res), res
+r = C.aplicar_criterio([dict(res)], "laxa", "cambios", set(), 1,
+                       C.lista_criterios("- El formulario muestra un resumen antes de guardar"))
+assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
 # 2) Ronda 3: solo bloquea lo que cita un criterio (por texto, fragmento o número); la intensiva, no.
 r3 = [b(relacion="pendiente"), b(relacion="pendiente", criterio="existe docs/a.md"),
       b(relacion="pendiente", criterio="2"), b(relacion="pendiente", criterio="criterio 7"),
@@ -714,6 +721,16 @@ assert "Esta es la ronda" not in C.prompt_revisor(1, "t", datos, "local", 2, 2, 
 # 4) Crecimiento del diff: más del 50 %, sin mínimo de líneas; 0 lo apaga.
 diff = "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-uno\n+dos\n+tres\n contexto\n"
 assert C.lineas_diff(diff) == 3
+# Contenido que empieza por «-- » o «++ » (comentarios SQL…) cuenta: no son cabeceras dentro de un fragmento.
+d10 = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -0,0 +1,10 @@\n" + "".join(f"+l{i}\n" for i in range(10))
+d16 = ("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -0,0 +1,16 @@\n"
+       + "".join(f"+l{i}\n" for i in range(10)) + "".join(f"+-- comentario {i}\n" for i in range(6)))
+assert C.lineas_diff(d10) == 10 and C.lineas_diff(d16) == 16, (C.lineas_diff(d10), C.lineas_diff(d16))
+assert C.crecimiento_excesivo(C.lineas_diff(d10), C.lineas_diff(d16), 50)
+quita = "--- a/s.sql\n+++ b/s.sql\n@@ -1,3 +1,1 @@\n--- viejo\n-++ raro\n x\n\\ No newline at end of file\n"
+assert C.lineas_diff(quita) == 2, C.lineas_diff(quita)
+dos = diff + "--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n"
+assert C.lineas_diff(dos) == 5, C.lineas_diff(dos)
 assert C.crecimiento_excesivo(40, 61, 50) and not C.crecimiento_excesivo(40, 60, 50)
 assert C.crecimiento_excesivo(10, 16, 50) and C.crecimiento_excesivo(2, 10, 50) and not C.crecimiento_excesivo(10, 15, 50)
 assert not C.crecimiento_excesivo(40, 100, 0)
