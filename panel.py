@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import diagnosticos as D
 import equipo as E
 
 T, C = E.T, E.C
@@ -587,8 +588,11 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                         "texto": f"#{it['numero']} espera a {d['texto']}, que está {donde}: se quedaría esperando "
                                  f"para siempre (mueve {d['texto']} a To Do o saca #{it['numero']} de To Do)"})
             if it["bloqueo"]:
+                diag = D.diagnosticar(it["bloqueo"], it["numero"])  # #58: causa en claro y árbol de soluciones
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} bloqueada: {it['bloqueo'][:160]}",
+                                           "caso": diag["caso"], "diagnostico": diag["titulo"],
+                                           "opciones": D.opciones_cortas(diag["opciones"]),
                                            "url": it["url"], "reintentar": not sin_reintento(it["bloqueo"]) and (
                                                "CI en rojo" in it["bloqueo"] or "sin modificar" in it["bloqueo"]
                                                or "Pruebas fallidas" in it["bloqueo"]
@@ -605,6 +609,12 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         for g in grupos.values():
             g.sort(key=lambda x: (T.rango_prioridad(x["prioridad"]), x["numero"]))
         salida["tarjetas"] = grupos
+        en_todo = [x["numero"] for x in grupos.get(T.TODO, []) if not x["bloqueo"]
+                   and (not repo_cola or (x["repo"] or "").lower() == repo_cola)]
+        if not salida["activo"] and cfg.get("fuente_cola") == "tablero":  # #58: nadie recoge las tareas de To Do
+            a = D.aviso_parado(en_todo, "el coordinador está parado")
+            if a:
+                salida["atencion"].insert(0, {**a, "tipo": "parado", "arrancar": True, "url": None})
         vs = cacheado(f"vistas:{nombre}", 600, vistas, forzar)
         if isinstance(vs, dict) and vs.get("sin_siguiente"):
             salida["atencion"].append({"nivel": "media", "tipo": "instalacion", "url": tb.get("url"),
@@ -624,6 +634,11 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
     else:
         salida["atencion"].append({"nivel": "media", "tipo": "instalacion", "texto": "El proyecto aún no tiene tablero",
                                    "url": None})
+    if salida["activo"]:  # #58: avisos del equipo que escribe el coordinador en marcha (código sin cargar, bloqueo mutuo…)
+        for a in reversed(D.leer_avisos(E.PROYECTOS / nombre / "estado")):
+            salida["atencion"].insert(0, {"nivel": a.get("nivel") or "alta", "tipo": a.get("caso") or "aviso",
+                                          "numero": a.get("numero"), "texto": a.get("texto") or "",
+                                          "opciones": a.get("opciones") or [], "url": None})
     for n, pg in prog.items():  # en curso pero la tarjeta aún no está en la caché del tablero
         if n not in vistos:
             salida["progreso"].append({**pg, "titulo": "", "url": None})

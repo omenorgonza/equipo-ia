@@ -23,6 +23,7 @@ cd "$S/lab"
 # shellcheck disable=SC1091
 . "$S/env.sh"
 mkdir -p "$S/remotos"; export FAKE_GH_REMOTOS="$S/remotos"
+export EQUIPO_IA_NOTIFICAR=0  # sin globos de Windows durante el ensayo (la sección 4 undecies prueba la notificación)
 
 echo "== 2. Ensayos de aceptación del tablero"
 python3 ensayo_tablero.py todos > "$S.tablero.log" 2>&1 || true
@@ -36,6 +37,13 @@ python3 equipo.py nuevo demo --repo demo-app --stack python --descripcion "Proye
   && ok "nuevo proyecto con andamiaje" || { tail -20 "$S.nuevo.log"; mal "nuevo proyecto"; }
 python3 -c "import json;c=json.load(open('proyectos/demo/config.json'));assert c['ci']['checks']==['pruebas'];assert c['fuente_cola']=='tablero'" \
   && ok "config del proyecto nuevo" || mal "config del proyecto nuevo"
+# El laboratorio simulado es una copia del repo real: su origin/main no dice nada del código del ensayo. El aviso de
+# código sin cargar (#58) se prueba aparte, con un repo propio (sección 4 undecies).
+python3 -c "
+import json
+for p in ('proyectos/demo/config.json', 'proyectos/ensayo/config.json'):
+    c = json.load(open(p)); c['diagnosticos'] = {'comprobar_codigo_min': 0}; json.dump(c, open(p, 'w'), indent=2)" \
+  || mal "no pude apagar el aviso de código sin cargar en los proyectos del ensayo"
 python3 -c "
 import json; import equipo as E
 c=json.load(open('proyectos/demo/config.json')); e=json.load(open('proyectos/ensayo/config.json'))
@@ -1896,6 +1904,288 @@ import json, os, sqlite3
 con = sqlite3.connect("proyectos/demo/estado/registro.db")
 t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QC"]),)).fetchone()
 assert "al_dia_pendiente" not in json.loads(t or "{}"), t
+PY
+
+echo "== 4 undecies. El equipo avisa solo (#58): diagnóstico claro, árbol de soluciones y arreglos automáticos"
+python3 - <<'PY' && ok "catálogo: cada caso con su causa en claro, una opción recomendada (⭐) y a dónde ir si no funciona; @dueño" || mal "catálogo de diagnósticos"
+import diagnosticos as D
+lock = "/x/repo/.git/worktrees/issue 3/index.lock"
+casos = {"CI en rojo: pruebas=FAILURE (PR #3)": "ci-rojo",
+         "PR con conflictos con main (PR #3): a.py": "conflictos",
+         "Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s) bloqueante(s) pendientes: x": "rondas-agotadas",
+         f"Error inesperado: git add -A falló: fatal: Unable to create '{lock}': File exists.": "index-lock",
+         "No pude subir la rama r: fatal error in commit_refs": "push",
+         "Cuota agotada o límite de uso alcanzado": "cuota",
+         "Algo que nadie había visto": "otro"}
+for causa, caso in casos.items():
+    d = D.diagnosticar(causa, 3)
+    assert d["caso"] == caso and d["explicacion"], (causa, d)
+    assert sum(o["recomendada"] for o in d["opciones"]) == 1 and len(d["opciones"]) >= 2, d["opciones"]
+    a = D.arbol(d["opciones"])
+    assert a.startswith("- ⭐ **A. ") and "(recomendada)" in a and "↳" in a, a
+assert D.ruta_index_lock(f"fatal: Unable to create '{lock}': File exists.") == lock
+assert D.primera_linea_error("t\tRun\tFAILURES!\nt\tRun\tBudgetTest::testLimite: Failed asserting that 90 is 100.") \
+    == "BudgetTest::testLimite: Failed asserting that 90 is 100."
+ahora = 1_800_000_000
+assert D.hora_cuota(f"usage limit reached|{ahora + 600}", ahora, 60) == ahora + 660          # hora del CLI
+assert D.hora_cuota("Please try again in 2 hours", ahora, 60) == ahora + 7260
+assert D.hora_cuota("usage limit reached|1700000000", ahora, 60) == ahora + 3600             # pasada: espera fija
+assert D.mencion({"autores_autorizados": ["oscar"]}) == "@oscar"
+assert D.mencion({"autores_autorizados": ["oscar"], "diagnosticos": {"dueno": "@ana"}}) == "@ana"
+s = D.seccion(D.diagnosticar("CI en rojo: x", 3), {"autores_autorizados": ["oscar"]})
+assert "@oscar" in s and "Qué hacer" in s, s
+assert D.huella("ci-rojo", "CI en rojo (2026-01-01T10:00:00)") == D.huella("ci-rojo", "CI en rojo (2026-02-02T11:00:00)")
+assert D.huella("ci-rojo", "CI en rojo: a") != D.huella("ci-rojo", "CI en rojo: b")
+# Bloqueo mutuo en cadena: 12 espera a 11 (en cola) y 11 a 10 (en pausa) → la raíz es 10; 13 espera a otra cosa
+g = D.bloqueos_mutuos({"12": {"tras": 11}, "11": {"tras": 10}, "13": {"tras": 9}},
+                      {10: {"causa": "CI en rojo", "recuperacion": "`reanudar 10`"}})
+assert g == [{"raiz": 10, "causa": "CI en rojo", "recuperacion": "`reanudar 10`", "esperan": [11, 12]}], g
+op = D.opciones_mutuo(g[0])
+assert op[0]["recomendada"] and op[0]["titulo"] == "Primero, desbloquea #10 (tarea raíz)", op
+assert D.bloqueos_mutuos({"5": {"tras": 6}, "6": {"tras": 5}}, {}) == []  # cola circular sin pausas: sin aviso
+PY
+
+python3 - "$S.ps" <<'PY' && ok "notificación de Windows: solo si existe powershell.exe; sin él (o apagada), no se intenta y no da error" || mal "notificación de Windows"
+import os, sys, time
+from pathlib import Path
+import diagnosticos as D
+d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); marca = d / "llamado"
+os.environ.pop("EQUIPO_IA_NOTIFICAR", None)
+os.environ["PATH"] = "/usr/bin:/bin"
+assert D.notificar("Equipo IA", "#3 en pausa", {}) is False and not marca.exists()
+ps = d / "powershell.exe"
+ps.write_text(f"#!/bin/sh\necho \"$@\" > '{marca}'\n"); ps.chmod(0o755)
+os.environ["PATH"] = f"{d}:/usr/bin:/bin"
+assert D.notificar("Equipo IA", "#3 en pausa: it's CI", {}) is True
+for _ in range(50):
+    if marca.exists() and marca.read_text():
+        break
+    time.sleep(0.1)
+t = marca.read_text()
+assert "ShowBalloonTip" in t and "#3 en pausa: it''s CI" in t, t
+marca.unlink()
+assert D.notificar("x", "y", {"diagnosticos": {"notificar_windows": False}}) is False
+os.environ["EQUIPO_IA_NOTIFICAR"] = "0"
+assert D.notificar("x", "y", {}) is False
+time.sleep(0.3)
+assert not marca.exists()
+PY
+
+python3 - "$S.codigo" <<'PY' && ok "código sin cargar: aviso cuando origin/main es más nuevo que el arranque (falta git pull / reiniciar) y desaparece al reiniciar" || mal "aviso de código sin cargar"
+import os, sqlite3, subprocess, sys
+from pathlib import Path
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+import diagnosticos as D
+d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
+def g(*a, cwd=d):
+    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+g("init", "-q", "--bare", "remoto.git"); g("clone", "-q", "remoto.git", "lab"); lab = d / "lab"
+(lab / "a.txt").write_text("1\n"); g("add", "-A", cwd=lab); g("commit", "-qm", "uno", cwd=lab)
+g("push", "-q", "origin", "HEAD:main", cwd=lab); g("fetch", "-q", "origin", cwd=lab)
+arranque = D.sha_codigo(lab)
+assert arranque and D.estado_codigo(lab, arranque) is None
+g("clone", "-q", "remoto.git", "otro"); otro = d / "otro"   # alguien integra una PR en main
+(otro / "b.txt").write_text("2\n"); g("add", "-A", cwd=otro); g("commit", "-qm", "dos", cwd=otro); g("push", "-q", "origin", "HEAD:main", cwd=otro)
+assert D.estado_codigo(lab, arranque) is None, "sin traer origin/main todavía no se sabe"
+a = D.estado_codigo(lab, arranque, traer=True)
+assert a and a["id"] == "codigo-sin-cargar" and "falta `git pull`" in a["texto"] and a["opciones"][0].startswith("⭐"), a
+# El coordinador lo deja en estado/avisos.json (lo muestra el panel) y lo quita al reiniciar con el código al día
+cfg = C.cargar_config(); cfg["diagnosticos"] = {"comprobar_codigo_min": 10}
+class Proc:  # lo que avisos_del_equipo usa del Procesador
+    cola, gh = None, None
+con = sqlite3.connect(C.DB_PATH); con.row_factory = sqlite3.Row
+C.LAB, C.CODIGO_ARRANQUE = lab, arranque
+C.avisos_del_equipo(cfg, Proc(), con, {}, {})
+assert [x["id"] for x in D.leer_avisos(C.ESTADO)] == ["codigo-sin-cargar"], D.leer_avisos(C.ESTADO)
+g("pull", "-q", "--ff-only", "origin", "main", cwd=lab)              # git pull, pero sin reiniciar
+C.avisos_del_equipo(cfg, Proc(), con, {}, {})
+assert "reinícialo" in D.leer_avisos(C.ESTADO)[0]["texto"], D.leer_avisos(C.ESTADO)
+C.CODIGO_ARRANQUE = D.sha_codigo(lab)                              # reinicio: carga el código nuevo
+C.avisos_del_equipo(cfg, Proc(), con, {}, {})
+assert D.leer_avisos(C.ESTADO) == [], D.leer_avisos(C.ESTADO)
+cfg["diagnosticos"] = {"comprobar_codigo_min": 0}; C.CODIGO_ARRANQUE = arranque   # 0 lo apaga
+C.avisos_del_equipo(cfg, Proc(), con, {}, {})
+assert D.leer_avisos(C.ESTADO) == []
+PY
+
+cat >> "$S.revlib/revlib.py" <<'PY'
+import glob, sqlite3
+def diagnosticos():  # comentarios de la issue con diagnóstico (#58)
+    return [c for c in issue["comments"] if "**Diagnóstico:" in c]
+def arreglos():
+    return [c for c in issue["comments"] if "Arreglado solo" in c]
+def registro():
+    con = sqlite3.connect("proyectos/demo/estado/registro.db"); con.row_factory = sqlite3.Row
+    return con.execute("SELECT * FROM tareas WHERE issue=?", (n,)).fetchone()
+def log_de(var):
+    return open(os.environ[var], encoding="utf-8").read()
+PY
+diag_tarea() {  # diag_tarea <nombre> <marcas> [archivos extra…] → número de la issue (P0, To Do, juez CI)
+  local nombre=$1 marcas=$2; shift 2
+  local args=(--archivo "docs/$nombre.md") x
+  for x in "$@"; do args+=(--archivo "$x"); done
+  python3 equipo.py demo tablero nueva "Diag $nombre" --agente local --prioridad P0 \
+    --objetivo "Crea el archivo docs/$nombre.md con un título. $marcas" "${args[@]}" \
+    --criterio "existe docs/$nombre.md" --prueba ci --todo | sed -n 's/^#\([0-9]*\) creada.*/\1/p'
+}
+# CI en rojo por una línea de una prueba: comentario con el primer error, @oscar y árbol; la misma causa no se repite
+ci_demo failure
+NDA=$(diag_tarea diag-ci "[COLA:diag/comun.py=A]" diag/comun.py)
+python3 equipo.py demo una-vez > "$S.diag-ci1.log" 2>&1 || true
+python3 equipo.py demo reanudar "$NDA" --desde ci > /dev/null
+python3 equipo.py demo una-vez > "$S.diag-ci2.log" 2>&1 || true
+L2="$S.diag-ci2.log" comprobar_rev "$NDA" "CI en rojo: comentario con la causa en claro (primer error del log), @oscar y árbol de soluciones; no se repite con la misma causa" <<'PY' || cat "$S.diag-ci1.log" "$S.diag-ci2.log"
+from revlib import *
+assert "CI en rojo" in (campos.get("Bloqueo") or ""), campos
+d = diagnosticos()
+assert len(d) == 1 and sum("Tarea en pausa" in c for c in issue["comments"]) == 1, issue["comments"]
+for x in ("**Diagnóstico: CI en rojo** · @oscar", "Failed asserting that 90 is 100", "- ⭐ **A. Reintentar con el agente** (recomendada)",
+          "**B. Corregir tú la línea**", "↳ si vuelve a fallar en lo mismo, pasa a B"):
+    assert x in d[0], (x, d[0])
+assert "CI en rojo" in log_de("L2") and "misma causa que el aviso anterior; no repito el comentario" in log_de("L2")
+PY
+
+# Bloqueo mutuo: B comparte diag/comun.py con la PR de A, que está en pausa → nadie avanza
+NDB=$(diag_tarea diag-b "[COLA:diag/comun.py=B]" diag/comun.py)
+python3 equipo.py demo una-vez > "$S.diag-mutuo1.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.diag-mutuo2.log" 2>&1 || true
+NA="$NDA" comprobar_rev "$NDB" "bloqueo mutuo: B en cola 🟡 tras A en pausa → aviso del equipo y comentario en B con la tarea raíz como primera acción (una sola vez)" <<'PY' || cat "$S.diag-mutuo1.log" "$S.diag-mutuo2.log"
+from revlib import *
+na = int(os.environ["NA"])
+mut = [c for c in issue["comments"] if "bloqueo mutuo" in c]
+assert len(mut) == 1, issue["comments"]
+assert "@oscar" in mut[0] and f"- ⭐ **A. Primero, desbloquea #{na} (tarea raíz)** (recomendada)" in mut[0], mut[0]
+av = [a for a in json.load(open("proyectos/demo/estado/avisos.json"))["avisos"] if a["id"] == f"bloqueo-mutuo:{na}"]
+assert av and av[0]["opciones"][0].startswith(f"⭐ A. Primero, desbloquea #{na} (tarea raíz)"), av
+assert f"Primera acción: desbloquea #{na}" in av[0]["texto"] and f"#{n}" in av[0]["texto"], av
+PY
+NB="$NDB" python3 - <<'PY' && ok "panel: equipo parado con tareas en To Do (con «Arrancar equipo») y bloqueos con su árbol de soluciones" || mal "panel: avisos del equipo parado y diagnóstico de bloqueos"
+import os
+import panel as P
+e = P.estado_proyecto("demo", forzar=True)
+assert not e["activo"]
+par = [a for a in e["atencion"] if a["tipo"] == "parado"]
+assert par and par[0]["arrancar"] and f"#{os.environ['NB']}" in par[0]["texto"] and par[0]["opciones"][0].startswith("⭐"), e["atencion"][:3]
+assert e["atencion"][0]["tipo"] == "parado", e["atencion"][0]
+blq = [a for a in e["atencion"] if a["tipo"] == "bloqueo" and a.get("caso") == "ci-rojo"]
+assert blq and blq[0]["diagnostico"] == "CI en rojo" and blq[0]["opciones"][0].startswith("⭐ A. Reintentar con el agente"), blq
+PY
+# Fuera de la cola: B pasa a Backlog y el bloqueo mutuo desaparece de los avisos en el ciclo siguiente
+NB="$NDB" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+for it in p["items"].values():
+    if it.get("issue") == f"oscar/demo-app#{os.environ['NB']}":
+        it["fields"]["Estado"] = "Backlog"
+json.dump(s, open(st, "w"))
+PY
+ci_demo success
+python3 equipo.py demo una-vez > "$S.diag-mutuo3.log" 2>&1 || true
+python3 -c "
+import json; av=json.load(open('proyectos/demo/estado/avisos.json'))['avisos']; assert not [a for a in av if a['caso']=='bloqueo-mutuo'], av" \
+  && ok "el aviso de bloqueo mutuo desaparece cuando ya nadie espera" || mal "el aviso de bloqueo mutuo no desaparece"
+
+# Conflictos con main: uno real no se resuelve solo (opciones); cuando el merge ya es limpio, se hace sin llamar al agente
+NDC=$(diag_tarea diag-conf "")
+python3 equipo.py demo una-vez --detener-tras worktree > "$S.diag-conf0.log" 2>&1 || true
+subir_a main docs/diag-conf.md "# Versión que llegó antes a main"
+python3 equipo.py demo una-vez > "$S.diag-conf1.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.diag-conf2.log" 2>&1 || true
+L2="$S.diag-conf2.log" comprobar_rev "$NDC" "conflicto real: no se resuelve solo; comentario con las opciones (⭐ reintentar con el agente)" <<'PY' || cat "$S.diag-conf1.log" "$S.diag-conf2.log"
+from revlib import *
+assert "PR con conflictos con main" in (campos.get("Bloqueo") or "") and campos["Estado"] == "To Do", campos
+d = diagnosticos()
+assert len(d) == 1 and "**Diagnóstico: Conflictos con la rama base** · @oscar" in d[0] and "conflicto real" in d[0], issue["comments"]
+assert "- ⭐ **A. Reintentar con el agente** (recomendada)" in d[0] and "**B. Resolver tú el conflicto**" in d[0], d[0]
+assert not arreglos() and f"#{n}: invocando agente" not in log_de("L2") and f"#{n}: los conflictos" not in log_de("L2")
+PY
+subir_a main docs/diag-conf.md "# Hecho por el equipo"   # main acaba igual que la PR: ahora el merge es limpio
+python3 equipo.py demo una-vez > "$S.diag-conf3.log" 2>&1 || true
+L3="$S.diag-conf3.log" comprobar_rev "$NDC" "conflicto que se resuelve con un merge limpio: hecho y subido sin llamar al agente; CI, revisión y a Review" <<'PY' || cat "$S.diag-conf3.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+l = log_de("L3")
+assert "merge limpio; hecho y subido sin llamar al agente" in l and f"#{n}: invocando agente" not in l, l
+assert f"#{n}: CI en verde" in l, l
+a = arreglos()
+assert len(a) == 1 and "@oscar" in a[0] and "sin llamar al agente" in a[0] and "Si algo no cuadra" in a[0], issue["comments"]
+PY
+
+# index.lock olvidado: Bloqueo con diagnóstico; en el ciclo siguiente, el cerrojo viejo se retira y la tarea sigue
+NDL=$(diag_tarea diag-lock "")
+python3 equipo.py demo una-vez --detener-tras agente > "$S.diag-lock0.log" 2>&1 || true
+GDL=$(git -C "proyectos/demo/worktrees/issue-$NDL" rev-parse --absolute-git-dir)
+: > "$GDL/index.lock"; touch -d '10 minutes ago' "$GDL/index.lock"
+python3 equipo.py demo una-vez > "$S.diag-lock1.log" 2>&1 || true
+[ -f "$GDL/index.lock" ] && ok "index.lock: la tarea se pausa sin borrar el cerrojo a ciegas" || mal "index.lock retirado antes de diagnosticar"
+python3 equipo.py demo una-vez > "$S.diag-lock2.log" 2>&1 || true
+L2="$S.diag-lock2.log" GDL="$GDL" comprobar_rev "$NDL" "index.lock viejo: comentario con el diagnóstico; retirado y tarea reanudada hasta Review" <<'PY' || cat "$S.diag-lock1.log" "$S.diag-lock2.log"
+from revlib import *
+assert not os.path.exists(os.environ["GDL"] + "/index.lock")
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+d = diagnosticos()
+assert len(d) == 1 and "**Diagnóstico: index.lock olvidado** · @oscar" in d[0] and "index.lock" in d[0], issue["comments"]
+a = arreglos()
+assert len(a) == 1 and "index.lock olvidado" in a[0] and "lo he retirado" in a[0] and "@oscar" in a[0], a
+assert f"#{n}: Había un `index.lock` viejo" in log_de("L2") and "reanudo la tarea" in log_de("L2"), log_de("L2")
+PY
+
+# «fatal error in commit_refs» con la rama ya subida: la tarea sigue sola y queda un aviso en la issue
+cat > "$S.git-push" <<EOF
+#!/usr/bin/env bash
+# Doble de git (#58): con la marca, el push llega a GitHub pero git termina con «fatal error in commit_refs».
+if [ "\${1:-}" = push ] && [ -f "$S.push-falla" ]; then
+  rm -f "$S.push-falla"; git "\$@" > /dev/null 2>&1; echo "fatal error in commit_refs" >&2; exit 1
+fi
+exec git "\$@"
+EOF
+chmod +x "$S.git-push"
+NDP=$(diag_tarea diag-push "")
+touch "$S.push-falla"
+config_demo git_bin "[\"$S.git-push\"]"
+python3 equipo.py demo una-vez > "$S.diag-push.log" 2>&1 || true
+config_demo restaurar
+L1="$S.diag-push.log" PF="$S.push-falla" comprobar_rev "$NDP" "rama ya subida tras un error de push: se comprueba en GitHub y la tarea sigue hasta Review, con aviso" <<'PY' || cat "$S.diag-push.log"
+from revlib import *
+assert not os.path.exists(os.environ["PF"]), "el push no llegó a intentarse"
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert "ya está en GitHub" in log_de("L1"), log_de("L1")
+a = arreglos()
+assert len(a) == 1 and "Error al subir la rama" in a[0] and "fatal error in commit_refs" in a[0] and "@oscar" in a[0], issue["comments"]
+PY
+
+# Cuota agotada: Bloqueo con la hora de renovación del CLI y reanudación programada (sin tocar nada)
+NDQ=$(diag_tarea diag-cuota "[FALLO:cuota1]")
+FAKE_CUOTA_ESPERA_S=600 python3 equipo.py demo una-vez > "$S.diag-cuota1.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.diag-cuota2.log" 2>&1 || true
+L2="$S.diag-cuota2.log" comprobar_rev "$NDQ" "cuota agotada: diagnóstico con la hora de reanudación y la tarea espera hasta entonces" <<'PY' || cat "$S.diag-cuota1.log" "$S.diag-cuota2.log"
+from revlib import *
+import time
+assert "Cuota agotada" in (campos.get("Bloqueo") or ""), campos
+t = json.loads(registro()["tiempos"])
+assert time.time() + 500 < t["reanudar_en"] < time.time() + 800, t.get("reanudar_en")
+d = diagnosticos()
+assert len(d) == 1 and "**Diagnóstico: Cuota agotada** · @oscar" in d[0] and "se reanuda sola a las" in d[0], issue["comments"]
+assert "- ⭐ **A. Esperar** (recomendada)" in d[0] and "**B. Cambiar de agente**" in d[0], d[0]
+assert f"#{n}: invocando agente" not in log_de("L2"), "se reanudó antes de la hora"
+PY
+NQ="$NDQ" python3 - <<'PY'
+import json, os, sqlite3, time
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["NQ"]),)).fetchone()
+t = json.loads(t); t["reanudar_en"] = int(time.time()) - 1   # ha llegado la hora de la renovación
+con.execute("UPDATE tareas SET tiempos=? WHERE issue=?", (json.dumps(t), int(os.environ["NQ"]))); con.commit()
+PY
+python3 equipo.py demo una-vez > "$S.diag-cuota3.log" 2>&1 || true
+L3="$S.diag-cuota3.log" comprobar_rev "$NDQ" "cuota renovada: la tarea se reanuda sola y termina en Review, con aviso en la issue" <<'PY' || cat "$S.diag-cuota3.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert "la cuota ya se ha renovado; reanudo la tarea" in log_de("L3"), log_de("L3")
+a = arreglos()
+assert len(a) == 1 and "Cuota agotada" in a[0] and "reanudado sola" in a[0], issue["comments"]
+assert "reanudar_en" not in json.loads(registro()["tiempos"])
 PY
 
 echo "== 5. Panel local"

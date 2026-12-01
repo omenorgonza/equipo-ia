@@ -1,0 +1,531 @@
+"""Diagnósticos del equipo (#58): el equipo avisa solo cuando una tarea tiene problemas.
+
+Para cada caso conocido (catálogo de abajo) explica la causa en lenguaje claro y propone un árbol de soluciones con
+una opción recomendada (⭐). Los comentarios mencionan al dueño del proyecto y no se repiten mientras la causa no
+cambie (huella). Los casos seguros los arregla el coordinador solo (coordinador.py, `Procesador.arreglos_automaticos`
+y la subida de la rama):
+
+  conflictos     → si un merge con la base sale limpio, se hace sin llamar al agente y la tarea sigue;
+  index-lock     → un `index.lock` viejo (nadie lo usa) se retira y la tarea se reanuda;
+  push           → si la rama ya está en GitHub pese al error del push («fatal error in commit_refs»), se sigue;
+  cuota          → la tarea se reanuda sola cuando se renueva la cuota (hora del aviso del CLI o una espera fija).
+
+Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
+  codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
+                      reiniciar); desaparece al reiniciar con el código al día;
+  bloqueo-mutuo     → tarjetas en cola 🟡 tras una tarea en pausa: nadie avanza; primera acción, la tarea raíz;
+  equipo-parado     → tareas en To Do y nadie las recoge (coordinador parado o agente desactivado).
+
+Solo biblioteca estándar. No importa coordinador.py (lo importa él).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+AVISOS = "avisos.json"            # estado/avisos.json: avisos del equipo vigentes (los reescribe cada ciclo)
+MEMORIA = "diagnosticos.json"     # estado/diagnosticos.json: huellas de los comentarios ya publicados
+DEFECTOS = {
+    "arreglar_solos": True,       # arreglos automáticos de los casos seguros
+    "notificar_windows": True,    # globo de Windows (solo si existe powershell.exe)
+    "index_lock_viejo_s": 120,    # un index.lock más viejo que esto no es de ningún git en marcha
+    "espera_cuota_min": 60,       # sin hora de renovación en el aviso del CLI, se reanuda tras esta espera
+    "comprobar_codigo_min": 10,   # cada cuánto `vigilar` trae origin/main del laboratorio (0 apaga ese aviso)
+    "dueno": "",                  # a quién mencionar (vacío: el primero de autores_autorizados)
+}
+_lock = threading.Lock()
+
+
+def _bool(v, defecto: bool) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    if isinstance(v, str) and v.strip().lower() in ("true", "1", "si", "sí", "yes", "on", "false", "0", "no", "off", ""):
+        return v.strip().lower() in ("true", "1", "si", "sí", "yes", "on")
+    return defecto
+
+
+def _entero(v, defecto: int) -> int:
+    try:
+        return max(0, int(v))
+    except (TypeError, ValueError):
+        return defecto
+
+
+def config(cfg: dict | None) -> dict:
+    """Bloque `diagnosticos` del config.json con sus valores por defecto (valores raros → el defecto)."""
+    d = (cfg or {}).get("diagnosticos")
+    d = d if isinstance(d, dict) else {}
+    r = dict(DEFECTOS)
+    for k in ("arreglar_solos", "notificar_windows"):
+        r[k] = _bool(d.get(k, DEFECTOS[k]), DEFECTOS[k])
+    for k in ("index_lock_viejo_s", "espera_cuota_min", "comprobar_codigo_min"):
+        r[k] = _entero(d.get(k, DEFECTOS[k]), DEFECTOS[k])
+    r["dueno"] = str(d.get("dueno") or "").strip().lstrip("@")
+    return r
+
+
+def dueno(cfg: dict | None) -> str:
+    """Login del dueño a mencionar: diagnosticos.dueno o el primero de autores_autorizados."""
+    propio = config(cfg)["dueno"]
+    if propio:
+        return propio
+    autores = (cfg or {}).get("autores_autorizados") or [(cfg or {}).get("autor_autorizado") or ""]
+    return str(autores[0] if autores else "").strip().lstrip("@")
+
+
+def mencion(cfg: dict | None) -> str:
+    d = dueno(cfg)
+    return f"@{d}" if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", d or "") else ""
+
+
+# --------------------------------------------------------------------------- catálogo
+
+def _op(titulo: str, como: str, recomendada: bool = False, si_no: str = "") -> dict:
+    return {"titulo": titulo, "como": como, "recomendada": recomendada, "si_no": si_no}
+
+
+PATRON_LOCK = re.compile(r"""['"]?([^'"\n]*index\.lock)['"]?:?\s*File exists""", re.I)
+PATRONES_ERROR = (
+    re.compile(r"Failed asserting|AssertionError|assert(?:Equals|True|False)?\b.*(?:failed|!=|==)", re.I),
+    re.compile(r"\b(?:Error|Exception)\b[:!]|\berror:", re.I),
+    re.compile(r"\bFAIL(?:ED)?\b|✗|FAILURES!", re.I),
+)
+
+
+def primera_linea_error(texto: str) -> str:
+    """La línea más útil del log de la CI: la aserción que falla antes que el «FAILURES!» del resumen."""
+    lineas = [l.split("\t")[-1].strip() for l in (texto or "").splitlines()]
+    lineas = [l for l in lineas if l and not l.startswith("==")]
+    for patron in PATRONES_ERROR:
+        for l in lineas:
+            if patron.search(l):
+                return l[:240]
+    return ""
+
+
+def ruta_index_lock(texto: str) -> str:
+    m = PATRON_LOCK.search(texto or "")
+    if not m:
+        return ""
+    ruta = m.group(1).strip()
+    ruta = re.sub(r"^.*?Unable to create\s+", "", ruta, flags=re.I).strip("'\" ")
+    return ruta
+
+
+def clasificar(causa: str, texto: str = "") -> str:
+    """Caso del catálogo para la causa de un Bloqueo (y el texto de su evidencia)."""
+    c, todo = causa or "", f"{causa or ''}\n{texto or ''}"
+    if "index.lock" in todo:
+        return "index-lock"
+    if "commit_refs" in todo or c.startswith("No pude subir la rama"):
+        return "push"
+    if c.startswith("Cuota agotada"):
+        return "cuota"
+    if "PR con conflictos" in c:
+        return "conflictos"
+    if c.startswith("CI en rojo"):
+        return "ci-rojo"
+    if "rondas agotadas" in c or "sin más rondas" in c:
+        return "rondas-agotadas"
+    if c.startswith("Error de red"):
+        return "red"
+    if c.startswith("Dependencias pendientes"):
+        return "dependencias"
+    if c.startswith("Pruebas fallidas"):
+        return "pruebas"
+    return "otro"
+
+
+def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = None) -> dict:
+    """{caso, titulo, explicacion, detalle, opciones[]} para la causa de un Bloqueo. `texto`: la evidencia (log).
+    `extra`: datos que el coordinador ya conoce (p. ej. {"reanudar_en": "14:05"})."""
+    extra = extra or {}
+    caso = clasificar(causa, texto)
+    n = numero
+    detalle = ""
+    if caso == "ci-rojo":
+        detalle = primera_linea_error(texto)
+        explicacion = ("La CI del proyecto ha fallado en la PR. "
+                       + (f"El primer error del log es: `{detalle}`. " if detalle else "")
+                       + "Suele ser un fallo pequeño (una línea en una prueba) que el agente corrige con el log.")
+        opciones = [
+            _op("Reintentar con el agente", f"«Reintentar con el agente» en el panel o `reanudar {n} --desde agente`: "
+                "recibe el extracto del log de la CI.", True, "si vuelve a fallar en lo mismo, pasa a B"),
+            _op("Corregir tú la línea", f"Arregla la línea en la rama de la PR (o en el worktree), súbela y "
+                f"`reanudar {n} --desde ci`."),
+            _op("Relanzar la CI", f"Si el fallo es intermitente (red, runner), «Re-run failed jobs» en GitHub y "
+                f"`reanudar {n} --desde ci`."),
+        ]
+    elif caso == "conflictos":
+        explicacion = ("La PR choca con la rama base: alguien ha integrado antes cambios en los mismos archivos. "
+                       "Cada ciclo el coordinador prueba un merge: si sale limpio lo hace solo, sin llamar al agente. "
+                       "Esta vez el merge no es limpio (conflicto real).")
+        opciones = [
+            _op("Reintentar con el agente", f"«Reintentar con el agente» o `reanudar {n} --desde agente`: parte de la "
+                "base actualizada y recibe los archivos en conflicto y sus cambios anteriores.", True,
+                "si el resultado mezcla mal las dos versiones, pasa a B"),
+            _op("Resolver tú el conflicto", "En el worktree: `git merge origin/<base>`, resuelve, confirma y sube; "
+                f"después `reanudar {n} --desde ci`."),
+            _op("Rehacer la tarea", "Cierra la PR y vuelve a poner la tarjeta en To Do: empieza desde la base actual."),
+        ]
+    elif caso == "rondas-agotadas":
+        segunda = "sin más rondas" in causa or bool(re.search(r"por \d+\.ª vez", causa))
+        explicacion = ("La revisión entre agentes no converge: el revisor sigue encontrando hallazgos bloqueantes "
+                       "después de todas las rondas." + (" Ya pasó otra vez: más rondas no van a ayudar." if segunda else ""))
+        aceptar = _op("Aceptar el código tal cual", f"`reanudar {n} --aceptar-revision`: pasa a Review con los "
+                      "hallazgos pendientes a la vista en la PR y decides tú al revisarla.", segunda,
+                      "si algún hallazgo es grave, pasa a C")
+        agente = _op("Otra vuelta con el agente", f"`reanudar {n} --desde agente`: el agente recibe los hallazgos.",
+                     not segunda, "si vuelve a agotar las rondas, pasa a B")
+        opciones = ([aceptar] if segunda else [agente, aceptar]) + [
+            _op("Replantear la tarea", f"Divídela o concreta sus criterios (o ponle `revision:laxa`) y `reanudar {n}`.")]
+    elif caso == "index-lock":
+        ruta = ruta_index_lock(texto) or ruta_index_lock(causa)
+        detalle = ruta
+        explicacion = ("Git no pudo escribir porque existe un `index.lock`"
+                       + (f" (`{ruta}`)" if ruta else "")
+                       + ": un git anterior se cortó y dejó el cerrojo. Si es viejo (ningún git lo está usando), el "
+                       "coordinador lo retira solo y reanuda la tarea en el ciclo siguiente.")
+        opciones = [
+            _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo, se retira solo y la tarea sigue.", True,
+                "si el aviso sigue, pasa a B"),
+            _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
+                f"`reanudar {n}`."),
+        ]
+    elif caso == "push":
+        explicacion = ("El push de la rama devolvió un error (p. ej. «fatal error in commit_refs»). A menudo GitHub ya "
+                       "ha recibido la rama: el coordinador lo comprueba y, si está, sigue solo. Esta vez la rama no "
+                       "está en GitHub.")
+        opciones = [
+            _op("Reanudar", f"`reanudar {n}`: repite el push.", True, "si vuelve a fallar, pasa a B"),
+            _op("Revisar la sesión de GitHub", "`gh auth status` y permisos de escritura del repo; después "
+                f"`reanudar {n}`."),
+        ]
+    elif caso == "cuota":
+        cuando = extra.get("reanudar_en") or ""
+        explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). "
+                       + (f"La tarea se reanuda sola a las {cuando}." if cuando else
+                          "La tarea se reanuda sola cuando pase la espera configurada."))
+        opciones = [
+            _op("Esperar", "No hagas nada: se reanuda sola" + (f" a las {cuando}." if cuando else "."), True,
+                "si corre prisa, pasa a B"),
+            _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel o `agente {n} <otro>`) y `reanudar {n}`."),
+            _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado."),
+        ]
+    elif caso == "red":
+        explicacion = "GitHub o el proveedor del agente no responden (red). No es un fallo de la tarea."
+        opciones = [_op("Reanudar", f"Comprueba la conexión y `reanudar {n}`.", True)]
+    elif caso == "dependencias":
+        explicacion = "La tarea depende de otras que aún no están en Review ni cerradas."
+        opciones = [_op("Esperar a las dependencias", "Cuando estén en Review o cerradas, vuelve a ponerla en To Do "
+                        f"o `reanudar {n}`.", True)]
+    elif caso == "pruebas":
+        explicacion = "Las pruebas locales de la tarea han fallado."
+        opciones = [
+            _op("Reintentar con el agente", f"`reanudar {n} --desde agente`: recibe la salida de las pruebas.", True,
+                "si las pruebas no pueden ejecutarse (comando no encontrado), pasa a B"),
+            _op("Revisar el comando de pruebas", f"Revisa `pruebas` en el config.json y `reanudar {n}`."),
+        ]
+    else:
+        explicacion = "Fallo sin diagnóstico automático: revisa la evidencia local."
+        opciones = [
+            _op("Revisar el log y reanudar", f"Mira la evidencia y `reanudar {n}`.", True,
+                "si el fallo es del código del agente, pasa a B"),
+            _op("Reintentar con el agente", f"`reanudar {n} --desde agente`."),
+        ]
+    return {"caso": caso, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
+            "detalle": detalle, "opciones": opciones}
+
+
+TITULOS = {
+    "ci-rojo": "CI en rojo", "conflictos": "Conflictos con la rama base", "rondas-agotadas": "Rondas de revisión agotadas",
+    "index-lock": "index.lock olvidado", "push": "Error al subir la rama", "cuota": "Cuota agotada",
+    "red": "Error de red", "dependencias": "Dependencias pendientes", "pruebas": "Pruebas fallidas",
+    "otro": "Fallo sin diagnóstico automático", "bloqueo-mutuo": "Bloqueo mutuo en la cola",
+    "codigo-sin-cargar": "Coordinador con código sin cargar", "equipo-parado": "Equipo parado con tareas en To Do",
+}
+
+
+def arbol(opciones: list[dict]) -> str:
+    """Árbol de soluciones en Markdown: la recomendada primero (⭐) y, en cada una, a dónde ir si no funciona."""
+    letras = "ABCDEFG"
+    lineas = []
+    for i, o in enumerate(opciones):
+        marca = "⭐ " if o.get("recomendada") else ""
+        rec = " (recomendada)" if o.get("recomendada") else ""
+        lineas.append(f"- {marca}**{letras[i]}. {o['titulo']}**{rec}: {o['como']}")
+        if o.get("si_no"):
+            lineas.append(f"  - ↳ {o['si_no']}")
+    return "\n".join(lineas)
+
+
+def opciones_cortas(opciones: list[dict]) -> list[str]:
+    """Para el panel: «⭐ A. Reintentar con el agente: …»."""
+    letras = "ABCDEFG"
+    return [f"{'⭐ ' if o.get('recomendada') else ''}{letras[i]}. {o['titulo']}: {o['como']}"
+            for i, o in enumerate(opciones)]
+
+
+def seccion(diag: dict, cfg: dict | None) -> str:
+    """Bloque «Diagnóstico» de un comentario, con la mención al dueño."""
+    quien = mencion(cfg)
+    return (f"\n**Diagnóstico: {diag['titulo']}**{(' · ' + quien) if quien else ''}\n\n{diag['explicacion']}\n\n"
+            f"**Qué hacer** (árbol de soluciones):\n{arbol(diag['opciones'])}\n")
+
+
+def huella(*partes) -> str:
+    """Identifica la causa de un aviso: el mismo valor → no se repite el comentario."""
+    texto = "|".join(str(p or "") for p in partes)
+    texto = re.sub(r"\(\d{4}-\d\d-\d\dT[\d:]+\)", "", texto)  # marcas de tiempo
+    return hashlib.sha1(texto.encode("utf-8")).hexdigest()[:16]
+
+
+def comentario_arreglo(caso: str, hecho: str, cfg: dict | None, numero: int) -> str:
+    """Comentario de un arreglo automático: qué pasó, qué se ha hecho y qué hacer si algo no cuadra."""
+    quien = mencion(cfg)
+    return (f"**Arreglado solo 🔧 — {TITULOS.get(caso, caso)}**{(' · ' + quien) if quien else ''}\n\n{hecho}\n\n"
+            "**Si algo no cuadra** (árbol de soluciones):\n" + arbol([
+                _op("No hacer nada", "La tarea sigue sola; la verás en Review como siempre.", True,
+                    "si el resultado no es el esperado, pasa a B"),
+                _op("Repetir con el agente", f"`reanudar {numero} --desde agente`."),
+            ]) + "\n")
+
+
+# --------------------------------------------------------------------------- cuota
+
+PATRON_EPOCH = re.compile(r"\|(\d{10})\b")
+PATRON_EN = re.compile(r"(?:try again|retry|resets?|renew\w*)\s+in\s+(\d+)\s*(s|sec\w*|m|min\w*|h|hours?)\b", re.I)
+
+
+def hora_cuota(texto: str, ahora_ts: float, espera_min: int) -> float:
+    """Momento (epoch) en que se reanuda una tarea sin cuota: la hora que da el CLI («…|1700000000» de Claude,
+    «try again in 2 hours»…) si es futura; si no, ahora + espera_min."""
+    for m in reversed(list(PATRON_EPOCH.finditer(texto or ""))):
+        ts = float(m.group(1))
+        if ahora_ts < ts < ahora_ts + 7 * 86400:
+            return ts + 60  # un minuto de margen
+    m = PATRON_EN.search(texto or "")
+    if m:
+        n, u = int(m.group(1)), m.group(2).lower()
+        seg = n * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1)
+        return ahora_ts + seg + 60
+    return ahora_ts + max(1, espera_min) * 60
+
+
+def hora_local(ts: float) -> str:
+    return time.strftime("%H:%M", time.localtime(ts)) if time.localtime(ts)[:3] == time.localtime()[:3] \
+        else time.strftime("%d/%m %H:%M", time.localtime(ts))
+
+
+# --------------------------------------------------------------------------- index.lock
+
+def lock_viejo(ruta: str | Path, umbral_s: int, ahora_ts: float | None = None) -> bool | None:
+    """True si el index.lock existe y es más viejo que el umbral; False si es reciente; None si ya no existe."""
+    p = Path(ruta)
+    try:
+        edad = (ahora_ts or time.time()) - p.stat().st_mtime
+    except OSError:
+        return None
+    return edad >= umbral_s
+
+
+# --------------------------------------------------------------------------- bloqueo mutuo
+
+def bloqueos_mutuos(en_cola: dict, pausadas: dict) -> list[dict]:
+    """Tarjetas en cola 🟡 que esperan (directamente o en cadena) a una tarea en pausa.
+    en_cola: {"N": {"tras": M, "texto": …}}; pausadas: {numero: {"causa", "recuperacion"}}.
+    → [{"raiz": M, "causa", "recuperacion", "esperan": [N…]}], la raíz es la tarea en pausa que hay que resolver."""
+    grupos: dict[int, dict] = {}
+    for clave, info in en_cola.items():
+        try:
+            n = int(clave)
+        except (TypeError, ValueError):
+            continue
+        t, vistos = (info or {}).get("tras"), {n}
+        while isinstance(t, int) and t not in pausadas and str(t) in en_cola and t not in vistos:
+            vistos.add(t)
+            t = (en_cola[str(t)] or {}).get("tras")
+        if isinstance(t, int) and t in pausadas:
+            g = grupos.setdefault(t, {"raiz": t, "causa": (pausadas[t] or {}).get("causa") or "",
+                                      "recuperacion": (pausadas[t] or {}).get("recuperacion") or "", "esperan": []})
+            g["esperan"].append(n)
+    for g in grupos.values():
+        g["esperan"].sort()
+    return sorted(grupos.values(), key=lambda g: g["raiz"])
+
+
+def opciones_mutuo(g: dict) -> list[dict]:
+    r, esperan = g["raiz"], ", ".join(f"#{x}" for x in g["esperan"])
+    return [
+        _op(f"Primero, desbloquea #{r} (tarea raíz)", (g.get("recuperacion") or f"`reanudar {r}`")
+            + f" Cuando su PR se integre, {esperan} arranca(n) solas.", True, "si #%d no va a salir adelante, pasa a C" % r),
+        _op("Arrancar sin esperar", f"Si {esperan} no depende(n) de verdad de #{r}, ponle(s) la etiqueta `orden:libre` "
+            "(puede chocar al integrar)."),
+        _op(f"Descartar #{r}", f"Cierra su PR (y su tarjeta): {esperan} sale(n) de la cola en la vuelta siguiente."),
+    ]
+
+
+def aviso_mutuo(g: dict, repo: str = "") -> dict:
+    esperan = ", ".join(f"#{x}" for x in g["esperan"])
+    return {"id": f"bloqueo-mutuo:{g['raiz']}", "caso": "bloqueo-mutuo", "nivel": "alta", "numero": g["raiz"],
+            "texto": f"Bloqueo mutuo: {esperan} espera(n) en cola 🟡 tras #{g['raiz']}, que está en pausa "
+                     f"({(g.get('causa') or '')[:120]}). Primera acción: desbloquea #{g['raiz']}",
+            "opciones": opciones_cortas(opciones_mutuo(g)), "huella": huella("mutuo", g["raiz"], g["causa"], esperan)}
+
+
+def comentario_mutuo(g: dict, n: int, cfg: dict | None) -> str:
+    quien = mencion(cfg)
+    return (f"**Esta tarjeta espera a una tarea en pausa (bloqueo mutuo) ⛓**{(' · ' + quien) if quien else ''}\n\n"
+            f"#{n} está en cola 🟡 tras #{g['raiz']}, pero #{g['raiz']} está en pausa: "
+            f"{g.get('causa') or '(sin causa)'}. Nadie avanza hasta que se resuelva #{g['raiz']}.\n\n"
+            f"**Qué hacer** (árbol de soluciones):\n{arbol(opciones_mutuo(g))}\n")
+
+
+# --------------------------------------------------------------------------- código sin cargar
+
+def _git(git_bin: list[str], lab: Path, *args, timeout: int = 60) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(list(git_bin) + ["-C", str(lab), *args], capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(args, 1, "", str(e))
+
+
+def sha_codigo(lab: Path, git_bin: list[str] | None = None) -> str:
+    """Commit del código que este proceso ha cargado (HEAD del laboratorio al arrancar); vacío si no es un repo."""
+    r = _git(git_bin or ["git"], lab, "rev-parse", "--verify", "-q", "HEAD^{commit}", timeout=20)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def estado_codigo(lab: Path, sha_arranque: str, git_bin: list[str] | None = None, traer: bool = False,
+                  rama: str = "main") -> dict | None:
+    """Aviso si origin/<rama> tiene commits que el código cargado al arrancar no incluye (None si está al día o no se
+    puede saber). Con `traer`, primero `git fetch origin <rama>`."""
+    git_bin = git_bin or ["git"]
+    if not sha_arranque:
+        return None
+    if traer:
+        _git(git_bin, lab, "fetch", "-q", "origin", rama)
+    r = _git(git_bin, lab, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{rama}^{{commit}}", timeout=20)
+    remoto = r.stdout.strip()
+    if r.returncode != 0 or not remoto:
+        return None
+    if remoto == sha_arranque or _git(git_bin, lab, "merge-base", "--is-ancestor", remoto, sha_arranque).returncode == 0:
+        return None
+    head = sha_codigo(lab, git_bin)
+    con_pull = bool(head) and _git(git_bin, lab, "merge-base", "--is-ancestor", remoto, head).returncode == 0
+    if con_pull:
+        texto = (f"El coordinador sigue con el código de {sha_arranque[:10]} aunque ya has traído origin/{rama} "
+                 f"({remoto[:10]}): reinícialo para cargarlo")
+        ops = [_op("Reiniciar el equipo", "Panel: «Parar» y «Arrancar» (o `parar` y otra vez `vigilar`).", True)]
+    else:
+        texto = (f"origin/{rama} ({remoto[:10]}) es más nuevo que el código con el que arrancó el coordinador "
+                 f"({sha_arranque[:10]}): falta `git pull` y reiniciar")
+        ops = [_op("Traer el código y reiniciar", "`git pull` en el laboratorio; después «Parar» y «Arrancar» en el "
+                   "panel (o `parar` y `vigilar`).", True, "si `git pull` choca con cambios locales, pasa a B"),
+               _op("Revisar los cambios locales", "`git status` en el laboratorio: confirma o aparta lo tuyo y repite A.")]
+    return {"id": "codigo-sin-cargar", "caso": "codigo-sin-cargar", "nivel": "alta", "texto": texto,
+            "opciones": opciones_cortas(ops), "huella": huella("codigo", remoto, con_pull)}
+
+
+# --------------------------------------------------------------------------- equipo parado
+
+def aviso_parado(en_todo: list[int], motivo: str, opciones: list[dict] | None = None) -> dict | None:
+    """Tareas en To Do que nadie recoge. `motivo`: «el coordinador está parado», «su agente está desactivado»…"""
+    if not en_todo:
+        return None
+    lista = ", ".join(f"#{n}" for n in sorted(en_todo)[:8]) + ("…" if len(en_todo) > 8 else "")
+    ops = opciones or [_op("Arrancar el equipo", "Botón «Arrancar equipo» del panel (o `vigilar`).", True,
+                           "si arranca y se vuelve a parar, mira estado/vigilar.log")]
+    return {"id": "equipo-parado", "caso": "equipo-parado", "nivel": "alta",
+            "texto": f"Equipo parado: {len(en_todo)} tarea(s) en To Do ({lista}) y nadie las recoge: {motivo}",
+            "opciones": opciones_cortas(ops), "huella": huella("parado", motivo, lista)}
+
+
+def opciones_agente_inactivo() -> list[dict]:
+    return [_op("Cambiar el agente de la tarjeta", "Desplegable «Agente» del panel (o `agente N <otro>`).", True),
+            _op("Reactivar el agente", "`\"activo\": true` en agentes del config.json (o equipo.json).")]
+
+
+# --------------------------------------------------------------------------- memoria, avisos y notificación
+
+def _leer(p: Path) -> dict:
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _escribir(p: Path, d: dict) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def ya_avisado(estado: Path, clave: str, h: str) -> bool:
+    with _lock:
+        return (_leer(estado / MEMORIA).get(clave) or "") == h
+
+
+def recordar(estado: Path, clave: str, h: str | None) -> None:
+    """Guarda la huella del último comentario de `clave` (None la olvida)."""
+    with _lock:
+        d = _leer(estado / MEMORIA)
+        if h is None:
+            d.pop(clave, None)
+        else:
+            d[clave] = h
+        _escribir(estado / MEMORIA, d)
+
+
+def leer_avisos(estado: Path) -> list[dict]:
+    av = _leer(estado / AVISOS).get("avisos")
+    return [a for a in av if isinstance(a, dict)] if isinstance(av, list) else []
+
+
+def guardar_avisos(estado: Path, avisos: list[dict]) -> list[dict]:
+    """Reescribe los avisos vigentes y devuelve los nuevos (o con causa distinta): solo esos se notifican."""
+    with _lock:
+        previos = {a.get("id"): a.get("huella") for a in leer_avisos(estado)}
+        _escribir(estado / AVISOS, {"avisos": avisos, "actualizado": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    return [a for a in avisos if previos.get(a.get("id")) != a.get("huella")]
+
+
+def notificar(titulo: str, texto: str, cfg: dict | None = None) -> bool:
+    """Globo de notificación de Windows (también desde WSL). Solo se intenta si existe `powershell.exe`; si no, o si
+    falla al lanzarlo, devuelve False sin error. EQUIPO_IA_NOTIFICAR=0 lo apaga (el ensayo)."""
+    if os.environ.get("EQUIPO_IA_NOTIFICAR", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if cfg is not None and not config(cfg)["notificar_windows"]:
+        return False
+    ps = shutil.which("powershell.exe")
+    if not ps:
+        return False
+
+    def lit(s: str) -> str:  # literal de PowerShell entre comillas simples
+        return "'" + re.sub(r"\s+", " ", s or "")[:240].replace("'", "''") + "'"
+    script = ("Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; "
+              "$n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; "
+              f"$n.Visible = $true; $n.ShowBalloonTip(10000, {lit(titulo)}, {lit(texto)}, 'Info'); "
+              "Start-Sleep -Seconds 11; $n.Dispose()")
+    kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], **kwargs)
+    except (OSError, ValueError):
+        return False
+    return True

@@ -46,6 +46,7 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
+import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
 PROYECTO = os.environ.get("EQUIPO_IA_PROYECTO") or None
@@ -90,6 +91,11 @@ PROGRESO_PATH = ESTADO / "progreso.json"   # progreso en directo de las tareas e
 AGENTES_LOGS = ESTADO / "agentes"          # issue-N.log: salida del agente mientras se ejecuta
 WORKTREES = PD / "worktrees"
 IS_WIN = os.name == "nt"
+# Código del laboratorio que este proceso ha cargado (#58): si origin/main trae commits que no incluye, aviso
+# «código sin cargar» (falta `git pull` y reiniciar). Se fija al arrancar el proceso; reiniciar lo renueva.
+CODIGO_ARRANQUE = ""
+_codigo_revisado = 0.0  # última vez que `vigilar` trajo origin/main del laboratorio
+VIGILANDO = False       # `vigilar` trae origin/main cada diagnosticos.comprobar_codigo_min; `una-vez` no usa la red
 
 # Pasos en orden. `paso` en el registro guarda el último paso COMPLETADO.
 PASOS = ["reservada", "worktree", "agente", "verificada", "commit", "push", "pr", "ci", "revision-agentes", "review"]
@@ -2676,14 +2682,159 @@ class Procesador:
         if agente and not b.anotada and self.cfg["agentes"].get(agente, {}).get("proveedor") == "ollama" \
                 and any(c in b.causa for c in CAUSAS_DE_CALIDAD):
             anotar_leccion_pendiente(agente, numero, b.causa, str(ev))
+        # #58: diagnóstico en lenguaje claro con árbol de soluciones; sin cuota, reanudación programada
+        texto_ev = self._texto_evidencia(b)
+        extra: dict = {}
+        if f and D.clasificar(b.causa, texto_ev) == "cuota" and D.config(self.cfg)["arreglar_solos"]:
+            cuando = D.hora_cuota(texto_ev, time.time(), D.config(self.cfg)["espera_cuota_min"])
+            t = json.loads(f["tiempos"] or "{}")
+            t["reanudar_en"] = round(cuando)
+            actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+            extra["reanudar_en"] = D.hora_local(cuando)
+            log(f"#{numero}: sin cuota; la reanudo sola a las {extra['reanudar_en']}")
+        diag = D.diagnosticar(b.causa, numero, texto_ev, extra)
+        h = D.huella(diag["caso"], b.causa, diag["detalle"])
+        clave = f"issue-{numero}"
         try:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
+            if D.ya_avisado(ESTADO, clave, h):  # misma causa que el último aviso: no se repite el comentario
+                log(f"#{numero}: misma causa que el aviso anterior; no repito el comentario")
+                return
             self.gh.comentar(numero, f"**Tarea en pausa — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
                                      f"- Recuperación: {b.recuperacion}\n- Evidencia local: `{ev}`\n"
                                      + (f"- Cambios conservados en: `{wt}`\n" if wt else "")
+                                     + D.seccion(diag, self.cfg)
                                      + (f"\nHistorial de intentos:\n{publicable(b.historial)}\n" if b.historial else ""))
+            D.recordar(ESTADO, clave, h)
+            rec = next((o for o in diag["opciones"] if o.get("recomendada")), diag["opciones"][0])
+            D.notificar(f"Equipo IA · #{numero} en pausa: {diag['titulo']}", f"Recomendado: {rec['titulo']}", self.cfg)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
+
+    @staticmethod
+    def _texto_evidencia(b: Bloqueo) -> str:
+        """Evidencia de un Bloqueo para el diagnóstico: el log al que apunta («Log: ruta») o el propio texto."""
+        m = re.search(r"Log: (.+)", b.evidencia or "")  # la ruta puede llevar espacios («30 Proyectos»)
+        if m and Path(m.group(1).strip()).is_file():
+            try:
+                return Path(m.group(1).strip()).read_text(encoding="utf-8", errors="replace")[-20000:]
+            except OSError:
+                pass
+        return f"{b.evidencia or ''}\n{b.causa}"
+
+    def _avisar_arreglo(self, numero: int, caso: str, hecho: str) -> None:
+        """Comentario «Arreglado solo» (con mención y opciones), sin repetirlo si ya se publicó el mismo."""
+        h = D.huella("arreglo", caso, hecho)
+        clave = f"issue-{numero}"
+        if D.ya_avisado(ESTADO, clave, h):
+            return
+        try:
+            self.gh.comentar(numero, D.comentario_arreglo(caso, hecho, self.cfg, numero))
+            D.recordar(ESTADO, clave, h)
+        except Exception as e:  # noqa: BLE001 — el arreglo ya está hecho; el aviso es informativo
+            log(f"#{numero}: no pude comentar el arreglo automático ({_corto(str(e), 160)})")
+
+    def _reanudar_solo(self, con, numero: int, **campos) -> None:
+        """Como `reanudar N`, desde el propio coordinador tras un arreglo automático."""
+        actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
+        self.cola.desbloquear(numero)
+
+    # ---- #58: arreglos automáticos de los casos seguros (al empezar cada ciclo)
+    def arreglos_automaticos(self, con, resumen: dict) -> None:
+        """Tareas en pausa por un caso seguro y conocido: se arreglan y se reanudan solas. Conflictos con un merge
+        limpio (sin llamar al agente), index.lock viejo, cuota renovada. El resto se queda con su diagnóstico."""
+        dc = D.config(self.cfg)
+        if not dc["arreglar_solos"]:
+            return
+        filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='bloqueada'", (self.repo,)).fetchall()
+        traido = False
+        for f in filas:
+            n, causa = f["issue"], f["causa"] or ""
+            t = json.loads(f["tiempos"] or "{}")
+            caso = D.clasificar(causa)
+            try:
+                if caso == "cuota" and t.get("reanudar_en"):
+                    if time.time() < float(t["reanudar_en"]):
+                        continue
+                    t.pop("reanudar_en", None)
+                    self._reanudar_solo(con, n, tiempos=json.dumps(t))
+                    log(f"#{n}: la cuota ya se ha renovado; reanudo la tarea")
+                    self._avisar_arreglo(n, "cuota", "Ha pasado la hora de renovación de la cuota: la tarea se ha "
+                                                    "reanudado sola con el mismo agente.")
+                    resumen.setdefault("reanudadas_solas", []).append(n)
+                elif caso == "index-lock":
+                    ruta = D.ruta_index_lock(causa)
+                    if not ruta:
+                        continue  # sin la ruta del cerrojo no se toca nada: decide Óscar con el diagnóstico
+                    viejo = D.lock_viejo(ruta, dc["index_lock_viejo_s"])
+                    if viejo is False:
+                        continue  # reciente: puede ser de un git en marcha; se mira en el ciclo siguiente
+                    hecho = "Ya no había ningún `index.lock`"
+                    if viejo:
+                        Path(ruta).unlink(missing_ok=True)
+                        hecho = f"Había un `index.lock` viejo (`{ruta}`) que ningún git usaba: lo he retirado"
+                    log(f"#{n}: {hecho}; reanudo la tarea")
+                    self._reanudar_solo(con, n)
+                    self._avisar_arreglo(n, "index-lock", hecho + " y la tarea se ha reanudado.")
+                    resumen.setdefault("reanudadas_solas", []).append(n)
+                elif caso == "conflictos" and t.get("conflicto") and f["pr_numero"] and f["rama"]:
+                    if not traido:
+                        with self.git_lock:
+                            self.git.run("fetch", "origin", "--prune")
+                        traido = True
+                    if self._merge_limpio(con, f, t):
+                        resumen.setdefault("reanudadas_solas", []).append(n)
+            except Exception as e:  # noqa: BLE001 — un arreglo que falla deja la tarea en pausa, nunca para el ciclo
+                log(f"#{n}: no pude aplicar el arreglo automático ({_corto(str(e), 200)}); sigue en pausa")
+
+    def _merge_limpio(self, con, f, t: dict) -> bool:
+        """PR con conflictos: si `merge-tree` dice que el merge de origin/<base> en la rama es limpio, se hace en el
+        worktree, se sube y la tarea sigue desde la CI o la revisión, sin llamar al agente. Si no, no toca nada."""
+        n, rama, wt = f["issue"], f["rama"], Path(f["worktree"]) if f["worktree"] else None
+        base = (t.get("conflicto") or {}).get("base") or f["rama_base"] or self.git.rama_por_defecto()
+        r = ejecutar(self.cfg["git_bin"] + ["merge-tree", "--write-tree", "--no-messages", f"origin/{base}",
+                                            f"origin/{rama}"], cwd=self.git.clon, timeout=120)
+        if r.returncode != 0 or not wt or not wt.exists() or self._sucio(wt):
+            return False  # conflicto real (o no calculable, o trabajo sin confirmar): decide Óscar
+        self.git.run("fetch", "origin", rama, base, cwd=wt)
+        if ejecutar(self.cfg["git_bin"] + ["merge-base", "--is-ancestor", "HEAD", f"origin/{rama}"], cwd=wt,
+                    timeout=120).returncode != 0:
+            return False  # commits locales que la PR no tiene: no se descartan
+        self.git.run("reset", "--hard", f"origin/{rama}", cwd=wt)  # el worktree igual que la PR
+        try:
+            self.git.run("merge", "--no-edit", f"origin/{base}", cwd=wt)
+        except RuntimeError:
+            self.git.run("merge", "--abort", cwd=wt, comprobar=False)
+            return False
+        self._subir(n, wt, rama)
+        t = json.loads(obtener(con, self.repo, n)["tiempos"] or "{}")
+        for k in ("conflicto", "ci_fallo", "forzar_push"):
+            t.pop(k, None)
+        paso = "pr" if paso_hecho(f, "pr") else f["paso"]
+        self._reanudar_solo(con, n, paso=paso, tiempos=json.dumps(t))
+        log(f"#{n}: los conflictos con {base} se resuelven con un merge limpio; hecho y subido sin llamar al agente")
+        self._avisar_arreglo(n, "conflictos", f"La PR #{f['pr_numero']} chocaba con `{base}`, pero el merge de "
+                                              f"`{base}` en `{rama}` sale limpio: lo he hecho y subido sin llamar al "
+                                              "agente. La tarea sigue desde la CI y la revisión.")
+        return True
+
+    def _subir(self, numero: int, wt: Path, rama: str, forzar: bool = False) -> None:
+        """Push de la rama. Si git devuelve error (p. ej. «fatal error in commit_refs») pero GitHub ya tiene
+        nuestro commit, se sigue (#58) con un aviso en la issue; si no, Bloqueo con diagnóstico."""
+        try:
+            self.git.run("push", "-u", *(["--force-with-lease"] if forzar else []), "origin", f"{rama}:{rama}", cwd=wt)
+            return
+        except RuntimeError as e:
+            error = str(e)
+        head = self.git.run("rev-parse", "HEAD", cwd=wt)
+        remoto = (self.git.run("ls-remote", "--heads", "origin", rama, cwd=wt, comprobar=False).split() or [""])[0]
+        if remoto != head or not D.config(self.cfg)["arreglar_solos"]:
+            error = redactar(error)
+            raise Bloqueo(f"No pude subir la rama {rama}: {_corto(error, 300)}",
+                          f"Comprueba la sesión de GitHub (`gh auth status`) y ejecuta `reanudar {numero}`.", error[-1500:])
+        log(f"#{numero}: el push devolvió error, pero la rama {rama} ya está en GitHub ({head[:10]}); sigo")
+        self._avisar_arreglo(numero, "push", f"El push de `{rama}` devolvió un error (`{_corto(redactar(error), 160)}`), "
+                                             f"pero GitHub ya tiene la rama en `{head[:10]}`: la tarea ha seguido.")
 
     # ---- reintento y escalado automáticos cuando el junior falla la tarea (escalar_fallos)
     def _senior_disponible(self, agente: str) -> str | None:
@@ -3057,7 +3208,7 @@ class Procesador:
             self._paso(numero, "push", lim_git)
             t0 = time.time()
             forzar = bool(json.loads(f["tiempos"] or "{}").get("forzar_push"))
-            self.git.run("push", "-u", *(["--force-with-lease"] if forzar else []), "origin", f"{rama}:{rama}", cwd=wt)
+            self._subir(numero, wt, rama, forzar)  # error del push con la rama ya en GitHub → sigue (#58)
             if forzar:
                 tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
                 tiempos.pop("forzar_push", None)
@@ -3084,7 +3235,7 @@ class Procesador:
             self._paso(numero, "ci", self.cfg["ci"].get("timeout_s", 2400))
             t0 = time.time()
             self.traer_rama_remota(numero, wt, rama)
-            self.git.run("push", "origin", f"{rama}:{rama}", cwd=wt)  # una corrección confirmada y aún sin subir
+            self._subir(numero, wt, rama)  # una corrección confirmada y aún sin subir
             self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, base)
             self._marcar(con, numero, "ci", t0)
 
@@ -4148,6 +4299,49 @@ def guardar_cola_solapes(d: dict) -> None:
     os.replace(tmp, COLA_SOLAPES_PATH)
 
 
+def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen: dict) -> None:
+    """#58: avisos que no son de una sola tarea, en estado/avisos.json (los muestra el panel). Se reescriben en cada
+    ciclo: un aviso desaparece cuando desaparece su causa. Los nuevos se anotan en el log y se notifican.
+    - código sin cargar: origin/main del laboratorio trae commits que este proceso no ha cargado;
+    - bloqueo mutuo: tarjetas en cola 🟡 tras una tarea en pausa (comentario en cada una, con la raíz primero);
+    - agente desactivado: tarjetas de To Do que nadie recoge porque su agente no está activo."""
+    global _codigo_revisado
+    dc = D.config(cfg)
+    avisos: list[dict] = []
+    if dc["comprobar_codigo_min"] > 0:  # 0 apaga el aviso de código sin cargar
+        traer = VIGILANDO and time.time() - _codigo_revisado >= dc["comprobar_codigo_min"] * 60
+        if traer:
+            _codigo_revisado = time.time()
+        a = D.estado_codigo(LAB, CODIGO_ARRANQUE, cfg["git_bin"], traer)
+        if a:
+            avisos.append(a)
+    if en_cola:
+        pausadas = {f["issue"]: {"causa": f["causa"] or "", "recuperacion": f["recuperacion"] or ""}
+                    for f in con.execute("SELECT * FROM tareas WHERE repo=? AND estado='bloqueada'", (cfg["repo"],))}
+        for it in getattr(proc.cola, "items", None) or []:
+            if it.get("bloqueo") and (it.get("repo") or "").lower() == cfg["repo"].lower() \
+                    and it["numero"] not in pausadas:
+                pausadas[it["numero"]] = {"causa": it["bloqueo"], "recuperacion": ""}
+        for g in D.bloqueos_mutuos(en_cola, pausadas):
+            avisos.append(D.aviso_mutuo(g))
+            resumen.setdefault("bloqueo_mutuo", []).append(g["raiz"])
+            h = D.huella("mutuo", g["raiz"], g["causa"])
+            for n in g["esperan"]:
+                if D.ya_avisado(ESTADO, f"mutuo-{n}", h):
+                    continue
+                try:
+                    proc.gh.comentar(n, D.comentario_mutuo(g, n, cfg))
+                    D.recordar(ESTADO, f"mutuo-{n}", h)
+                except Exception as e:  # noqa: BLE001 — se reintenta en el ciclo siguiente
+                    log(f"#{n}: no pude comentar el bloqueo mutuo ({_corto(str(e), 160)})")
+    if resumen.get("agente_no_disponible"):
+        a = D.aviso_parado(resumen["agente_no_disponible"], "su agente está desactivado", D.opciones_agente_inactivo())
+        avisos.append({**a, "id": "agente-inactivo"})
+    for a in D.guardar_avisos(ESTADO, avisos):
+        log(f"⚠ {D.TITULOS.get(a['caso'], 'Aviso')}: {a['texto']}")
+        D.notificar(f"Equipo IA · {D.TITULOS.get(a['caso'], 'Aviso')}", a["texto"], cfg)
+
+
 def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
     proc = Procesador(cfg, detener_tras)
     cola = proc.cola
@@ -4174,6 +4368,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     sincronizar_agentes_cfg(cfg)
     con = db()
     resumen: dict[str, list[int]] = {}
+    proc.arreglos_automaticos(con, resumen)  # #58: casos seguros (merge limpio, index.lock viejo, cuota renovada)
     candidatos: list[dict] = []
     vistos: set[int] = set()
     # Varias tarjetas en To Do: con el tablero y solapes.respetar, primero se ponen al día las PR si se ha integrado
@@ -4277,6 +4472,10 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             issue["_tras_solape"] = True  # esperó a otra PR: parte del main actual, no de un commit base viejo
             log(f"#{n}: ya no comparte archivos con trabajo abierto; sale de la cola y arranca desde el main actual")
         seleccion.append((issue, agente))
+    try:
+        avisos_del_equipo(cfg, proc, con, {k: v for k, v in en_cola.items() if int(k) in vistos}, resumen)
+    except Exception as e:  # noqa: BLE001 — los avisos nunca paran el ciclo
+        log(f"Avisos del equipo: no pude calcularlos ({_corto(str(e), 200)})")
     con.close()
     if respetar:  # solo las que siguen en To Do: una tarjeta que Óscar ha sacado de la cola no se recuerda
         guardar_cola_solapes({k: v for k, v in en_cola.items() if int(k) in vistos})
@@ -4597,7 +4796,9 @@ def cmd_una_vez(a) -> None:
 
 
 def cmd_vigilar(_a) -> None:
+    global VIGILANDO
     cfg = cargar_config()
+    VIGILANDO = True  # trae origin/main del laboratorio de vez en cuando para el aviso de código sin cargar
     STOP_PATH.unlink(missing_ok=True)
     with cerrojo_coordinador():
         log(f"Vigilando {cfg['repo']} cada {cfg['intervalo_consulta_s']} s (python coordinador.py parar para detener)")
@@ -4788,6 +4989,9 @@ def main() -> None:
     a = p.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if a.cmd in ("vigilar", "una-vez"):
+        global CODIGO_ARRANQUE
+        CODIGO_ARRANQUE = D.sha_codigo(LAB)  # el código que este proceso ha cargado (aviso de código sin cargar)
     a.f(a)
 
 
