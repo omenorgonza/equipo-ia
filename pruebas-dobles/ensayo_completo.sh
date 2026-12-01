@@ -550,6 +550,25 @@ assert campos["Estado"] == "To Do" and "3 rondas agotadas" in b and "Falta la ex
 assert f"reanudar {n} --desde agente" in b and len(com) == 3 and pr["draft"], (b, com)
 assert "(agota" not in lecciones("claude"), "lección de un hallazgo sin corregir"
 PY
+python3 equipo.py demo reanudar "$N" > /dev/null
+python3 equipo.py demo una-vez > "$S.rev-agota2.log" 2>&1 || true
+comprobar_rev "$N" "rondas agotadas por segunda vez: Bloqueo sin «Reintentar con el agente» y con las tres opciones" <<'PY' || cat "$S.rev-agota2.log"
+from revlib import *
+import panel as P
+b = campos.get("Bloqueo") or ""
+assert campos["Estado"] == "To Do" and "rondas agotadas por 2.ª vez" in b and "Falta la explicación (agota, ronda 3)" in b, campos
+assert f"reanudar {n} --desde agente" not in b and "1)" in b and "2)" in b and "3)" in b, b
+assert f"reanudar {n} --aceptar-revision" in b and "revision:laxa" in b, b
+assert P.sin_reintento(b), b
+assert len(com) == 6, com   # 3 rondas en cada ciclo, sin más
+PY
+python3 equipo.py demo reanudar "$N" --aceptar-revision > /dev/null
+python3 equipo.py demo una-vez > "$S.rev-agota3.log" 2>&1 || true
+comprobar_rev "$N" "--aceptar-revision: Óscar acepta el código tal cual y pasa a Testing / Review sin más rondas" <<'PY' || cat "$S.rev-agota3.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(com) == 6 and "aceptada por Óscar" in pr["body"] and not pr["draft"], (com, pr["body"])
+PY
 
 for GUION in edita intenta ilegible; do
   N=$(nueva_rev "rev-$GUION" local "$GUION" ci)
@@ -633,6 +652,96 @@ pe = C.prompt_revisor(1, "t", {"objetivo": "", "archivos": ["a"], "criterios": "
 assert "como_reproducir" not in pe and "deja sin\nprobar lo que la tarea exige" in pe, pe
 PY
 
+python3 - <<'PY' && ok "revisión que converge (#71): carreras y transitorios menores, ronda 3 solo por criterios, laxa y crecimiento" || mal "revisión que converge: reglas"
+import copy, json
+import coordinador as C
+import panel as P
+assert C.normalizar_criterio(" Laxa ") == "laxa" and C.REVISION_DEFECTO["crecimiento_max"] == 50
+assert json.load(open("config.example.json"))["revision"]["crecimiento_max"] == 50
+crit = C.lista_criterios("- existe docs/a.md\n- [ ] el panel muestra la fecha\n2) `revision:laxa` relaja la revisión\n")
+assert crit == ["existe docs/a.md", "el panel muestra la fecha", "revision:laxa relaja la revisión"], crit
+def b(**k):
+    h = {"gravedad": "bloqueante", "archivo": "a.py", "detalle": "falla", "como_reproducir": "pasos"}
+    h.update(k)  # los argumentos sustituyen a los valores por defecto
+    return h
+# 1) Carreras y fallos transitorios con como_reproducir: menores con la nota, en cualquier ronda y criterio no estricto.
+carreras = [b(detalle="Otro proceso puede escribir entre la lectura y la escritura"),
+            b(como_reproducir="Haz que el coordinador mueva la tarjeta justo entre la última lectura y t.mover"),
+            b(detalle="Un fallo transitorio de GitHub deja la PR sin actualizar"),
+            b(detalle="Condición de carrera al guardar"), b(detalle="Si se interrumpe a mitad del ciclo, se pierde")]
+for tipo, n in (("cambios", 1), ("regresiones", 2)):
+    r = C.aplicar_criterio(copy.deepcopy(carreras), "normal", tipo, {"a.py"}, n, crit)
+    assert all(x["gravedad"] == "menor" and x["rebajado"] == C.REBAJA_CARRERA for x in r), r
+assert C.aplicar_criterio(copy.deepcopy(carreras), "estricto", "cambios", set(), 1, crit) == carreras
+assert "carrera" in C.linea_hallazgo(C.aplicar_criterio([carreras[0]], "normal", "cambios", set())[0])
+assert not C.es_carrera(b(detalle="El título no explica qué hace"))
+# «carrera» con otro significado no es una carrera entre procesos: el criterio incumplido sigue bloqueando (laxa).
+prof = b(detalle="La carrera profesional se pierde al guardar y volver a abrir el formulario", clase="criterio",
+         criterio="El formulario guarda la carrera profesional",
+         como_reproducir="Rellena la carrera profesional, guarda y vuelve a abrir el formulario: está vacía")
+assert not C.es_carrera(prof), prof
+r = C.aplicar_criterio([dict(prof)], "laxa", "cambios", set(), 1,
+                       C.lista_criterios("- El formulario guarda la carrera profesional"))
+assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
+# «justo antes de guardar» con un solo usuario no es una carrera: el criterio incumplido sigue bloqueando (laxa).
+res = b(detalle="No aparece el resumen", clase="criterio", criterio="El formulario muestra un resumen antes de guardar",
+        como_reproducir="Rellena el formulario y pulsa Continuar: justo antes de guardar no aparece el resumen")
+assert not C.es_carrera(res), res
+r = C.aplicar_criterio([dict(res)], "laxa", "cambios", set(), 1,
+                       C.lista_criterios("- El formulario muestra un resumen antes de guardar"))
+assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
+# 2) Ronda 3: solo bloquea lo que cita un criterio (por texto, fragmento o número); la intensiva, no.
+r3 = [b(relacion="pendiente"), b(relacion="pendiente", criterio="existe docs/a.md"),
+      b(relacion="pendiente", criterio="2"), b(relacion="pendiente", criterio="criterio 7"),
+      b(relacion="pendiente", criterio="el panel muestra"), b(relacion="pendiente", criterio="otro criterio inventado")]
+r = C.aplicar_criterio(copy.deepcopy(r3), "normal", "regresiones", {"a.py"}, 3, crit)
+assert [x["gravedad"] for x in r] == ["menor", "bloqueante", "bloqueante", "menor", "bloqueante", "menor"], r
+assert r[0]["rebajado"] == C.REBAJA_RONDA3, r
+r = C.aplicar_criterio(copy.deepcopy(r3), "normal", "regresiones", {"a.py"}, 2, crit)
+assert all(x["gravedad"] == "bloqueante" for x in r), r                      # en la ronda 2 todavía no
+assert C.aplicar_criterio([b()], "normal", "intensiva", set(), 3, crit)[0]["gravedad"] == "bloqueante"
+# 3) Laxa: solo criterios citados y seguridad (también por la etiqueta revision:laxa de la issue).
+lx = [b(clase="uso"), b(clase="criterio", criterio="existe docs/a.md"), b(clase="seguridad"), b(clase="criterio")]
+r = C.aplicar_criterio(copy.deepcopy(lx), "laxa", "cambios", set(), 1, crit)
+assert [x["gravedad"] for x in r] == ["menor", "bloqueante", "bloqueante", "menor"], r
+assert r[0]["rebajado"] == C.REBAJA_LAXA, r
+assert C.aplicar_criterio(copy.deepcopy(lx), "normal", "cambios", set(), 1, crit)[0]["gravedad"] == "bloqueante"
+cfg = {"revision": {"criterio": "normal"}}
+assert C.criterio_de_tarea(cfg, {"etiquetas": ["agent:local", "revision:laxa"]}) == "laxa"
+assert C.criterio_de_tarea(cfg, {"etiquetas": ["agent:local"]}) == "normal" and C.criterio_de_tarea(cfg, {}) == "normal"
+v = C.extraer_veredicto('{"veredicto": "cambios", "hallazgos": [{"gravedad": "bloqueante", "archivo": "a", "detalle": "d", '
+                        '"como_reproducir": "p", "clase": "Seguridad", "criterio": 2}]}')
+assert v["hallazgos"][0]["clase"] == "seguridad" and v["hallazgos"][0]["criterio"] == "2", v
+datos = {"objetivo": "", "archivos": ["a"], "criterios": "- existe a"}
+pl = C.prompt_revisor(1, "t", datos, "local", 1, 2, "cambios", "", "", {}, 2, "laxa")
+assert "revisión LAXA" in pl and '"clase": "seguridad"' in pl and "CARRERAS" in pl, pl
+p3 = C.prompt_revisor(1, "t", datos, "local", 3, 3, "regresiones", "", "", {}, 2)
+assert "Esta es la ronda 3: solo bloquea lo que incumple un criterio" in p3, p3
+assert "Esta es la ronda" not in C.prompt_revisor(1, "t", datos, "local", 2, 2, "regresiones", "", "", {}, 2)
+# 4) Crecimiento del diff: más del 50 %, sin mínimo de líneas; 0 lo apaga.
+diff = "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-uno\n+dos\n+tres\n contexto\n"
+assert C.lineas_diff(diff) == 3
+# Contenido que empieza por «-- » o «++ » (comentarios SQL…) cuenta: no son cabeceras dentro de un fragmento.
+d10 = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -0,0 +1,10 @@\n" + "".join(f"+l{i}\n" for i in range(10))
+d16 = ("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -0,0 +1,16 @@\n"
+       + "".join(f"+l{i}\n" for i in range(10)) + "".join(f"+-- comentario {i}\n" for i in range(6)))
+assert C.lineas_diff(d10) == 10 and C.lineas_diff(d16) == 16, (C.lineas_diff(d10), C.lineas_diff(d16))
+assert C.crecimiento_excesivo(C.lineas_diff(d10), C.lineas_diff(d16), 50)
+quita = "--- a/s.sql\n+++ b/s.sql\n@@ -1,3 +1,1 @@\n--- viejo\n-++ raro\n x\n\\ No newline at end of file\n"
+assert C.lineas_diff(quita) == 2, C.lineas_diff(quita)
+dos = diff + "--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n"
+assert C.lineas_diff(dos) == 5, C.lineas_diff(dos)
+assert C.crecimiento_excesivo(40, 61, 50) and not C.crecimiento_excesivo(40, 60, 50)
+assert C.crecimiento_excesivo(10, 16, 50) and C.crecimiento_excesivo(2, 10, 50) and not C.crecimiento_excesivo(10, 15, 50)
+assert not C.crecimiento_excesivo(40, 100, 0)
+# 5) Bloqueos sin «Reintentar con el agente»: las tres opciones, sin `--desde agente`.
+o = C.opciones_sin_rondas(9)
+assert "1)" in o and "2)" in o and "3)" in o and "--aceptar-revision" in o and "--desde agente" not in o, o
+assert P.sin_reintento("Revisión entre agentes: 3 rondas agotadas por 2.ª vez con 1 hallazgo(s)")
+assert P.sin_reintento("Revisión entre agentes: la corrección … sin más rondas.")
+assert not P.sin_reintento("Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s) bloqueante(s)")
+PY
+
 criterio_demo - -
 N=$(nueva_rev rev-sinrepro local sinrepro ci)
 python3 equipo.py demo una-vez > "$S.rev-sinrepro.log" 2>&1 || true
@@ -677,6 +786,56 @@ assert len(flecos) == 1 and "Caso rarísimo (nuevo, ronda 2)" in flecos[0]["body
 assert "Cómo reproducirlo: Abre docs/rev-nuevo.md" in open(f"proyectos/demo/estado/prompts/issue-{n}-correccion-1.md",
                                                           encoding="utf-8").read()
 PY
+
+echo "== 4 quinquies ter. Revisión que converge (#71): carreras, ronda 3 por criterios, crecimiento del diff y laxa"
+N=$(nueva_rev rev-carrera local carrera ci)
+python3 equipo.py demo una-vez > "$S.rev-carrera.log" 2>&1 || true
+comprobar_rev "$N" "bloqueante que es una carrera (entre la lectura y la escritura) con como_reproducir: cuenta como menor" <<'PY' || cat "$S.rev-carrera.log"
+from revlib import *
+import coordinador as C
+assert campos["Estado"] == "Testing / Review", campos
+assert len(com) == 2 and "aprobada" in com[0] and f"cuenta como menor: {C.REBAJA_CARRERA}" in com[0], com
+assert "entre la lectura y la escritura" in com[0] and "Cómo reproducirlo" in com[0], com[0]
+assert "CARRERAS" in prompt_revision(1)
+assert "(carrera" not in lecciones("local"), "lección de un hallazgo rebajado"
+PY
+
+N=$(nueva_rev rev-ronda3 claude ronda3 ci)
+python3 equipo.py demo una-vez > "$S.rev-ronda3.log" 2>&1 || true
+comprobar_rev "$N" "ronda 3: un bloqueante que no cita un criterio de aceptación cuenta como menor" <<'PY' || cat "$S.rev-ronda3.log"
+from revlib import *
+import coordinador as C
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(com) == 3 and "1 bloqueante(s)" in com[0] and "1 bloqueante(s)" in com[1], com
+assert "aprobada" in com[2] and f"cuenta como menor: {C.REBAJA_RONDA3}" in com[2], com[2]
+assert "Esta es la ronda 3" in prompt_revision(3) and "Esta es la ronda" not in prompt_revision(2)
+PY
+
+N=$(nueva_rev rev-crece local crece ci)
+python3 equipo.py demo una-vez > "$S.rev-crece.log" 2>&1 || true
+comprobar_rev "$N" "corrección que hace crecer el diff más de un 50 %: Bloqueo con el mensaje de crecimiento, sin más rondas" <<'PY' || cat "$S.rev-crece.log"
+from revlib import *
+import re
+b = campos.get("Bloqueo") or ""
+m = re.search(r"hace crecer el diff de (\d+) a (\d+) líneas \(\+\d+ %, más del 50 % permitido\)", b)
+assert campos["Estado"] == "To Do" and m and "sin más rondas" in b, campos
+assert int(m.group(2)) - int(m.group(1)) >= 40, m.groups()
+assert f"reanudar {n} --desde agente" not in b and f"reanudar {n} --aceptar-revision" in b, b
+assert len(com) == 1 and "1 bloqueante(s)" in com[0], com   # solo la ronda 1: no hay ronda 2
+assert not os.path.exists(f"proyectos/demo/estado/prompts/issue-{n}-revision-2.md")
+PY
+
+criterio_demo laxa -
+N=$(nueva_rev rev-laxa local laxa ci)
+python3 equipo.py demo una-vez > "$S.rev-laxa.log" 2>&1 || true
+comprobar_rev "$N" "criterio laxa: un bloqueante de uso normal sin criterio citado cuenta como menor" <<'PY' || cat "$S.rev-laxa.log"
+from revlib import *
+import coordinador as C
+assert campos["Estado"] == "Testing / Review", campos
+assert len(com) == 2 and f"cuenta como menor: {C.REBAJA_LAXA}" in com[0], com
+assert "revisión LAXA" in prompt_revision(1) and "Criterio de revisión: laxa" in pr["body"], pr["body"]
+PY
+criterio_demo - -
 
 N=$(nueva_rev rev-limpio local limpio ci)
 python3 equipo.py demo una-vez > "$S.rev-limpio.log" 2>&1 || true
@@ -771,7 +930,9 @@ for it in tablero["items"].values():
         k = int(it["issue"].split("#")[1])
         p = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{k}")][0]
         assert len([c for c in p.get("comments", []) if "· revisor:" in c and "no cuenta" not in c]) >= 2, p
-        assert "aprobada** tras" in p["body"], p["body"]
+        # aprobada por los revisores o aceptada por Óscar con `reanudar N --aceptar-revision` (#71)
+        assert "aprobada** tras" in p["body"] or "aceptada por Óscar** sin aprobación de los revisores" in p["body"], \
+            p["body"]
 PY
 
 echo "== 4 septies. Fallos del junior: reintento automático, escalado al senior y cuándo no se reintenta"
