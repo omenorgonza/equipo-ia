@@ -317,14 +317,16 @@ def cmd_siguiente(a) -> None:
         print(f"Campo {T.CAMPO_SIGUIENTE}: {rec['escritas']} tarjeta(s) actualizada(s)")
 
 
-def cuerpo_tarea(objetivo, agente, base, archivos, criterios, prueba, deps) -> str:
-    """Mismo formato que el formulario «Tarea para agente» y que lee el coordinador."""
+def cuerpo_tarea(objetivo, agente, base, archivos, criterios, prueba, deps, specs=None) -> str:
+    """Mismo formato que el formulario «Tarea para agente» y que lee el coordinador. `specs`
+    (`specs/<carpeta>/tasks.md#<ID>`) añade la sección opcional «Tarea de specs»; sin él, el cuerpo es el de siempre."""
     falta = "_No response_"
     return (f"### Objetivo\n\n{objetivo or falta}\n\n### Agente\n\n{agente or falta}\n\n### Rama base\n\n{base}\n\n"
             f"### Commit base\n\n{falta}\n\n### Archivos permitidos\n\n" + ("\n".join(archivos) or falta) +
             "\n\n### Criterios de aceptación\n\n" + ("\n".join(f"- {c}" for c in criterios) or falta) +
             f"\n\n### Comando de prueba\n\n{prueba or falta}\n\n### Dependencias\n\n" +
-            (" ".join(f"#{d}" for d in deps) or "ninguna") + "\n")
+            (" ".join(f"#{d}" for d in deps) or "ninguna") + "\n" +
+            (f"\n### Tarea de specs\n\n{specs}\n" if specs else ""))
 
 
 def crear_bloqueo(cfg: dict, numero: int, dep: int) -> str | None:
@@ -352,12 +354,17 @@ def cmd_nueva(a) -> None:
         sys.exit(f"--agente debe ser un agente activo del proyecto: {', '.join(activos) or 'no hay ninguno'}")
     if a.prueba and a.prueba != "ci" and a.prueba not in cfg["pruebas"]:
         sys.exit(f"--prueba debe ser una clave de config.json → pruebas: {', '.join(cfg['pruebas'])}")
+    if a.specs and not C.destino_specs(a.specs):
+        sys.exit("--specs debe tener la forma specs/<carpeta>/tasks.md#<ID> (p. ej. specs/001-hogar/tasks.md#T016)")
+    if a.specs and a.cuerpo:
+        sys.exit("--specs no se combina con --cuerpo: añade la sección «### Tarea de specs» en ese archivo")
     completa = bool(a.agente and a.archivo and a.criterio and a.prueba)
     if a.todo and not completa:
         sys.exit("Para --todo hacen falta --agente, --archivo, --criterio y --prueba (si no, se bloquearía).")
     base = C.Git(cfg).rama_por_defecto()
     cuerpo = Path(a.cuerpo).read_text(encoding="utf-8") if a.cuerpo else \
-        cuerpo_tarea(a.objetivo or a.titulo, a.agente, base, a.archivo or [], a.criterio or [], a.prueba, a.dep or [])
+        cuerpo_tarea(a.objetivo or a.titulo, a.agente, base, a.archivo or [], a.criterio or [], a.prueba, a.dep or [],
+                     a.specs)
     args = ["issue", "create", "--repo", cfg["repo"], "--title", a.titulo, "--body-file", "-"]
     if a.agente:
         args += ["--label", cfg["agentes"][a.agente]["etiqueta"]]
@@ -409,6 +416,8 @@ def main() -> None:
     x.add_argument("--criterio", action="append", help="Criterio de aceptación (repetible)")
     x.add_argument("--prueba", help="Clave de config.json → pruebas (p. ej. unit) o «ci» para usar la CI del proyecto")
     x.add_argument("--dep", action="append", type=int, help="Issue de la que depende (repetible): sección Dependencias + relación «Blocked by» de GitHub")
+    x.add_argument("--specs", help="Tarea de specs (proyectos con SDD) que se marcará hecha al hacer el commit: "
+                                   "specs/<carpeta>/tasks.md#<ID>, p. ej. specs/001-hogar/tasks.md#T016")
     x.add_argument("--prioridad", default="P2", choices=["P0", "P1", "P2", "P3"])
     x.add_argument("--cuerpo", help="Archivo .md con el cuerpo completo en formato de la plantilla")
     x.add_argument("--todo", action="store_true", help="Autorizar ya (To Do) en vez de Backlog")
