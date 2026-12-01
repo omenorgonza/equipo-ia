@@ -902,7 +902,9 @@ for it in tablero["items"].values():
         k = int(it["issue"].split("#")[1])
         p = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{k}")][0]
         assert len([c for c in p.get("comments", []) if "· revisor:" in c and "no cuenta" not in c]) >= 2, p
-        assert "aprobada** tras" in p["body"], p["body"]
+        # aprobada por los revisores o aceptada por Óscar con `reanudar N --aceptar-revision` (#71)
+        assert "aprobada** tras" in p["body"] or "aceptada por Óscar** sin aprobación de los revisores" in p["body"], \
+            p["body"]
 PY
 
 echo "== 4 septies. Fallos del junior: reintento automático, escalado al senior y cuándo no se reintenta"
