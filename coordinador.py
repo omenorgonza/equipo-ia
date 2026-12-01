@@ -2795,6 +2795,15 @@ class Procesador:
                             continue  # reciente: puede ser de un git en marcha; se mira en el ciclo siguiente
                         hecho = "Ya no había ningún `index.lock`"
                         if viejo:
+                            # Viejo no es lo mismo que huérfano: el cerrojo del coordinador no cubre el git que Óscar
+                            # abra en su terminal (p. ej. un `git add -p` esperando respuesta). Solo se borra si se
+                            # comprueba que ningún proceso git trabaja en el worktree; si no se puede saber, tampoco.
+                            usando = D.git_en_uso(f["worktree"], propio.parent, propio)
+                            if usando is not False:
+                                motivo = ("hay un git trabajando en su worktree" if usando
+                                          else "no puedo comprobar si algún git lo está usando")
+                                log(f"#{n}: el `index.lock` es viejo, pero {motivo}; no lo toco")
+                                continue
                             propio.unlink(missing_ok=True)
                             hecho = f"Había un `index.lock` viejo (`{ruta}`) que ningún git usaba: lo he retirado"
                     log(f"#{n}: {hecho}; reanudo la tarea")

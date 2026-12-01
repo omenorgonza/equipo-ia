@@ -179,7 +179,7 @@ Windows (también desde WSL), sale un globo de notificación si existe `powershe
 | Caso | Qué hace el equipo |
 |---|---|
 | **Conflictos con `main`** que un merge resuelve limpio | Hace el merge de `main` en la rama, lo sube y sigue (CI y revisión) **sin llamar al agente**. Un conflicto real no se toca: se ofrecen las opciones. |
-| **`index.lock` olvidado** | Solo el del **worktree de la tarea**: si es más viejo que `index_lock_viejo_s` (nadie lo usa), lo retira y reanuda. Uno reciente se deja (puede ser de un git en marcha) y uno de otro repositorio no se toca nunca: decides tú. |
+| **`index.lock` olvidado** | Solo el del **worktree de la tarea**: si es más viejo que `index_lock_viejo_s` **y** comprueba que ningún proceso git trabaja en ese worktree (tampoco uno abierto en tu terminal, como un `git add -p`), lo retira y reanuda. Uno reciente, uno con un git en marcha o uno que no se puede comprobar (sin `/proc`, o un `git.exe` de Windows abierto si el worktree está en `/mnt/c/…`) se deja para el ciclo siguiente; uno de otro repositorio no se toca nunca. En esos casos decides tú. |
 | **«fatal error in commit_refs»** al subir la rama | Comprueba en GitHub: si la rama ya tiene el commit, la tarea sigue. Si no, Bloqueo con opciones. |
 | **Cuota agotada** | Programa la reanudación a la hora que da el CLI (o tras `espera_cuota_min`) y la tarea sigue sola entonces. Con `arreglar_solos: false` no se programa: el comentario lo dice y recomienda reanudarla tú cuando se renueve la cuota. |
 
@@ -211,7 +211,7 @@ Ajustes en el `config.json` del proyecto (todos opcionales):
 "diagnosticos": {
   "arreglar_solos": true,        // false: solo avisa, no arregla nada
   "notificar_windows": true,     // globo de Windows (solo si existe powershell.exe)
-  "index_lock_viejo_s": 120,     // a partir de qué edad un index.lock se considera olvidado
+  "index_lock_viejo_s": 120,     // edad mínima para retirar un index.lock (y sin ningún git en su worktree)
   "espera_cuota_min": 60,        // reanudación sin cuota si el CLI no dice la hora
   "comprobar_codigo_min": 10,    // cada cuánto se mira origin/main (0 apaga el aviso de código sin cargar)
   "dueno": ""                    // a quién mencionar (vacío: el primero de autores_autorizados)

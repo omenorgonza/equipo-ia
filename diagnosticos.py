@@ -6,7 +6,7 @@ cambie (huella). Los casos seguros los arregla el coordinador solo (coordinador.
 y la subida de la rama):
 
   conflictos     → si un merge con la base sale limpio, se hace sin llamar al agente y la tarea sigue;
-  index-lock     → un `index.lock` viejo (nadie lo usa) se retira y la tarea se reanuda;
+  index-lock     → un `index.lock` viejo, sin ningún proceso git en su worktree, se retira y la tarea se reanuda;
   push           → si la rama ya está en GitHub pese al error del push («fatal error in commit_refs»), se sigue;
   cuota          → la tarea se reanuda sola cuando se renueva la cuota (hora del aviso del CLI o una espera fija).
 
@@ -35,7 +35,7 @@ MEMORIA = "diagnosticos.json"     # estado/diagnosticos.json: huellas de los com
 DEFECTOS = {
     "arreglar_solos": True,       # arreglos automáticos de los casos seguros
     "notificar_windows": True,    # globo de Windows (solo si existe powershell.exe)
-    "index_lock_viejo_s": 120,    # un index.lock más viejo que esto no es de ningún git en marcha
+    "index_lock_viejo_s": 120,    # antigüedad mínima para retirar un index.lock (además, ningún git en su worktree)
     "espera_cuota_min": 60,       # sin hora de renovación en el aviso del CLI, se reanuda tras esta espera
     "comprobar_codigo_min": 10,   # cada cuánto `vigilar` trae origin/main del laboratorio (0 apaga ese aviso)
     "dueno": "",                  # a quién mencionar (vacío: el primero de autores_autorizados)
@@ -194,11 +194,12 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         detalle = ruta
         explicacion = ("Git no pudo escribir porque existe un `index.lock`"
                        + (f" (`{ruta}`)" if ruta else "")
-                       + ": un git anterior se cortó y dejó el cerrojo. Si es viejo (ningún git lo está usando), el "
-                       "coordinador lo retira solo y reanuda la tarea en el ciclo siguiente.")
+                       + ": un git anterior se cortó y dejó el cerrojo. Si es viejo y el coordinador comprueba que "
+                       "ningún proceso git trabaja en ese worktree (tampoco uno abierto en tu terminal), lo retira solo "
+                       "y reanuda la tarea en el ciclo siguiente. Si no puede comprobarlo, no lo toca.")
         opciones = [
-            _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo, se retira solo y la tarea sigue.", True,
-                "si el aviso sigue, pasa a B"),
+            _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo y ningún git lo usa, se retira solo y la tarea "
+                "sigue.", True, "si el aviso sigue (hay un git abierto o no se puede comprobar), pasa a B"),
             _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
                 f"`reanudar {n}`."),
         ]
@@ -349,6 +350,86 @@ def lock_viejo(ruta: str | Path, umbral_s: int, ahora_ts: float | None = None) -
     except OSError:
         return None
     return edad >= umbral_s
+
+
+def _dentro(ruta: str, raices: list[str]) -> bool:
+    ruta = os.path.normcase(ruta.rstrip("/\\"))
+    return any(ruta == r or ruta.startswith(r + os.sep) or ruta.startswith(r + "/") for r in raices)
+
+
+def _git_windows_activo() -> bool | None:
+    """¿Hay algún git.exe en marcha en Windows? (no se sabe en qué carpeta: cualquiera cuenta). None si no se sabe."""
+    tl = shutil.which("tasklist.exe") or shutil.which("tasklist")
+    if not tl:
+        return None
+    try:
+        r = subprocess.run([tl, "/FI", "IMAGENAME eq git.exe", "/NH", "/FO", "CSV"], capture_output=True,
+                           text=True, timeout=30, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return "git.exe" in (r.stdout or "").lower()
+
+
+def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bool | None:
+    """¿Algún proceso git trabaja ahora en este worktree? La antigüedad del `index.lock` no lo prueba: un `git add -p`
+    abierto en otra terminal puede tenerlo minutos. True: hay uno (o algún proceso tiene abierto el cerrojo);
+    False: comprobado que no; None: no se puede comprobar en esta máquina (entonces no se borra nada solo).
+
+    Linux/WSL: se recorre /proc (cerrojo abierto, o git con la carpeta actual o la ruta en sus argumentos dentro del
+    worktree o su git-dir). Si el worktree está en una unidad de Windows (/mnt/c/… desde WSL) o se corre en Windows,
+    también cuenta cualquier git.exe en marcha, porque desde aquí no se ve en qué carpeta trabaja."""
+    raices = []
+    for p in (worktree, gitdir):
+        try:
+            raices.append(os.path.normcase(str(Path(p).resolve())).rstrip("/\\"))
+        except (OSError, ValueError):
+            pass
+    if not raices:
+        return None
+    try:
+        lock_r = str(Path(lock).resolve())
+    except (OSError, ValueError):
+        lock_r = str(lock)
+    if os.name == "nt":
+        return _git_windows_activo()
+    proc = Path("/proc")
+    if not proc.is_dir() or not (proc / "self" / "fd").is_dir():
+        return None  # sin /proc (macOS…): no hay forma fiable; decide Óscar
+    yo = os.getpid()
+    for d in proc.iterdir():
+        if not d.name.isdigit() or int(d.name) == yo:
+            continue
+        try:
+            for fd in (d / "fd").iterdir():
+                try:
+                    if os.readlink(fd) == lock_r:
+                        return True
+                except OSError:
+                    continue
+        except OSError:
+            pass  # proceso de otro usuario o ya terminado
+        try:
+            args = (d / "cmdline").read_bytes().split(b"\0")
+            nombre = (d / "comm").read_text(errors="replace").strip()
+        except OSError:
+            continue
+        args = [a.decode(errors="replace") for a in args if a]
+        prog = os.path.basename(args[0]) if args else ""
+        if not (nombre.startswith("git") or prog in ("git", "git.exe") or prog.startswith("git-")):
+            continue
+        try:
+            if _dentro(os.readlink(d / "cwd"), raices):
+                return True
+        except OSError:
+            pass
+        if any(r in os.path.normcase(a) for a in args[1:] for r in raices):  # git -C <worktree> …, --git-dir=…
+            return True
+    if any(re.match(r"^/mnt/[a-z]/", r, re.I) for r in raices):  # unidad de Windows vista desde WSL
+        w = _git_windows_activo()
+        return True if w is None else w  # sin poder mirar en Windows, se asume que puede haber uno
+    return False
 
 
 # --------------------------------------------------------------------------- bloqueo mutuo

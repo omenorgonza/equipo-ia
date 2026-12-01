@@ -2211,6 +2211,36 @@ GDL=$(git -C "proyectos/demo/worktrees/issue-$NDL" rev-parse --absolute-git-dir)
 : > "$GDL/index.lock"; touch -d '10 minutes ago' "$GDL/index.lock"
 python3 equipo.py demo una-vez > "$S.diag-lock1.log" 2>&1 || true
 [ -f "$GDL/index.lock" ] && ok "index.lock: la tarea se pausa sin borrar el cerrojo a ciegas" || mal "index.lock retirado antes de diagnosticar"
+# Un git abierto por Óscar en su terminal (como un `git add -p` esperando respuesta) con el cerrojo viejo: no se toca
+( cd "proyectos/demo/worktrees/issue-$NDL" && exec -a git sleep 300 3< "$GDL/index.lock" ) & GITVIVO=$!
+sleep 0.5
+python3 equipo.py demo una-vez > "$S.diag-lock-vivo.log" 2>&1 || true
+[ -f "$GDL/index.lock" ] && grep -q "#$NDL: el \`index.lock\` es viejo, pero hay un git trabajando en su worktree; no lo toco" "$S.diag-lock-vivo.log" \
+  && ! grep -q "#$NDL: Había un \`index.lock\` viejo" "$S.diag-lock-vivo.log" \
+  && ok "index.lock viejo con un git abierto en otra terminal: no se borra ni se reanuda" \
+  || { mal "index.lock viejo retirado con un git en marcha en el worktree"; cat "$S.diag-lock-vivo.log"; }
+kill "$GITVIVO" 2>/dev/null; wait "$GITVIVO" 2>/dev/null || true
+python3 - <<'PY' && ok "git_en_uso: detecta el cerrojo abierto, git con -C o con la carpeta en el worktree; libre si no hay ninguno" || mal "git_en_uso"
+import os, subprocess, sys, tempfile, time
+sys.path.insert(0, ".")
+import diagnosticos as D
+d = tempfile.mkdtemp(); wt = os.path.join(d, "wt"); gd = os.path.join(d, "gd"); os.makedirs(wt); os.makedirs(gd)
+lock = os.path.join(gd, "index.lock"); open(lock, "w").close()
+assert D.git_en_uso(wt, gd, lock) is False
+for cmd, cwd in ((["bash", "-c", f"exec -a git sleep 30 3<'{lock}'"], d),
+                 (["bash", "-c", f"exec -a git python3 -c 'import time; time.sleep(30)' -C '{wt}' status"], d),
+                 (["bash", "-c", "exec -a git sleep 30"], wt)):
+    p = subprocess.Popen(cmd, cwd=cwd); time.sleep(0.3)
+    try:
+        assert D.git_en_uso(wt, gd, lock) is True, cmd
+    finally:
+        p.kill(); p.wait()
+p = subprocess.Popen(["sleep", "30"], cwd=wt); time.sleep(0.3)  # un proceso que no es git en la carpeta no cuenta
+try:
+    assert D.git_en_uso(wt, gd, lock) is False
+finally:
+    p.kill(); p.wait()
+PY
 python3 equipo.py demo una-vez > "$S.diag-lock2.log" 2>&1 || true
 L2="$S.diag-lock2.log" GDL="$GDL" comprobar_rev "$NDL" "index.lock viejo: comentario con el diagnóstico; retirado y tarea reanudada hasta Review" <<'PY' || cat "$S.diag-lock1.log" "$S.diag-lock2.log"
 from revlib import *
