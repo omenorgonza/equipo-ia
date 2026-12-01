@@ -75,13 +75,11 @@ REVISION_DEFECTO = {
     "criterio": "normal",
     # tarjeta_flecos (true/false): PR aprobada con menores → una tarjeta de flecos en Planning. Sin la clave: true con
     # criterio normal y false con estricto.
-    # Una corrección que hace crecer el diff más de este porcentaje (y al menos MIN_LINEAS_CRECIMIENTO líneas) →
-    # Bloqueo sin más rondas (#71). 0 lo desactiva.
+    # Una corrección que hace crecer el diff más de este porcentaje → Bloqueo sin más rondas (#71). 0 lo desactiva.
     "crecimiento_max": 50,
 }
 CRITERIOS_REVISION = ("normal", "laxa", "estricto")
 ETIQUETA_LAXA = "revision:laxa"
-MIN_LINEAS_CRECIMIENTO = 20  # crecer de 2 a 4 líneas no es un bucle de revisión
 ESTADO = PD / "estado"
 DB_PATH = ESTADO / "registro.db"
 LOCK_PATH = ESTADO / "coordinador.lock"
@@ -2040,11 +2038,15 @@ REBAJA_LAXA = "revisión laxa: solo bloquean criterios de aceptación incumplido
 # Carreras entre procesos y fallos transitorios (#71): «haz que el coordinador mueva la tarjeta justo entre la última
 # lectura y la escritura…». Cada guarda nueva abre otra carrera; para un equipo de una persona no compensa.
 _RE_CARRERA = re.compile(
-    r"carrera|\brace\b|toctou|entre (?:la|el|su|una|un) (?:última |primera |segunda )?(?:lectura|consulta|comprobación|"
-    r"validación|relectura|escritura|llamada|paso|ciclo)s? y |justo (?:entre|antes|después|cuando|mientras)|"
-    r"al mismo tiempo|simult[aá]ne|concurren|transitori|fallo temporal|error temporal|intermitente|"
-    r"escritura parcial|escrituras parciales|a mitad de|ca[ií]da (?:justo|entre|del coordinador|a mitad)|"
-    r"se interrump|interrupción|entre dos (?:pasos|escrituras|lecturas|ciclos|procesos)|otro proceso|dos procesos",
+    # Frases concretas, no la palabra «carrera» suelta: «guarda la carrera profesional» no es una carrera entre procesos.
+    r"condici[oó]n(?:es)? de carrera|carreras? (?:entre|con) (?:procesos|hilos|ciclos|escrituras|lecturas|peticiones|"
+    r"el coordinador|el panel|otro|otra|dos)|\brace condition|\bdata race|toctou|"
+    r"entre (?:la|el|su|una|un) (?:última |primera |segunda )?(?:lectura|consulta|comprobación|"
+    r"validación|relectura|escritura|llamada|paso|ciclo)s? y |justo (?:entre|antes de|después de|mientras)|"
+    r"simult[aá]ne|concurren|transitori|fallo temporal|error temporal|intermitente|"
+    r"escrituras? parcial|a mitad (?:de|del) (?:ciclo|paso|proceso|la escritura|una escritura)|"
+    r"ca[ií]da (?:justo|entre|del coordinador|a mitad)|se interrumpe (?:a mitad|entre|el coordinador|el proceso)|"
+    r"entre dos (?:pasos|escrituras|lecturas|ciclos|procesos)|otro proceso|dos procesos",
     re.I)
 
 
@@ -2136,10 +2138,10 @@ def lineas_diff(diff: str) -> int:
 
 
 def crecimiento_excesivo(antes: int, ahora_: int, maximo: int) -> bool:
-    """¿La corrección hace crecer el diff más de `maximo` % (y al menos MIN_LINEAS_CRECIMIENTO líneas)?"""
+    """¿La corrección hace crecer el diff más de `maximo` %? (0 lo desactiva)"""
     if maximo <= 0 or antes <= 0:
         return False
-    return ahora_ - antes >= MIN_LINEAS_CRECIMIENTO and ahora_ * 100 > antes * (100 + maximo)
+    return ahora_ * 100 > antes * (100 + maximo)
 
 
 def menores_del_ciclo(rev: dict) -> list[dict]:

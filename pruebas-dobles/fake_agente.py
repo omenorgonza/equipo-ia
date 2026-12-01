@@ -216,7 +216,10 @@ elif "Crea el archivo docs/" in prompt:
         print("Error: no he sabido terminar la tarea", file=sys.stderr)
         sys.exit(1)
     previo = Path(ruta).read_text() if Path(ruta).exists() else ""
-    Path(ruta).write_text(previo + "# Hecho por el equipo\n" if not previo else previo + "Corregido tras la revisión de la CI.\n")
+    # La corrección retoca la última línea en vez de añadir otra: el diff no crece y no salta el freno al crecimiento
+    # (más del 50 %, #71), que solo debe saltar en el guion [REV:crece].
+    Path(ruta).write_text("# Hecho por el equipo\n" if not previo
+                          else previo.rstrip("\n") + " · Corregido tras la revisión de la CI.\n")
     if previo and "[REV:crece]" in prompt:  # la corrección añade guardas y más guardas (#71): el diff crece
         Path(ruta).write_text(Path(ruta).read_text() + "".join(f"Guarda contra otra carrera {i}.\n" for i in range(40)))
     # Cola con solapes (#51): [COLA:<archivo>=<texto>] escribe además ese archivo fuera de docs/ (código compartido)

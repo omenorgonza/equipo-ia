@@ -85,7 +85,8 @@ ruta = m.group(1) if m else "docs/codex.md"
 Path(ruta).parent.mkdir(parents=True, exist_ok=True)
 previo = Path(ruta).read_text() if Path(ruta).exists() else ""
 ev({"type": "item.started", "item": {"id": "item_0", "type": "command_execution", "command": "ls docs"}})
-Path(ruta).write_text(previo + "Corregido tras la revisión.\n" if previo else "# Hecho por codex\n")
+# La corrección retoca la última línea en vez de añadir otra: el diff no crece (freno al crecimiento, #71).
+Path(ruta).write_text(previo.rstrip("\n") + " · Corregido tras la revisión.\n" if previo else "# Hecho por codex\n")
 ev({"type": "item.completed", "item": {"id": "item_1", "type": "file_change",
                                        "changes": [{"path": ruta, "kind": "update" if previo else "add"}]}})
 mensaje("hecho")

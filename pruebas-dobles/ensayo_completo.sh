@@ -661,7 +661,9 @@ assert json.load(open("config.example.json"))["revision"]["crecimiento_max"] == 
 crit = C.lista_criterios("- existe docs/a.md\n- [ ] el panel muestra la fecha\n2) `revision:laxa` relaja la revisión\n")
 assert crit == ["existe docs/a.md", "el panel muestra la fecha", "revision:laxa relaja la revisión"], crit
 def b(**k):
-    return {"gravedad": "bloqueante", "archivo": "a.py", "detalle": "falla", "como_reproducir": "pasos", **k}
+    h = {"gravedad": "bloqueante", "archivo": "a.py", "detalle": "falla", "como_reproducir": "pasos"}
+    h.update(k)  # los argumentos sustituyen a los valores por defecto
+    return h
 # 1) Carreras y fallos transitorios con como_reproducir: menores con la nota, en cualquier ronda y criterio no estricto.
 carreras = [b(detalle="Otro proceso puede escribir entre la lectura y la escritura"),
             b(como_reproducir="Haz que el coordinador mueva la tarjeta justo entre la última lectura y t.mover"),
@@ -673,6 +675,14 @@ for tipo, n in (("cambios", 1), ("regresiones", 2)):
 assert C.aplicar_criterio(copy.deepcopy(carreras), "estricto", "cambios", set(), 1, crit) == carreras
 assert "carrera" in C.linea_hallazgo(C.aplicar_criterio([carreras[0]], "normal", "cambios", set())[0])
 assert not C.es_carrera(b(detalle="El título no explica qué hace"))
+# «carrera» con otro significado no es una carrera entre procesos: el criterio incumplido sigue bloqueando (laxa).
+prof = b(detalle="La carrera profesional se pierde al guardar y volver a abrir el formulario", clase="criterio",
+         criterio="El formulario guarda la carrera profesional",
+         como_reproducir="Rellena la carrera profesional, guarda y vuelve a abrir el formulario: está vacía")
+assert not C.es_carrera(prof), prof
+r = C.aplicar_criterio([dict(prof)], "laxa", "cambios", set(), 1,
+                       C.lista_criterios("- El formulario guarda la carrera profesional"))
+assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
 # 2) Ronda 3: solo bloquea lo que cita un criterio (por texto, fragmento o número); la intensiva, no.
 r3 = [b(relacion="pendiente"), b(relacion="pendiente", criterio="existe docs/a.md"),
       b(relacion="pendiente", criterio="2"), b(relacion="pendiente", criterio="criterio 7"),
@@ -701,11 +711,12 @@ assert "revisión LAXA" in pl and '"clase": "seguridad"' in pl and "CARRERAS" in
 p3 = C.prompt_revisor(1, "t", datos, "local", 3, 3, "regresiones", "", "", {}, 2)
 assert "Esta es la ronda 3: solo bloquea lo que incumple un criterio" in p3, p3
 assert "Esta es la ronda" not in C.prompt_revisor(1, "t", datos, "local", 2, 2, "regresiones", "", "", {}, 2)
-# 4) Crecimiento del diff: más del 50 % y al menos 20 líneas; 0 lo apaga.
+# 4) Crecimiento del diff: más del 50 %, sin mínimo de líneas; 0 lo apaga.
 diff = "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-uno\n+dos\n+tres\n contexto\n"
 assert C.lineas_diff(diff) == 3
 assert C.crecimiento_excesivo(40, 61, 50) and not C.crecimiento_excesivo(40, 60, 50)
-assert not C.crecimiento_excesivo(2, 10, 50) and not C.crecimiento_excesivo(40, 100, 0)
+assert C.crecimiento_excesivo(10, 16, 50) and C.crecimiento_excesivo(2, 10, 50) and not C.crecimiento_excesivo(10, 15, 50)
+assert not C.crecimiento_excesivo(40, 100, 0)
 # 5) Bloqueos sin «Reintentar con el agente»: las tres opciones, sin `--desde agente`.
 o = C.opciones_sin_rondas(9)
 assert "1)" in o and "2)" in o and "3)" in o and "--aceptar-revision" in o and "--desde agente" not in o, o
