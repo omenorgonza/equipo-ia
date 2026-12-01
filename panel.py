@@ -127,7 +127,29 @@ def prs_registro(nombre: str) -> dict[int, str]:
         con.close()
 
 
-UMBRAL_ATASCO_S = 300   # sin actividad del agente (o de la CI) durante más de esto → «posible atasco»
+def reanudaciones(nombre: str) -> dict[tuple[str, int], float]:
+    """#58: tareas sin cuota con reanudación automática programada por el coordinador → {(repo, issue): epoch}."""
+    db = E.PROYECTOS / nombre / "estado" / "registro.db"
+    if not db.exists():
+        return {}
+    con = sqlite3.connect(str(db))
+    salida: dict[tuple[str, int], float] = {}
+    try:
+        for repo, issue, tiempos in con.execute("SELECT repo, issue, tiempos FROM tareas WHERE estado='bloqueada'"):
+            try:
+                v = json.loads(tiempos or "{}").get("reanudar_en")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                salida[((repo or "").lower(), int(issue))] = float(v)
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+    return salida
+
+
+UMBRAL_ATASCO_S = 300  # sin actividad del agente (o de la CI) durante más de esto → «posible atasco»
 LINEAS_PROGRESO = 60
 
 
@@ -157,6 +179,8 @@ def tiempos_pasos(nombre: str) -> dict[str, list[tuple[int, float]]]:
             except ValueError:
                 continue
             for paso, v in t.items():
+                if paso == "reanudar_en":  # #58: hora (epoch) de la reanudación tras la cuota, no una duración
+                    continue
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     salida.setdefault(paso, []).append((issue, float(v)))
     except sqlite3.Error:
@@ -550,7 +574,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         its, rec = lectura["items"], lectura.get("siguiente") or {}
         salida["siguiente"] = siguiente_json(rec)
         prs = prs_registro(nombre)
-        indice = {((x["repo"] or "").lower(), x["numero"]): x for x in its}
+        reanudar = reanudaciones(nombre)
+        indice ={((x["repo"] or "").lower(), x["numero"]): x for x in its}
         etiqueta_de = {a: c["etiqueta"] for a, c in (cfg.get("agentes") or {}).items()
                        if isinstance(c, dict) and isinstance(c.get("etiqueta"), str)}
         grupos: dict[str, list] = {}
@@ -588,7 +613,10 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                         "texto": f"#{it['numero']} espera a {d['texto']}, que está {donde}: se quedaría esperando "
                                  f"para siempre (mueve {d['texto']} a To Do o saca #{it['numero']} de To Do)"})
             if it["bloqueo"]:
-                diag = D.diagnosticar(it["bloqueo"], it["numero"])  # #58: causa en claro y árbol de soluciones
+                cuando = reanudar.get(((it["repo"] or "").lower(), it["numero"]))
+                # #58: causa en claro y árbol de soluciones; sin cuota, solo «Esperar» si la reanudación está programada
+                diag = D.diagnosticar(it["bloqueo"], it["numero"],
+                                      extra={"reanudar_en": D.hora_local(cuando)} if cuando else None)
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} bloqueada: {it['bloqueo'][:160]}",
                                            "caso": diag["caso"], "diagnostico": diag["titulo"],

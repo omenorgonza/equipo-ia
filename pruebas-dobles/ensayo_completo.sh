@@ -557,6 +557,12 @@ b = campos.get("Bloqueo") or ""
 assert campos["Estado"] == "To Do" and "3 rondas agotadas" in b and "Falta la explicación (agota, ronda 3)" in b, campos
 assert f"reanudar {n} --desde agente" in b and len(com) == 3 and pr["draft"], (b, com)
 assert "(agota" not in lecciones("claude"), "lección de un hallazgo sin corregir"
+# #58: el coordinador publica en la issue el diagnóstico con su árbol de soluciones al agotar las rondas
+d = [c for c in issue["comments"] if "**Diagnóstico: Rondas de revisión agotadas**" in c]
+assert len(d) == 1 and "· @oscar" in d[0], issue["comments"]
+for x in ("- ⭐ **A. Otra vuelta con el agente** (recomendada)", "↳ si vuelve a agotar las rondas, pasa a B",
+          "**B. Aceptar el código tal cual**", "↳ si algún hallazgo es grave, pasa a C", "**C. Replantear la tarea**"):
+    assert x in d[0], (x, d[0])
 PY
 python3 equipo.py demo reanudar "$N" > /dev/null
 python3 equipo.py demo una-vez > "$S.rev-agota2.log" 2>&1 || true
@@ -569,6 +575,13 @@ assert f"reanudar {n} --desde agente" not in b and "1)" in b and "2)" in b and "
 assert f"reanudar {n} --aceptar-revision" in b and "revision:laxa" in b, b
 assert P.sin_reintento(b), b
 assert len(com) == 6, com   # 3 rondas en cada ciclo, sin más
+# #58: segundo diagnóstico (causa nueva): solo A y B, y cada «pasa a» apunta a una opción que existe
+d = [c for c in issue["comments"] if "**Diagnóstico: Rondas de revisión agotadas**" in c]
+assert len(d) == 2 and "Ya pasó otra vez" in d[1], issue["comments"]
+for x in ("- ⭐ **A. Aceptar el código tal cual** (recomendada)", "↳ si algún hallazgo es grave, pasa a B",
+          "**B. Replantear la tarea**"):
+    assert x in d[1], (x, d[1])
+assert "**C." not in d[1] and "pasa a C" not in d[1] and "Otra vuelta con el agente" not in d[1], d[1]
 PY
 python3 equipo.py demo reanudar "$N" --aceptar-revision > /dev/null
 python3 equipo.py demo una-vez > "$S.rev-agota3.log" 2>&1 || true
@@ -1924,6 +1937,20 @@ for causa, caso in casos.items():
     a = D.arbol(d["opciones"])
     assert a.startswith("- ⭐ **A. ") and "(recomendada)" in a and "↳" in a, a
 assert D.ruta_index_lock(f"fatal: Unable to create '{lock}': File exists.") == lock
+# Cuota: solo se promete la reanudación sola si el coordinador la ha programado (arreglar_solos)
+q = D.diagnosticar("Cuota agotada o límite de uso alcanzado", 3)
+assert "se reanuda sola" not in q["explicacion"] + D.arbol(q["opciones"]) and q["opciones"][0]["titulo"] != "Esperar", q
+q = D.diagnosticar("Cuota agotada o límite de uso alcanzado", 3, extra={"reanudar_en": "14:05"})
+assert "se reanuda sola a las 14:05" in q["explicacion"] and q["opciones"][0]["titulo"] == "Esperar", q
+# Cada «pasa a X» del árbol apunta a una opción que existe (rondas agotadas la 1.ª y la 2.ª vez, y el resto)
+import re
+for causa in list(casos) + ["Revisión entre agentes: 3 rondas agotadas por 2.ª vez con 1 hallazgo(s)",
+                            "Revisión entre agentes: la corrección hace crecer el diff; sin más rondas.",
+                            "Error de red persistente", "Dependencias pendientes: #2", "Pruebas fallidas"]:
+    ops = D.diagnosticar(causa, 3)["opciones"]
+    for o in ops:
+        for letra in re.findall(r"pasa a ([A-G])\b", o["si_no"]):
+            assert "ABCDEFG".index(letra) < len(ops), (causa, o)
 assert D.primera_linea_error("t\tRun\tFAILURES!\nt\tRun\tBudgetTest::testLimite: Failed asserting that 90 is 100.") \
     == "BudgetTest::testLimite: Failed asserting that 90 is 100."
 ahora = 1_800_000_000
@@ -1954,15 +1981,21 @@ os.environ.pop("EQUIPO_IA_NOTIFICAR", None)
 os.environ["PATH"] = "/usr/bin:/bin"
 assert D.notificar("Equipo IA", "#3 en pausa", {}) is False and not marca.exists()
 ps = d / "powershell.exe"
-ps.write_text(f"#!/bin/sh\necho \"$@\" > '{marca}'\n"); ps.chmod(0o755)
+ps.write_text(f"#!/bin/sh\n{{ echo \"$@\"; echo \"TITULO=$EQUIPO_IA_AVISO_TITULO\"; echo \"TEXTO=$EQUIPO_IA_AVISO_TEXTO\"; "
+              f"echo \"WSLENV=$WSLENV\"; echo FIN; }} > '{marca}.tmp' && mv '{marca}.tmp' '{marca}'\n"); ps.chmod(0o755)
 os.environ["PATH"] = f"{d}:/usr/bin:/bin"
-assert D.notificar("Equipo IA", "#3 en pausa: it's CI", {}) is True
+texto = "#3 en pausa: it's CI ‘x’; Remove-Item ’ $(whoami) \"y\""   # comillas ASCII y tipográficas
+assert D.notificar("Equipo IA", texto, {}) is True
 for _ in range(50):
-    if marca.exists() and marca.read_text():
+    if marca.exists():
         break
     time.sleep(0.1)
 t = marca.read_text()
-assert "ShowBalloonTip" in t and "#3 en pausa: it''s CI" in t, t
+script = t.split("\nTITULO=")[0]
+assert "ShowBalloonTip" in script and "$env:EQUIPO_IA_AVISO_TEXTO" in script, t
+assert "it's" not in script and "Remove-Item" not in script and "‘" not in script, script   # el texto no entra en el código
+assert f"TEXTO={texto}\n" in t and "TITULO=Equipo IA\n" in t, t                              # viaja como dato
+assert "EQUIPO_IA_AVISO_TITULO" in t.split("WSLENV=")[1] and "EQUIPO_IA_AVISO_TEXTO" in t.split("WSLENV=")[1], t
 marca.unlink()
 assert D.notificar("x", "y", {"diagnosticos": {"notificar_windows": False}}) is False
 os.environ["EQUIPO_IA_NOTIFICAR"] = "0"
@@ -2007,6 +2040,64 @@ assert D.leer_avisos(C.ESTADO) == [], D.leer_avisos(C.ESTADO)
 cfg["diagnosticos"] = {"comprobar_codigo_min": 0}; C.CODIGO_ARRANQUE = arranque   # 0 lo apaga
 C.avisos_del_equipo(cfg, Proc(), con, {}, {})
 assert D.leer_avisos(C.ESTADO) == []
+PY
+
+python3 - "$S.ajeno" <<'PY' && ok "coordinador: red, dependencias y pruebas con su comentario y árbol; log de la CI sin secretos; cuota sin arreglo automático sin promesas; index.lock ajeno intacto" || mal "comentarios del coordinador por caso / index.lock ajeno"
+import os, subprocess, sys, time
+from pathlib import Path
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+class GH:
+    def __init__(self): self.com = []
+    def comentar(self, n, cuerpo): self.com.append((n, cuerpo))
+class Cola:
+    def bloquear(self, *a): pass
+    def desbloquear(self, *a): pass
+def proc(cfg):
+    p = object.__new__(C.Procesador)
+    p.cfg, p.repo, p.gh, p.cola, p.git_lock = cfg, cfg["repo"], GH(), Cola(), C.threading.Lock()
+    return p
+cfg = C.cargar_config()
+con = C.db()
+p = proc(cfg)
+casos = {9801: (C.Bloqueo("Error de red persistente", "Comprueba la conexión y ejecuta `reanudar`.", "timeout"),
+                "**Diagnóstico: Error de red**", "- ⭐ **A. Reanudar** (recomendada)"),
+         9802: (C.Bloqueo("Dependencias pendientes: #2", "Espera a #2.", ""),
+                "**Diagnóstico: Dependencias pendientes**", "- ⭐ **A. Esperar a las dependencias** (recomendada)"),
+         9803: (C.Bloqueo("Pruebas fallidas: código 1", "Revisa la salida y ejecuta `reanudar`.", "FAILED test_x"),
+                "**Diagnóstico: Pruebas fallidas**", "- ⭐ **A. Reintentar con el agente** (recomendada)")}
+for n, (b, titulo, rec) in casos.items():
+    p._bloquear(con, n, b)
+    cuerpo = [c for m, c in p.gh.com if m == n]
+    assert len(cuerpo) == 1 and titulo in cuerpo[0] and "· @oscar" in cuerpo[0] and rec in cuerpo[0], (n, p.gh.com)
+    p._bloquear(con, n, b)                                       # misma causa: no se repite
+    assert len([c for m, c in p.gh.com if m == n]) == 1, p.gh.com
+# CI en rojo con un token en la aserción: el comentario cita el error, pero redactado
+token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+p._bloquear(con, 9804, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "`reanudar 9804 --desde agente`",
+                                 f"t\tRun\tTokenTest: Failed asserting that '{token}' is 'x'. Avisa a @alguien"))
+cuerpo = [c for m, c in p.gh.com if m == 9804][0]
+assert "**Diagnóstico: CI en rojo**" in cuerpo and "Failed asserting that" in cuerpo, cuerpo
+assert token not in cuerpo and token[:6] in cuerpo and "@alguien" not in cuerpo, cuerpo
+# Cuota con arreglar_solos desactivado: no se programa nada y el comentario no promete reanudarse sola
+p2 = proc(dict(cfg, diagnosticos={"arreglar_solos": False}))
+p2._bloquear(con, 9805, C.Bloqueo("Cuota agotada o límite de uso alcanzado", "`reanudar 9805`", "usage limit"))
+cuerpo = p2.gh.com[0][1]
+assert "**Diagnóstico: Cuota agotada**" in cuerpo and "se reanuda sola" not in cuerpo and "**A. Esperar**" not in cuerpo, cuerpo
+assert "- ⭐ **A. Reanudar cuando se renueve la cuota** (recomendada)" in cuerpo, cuerpo
+# index.lock viejo citado en el error pero de OTRO repositorio: no se borra ni se reanuda la tarea
+d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
+for r in ("otro", "tarea"):
+    subprocess.run(["git", "init", "-q", str(d / r)], check=True)
+ajeno = d / "otro" / ".git" / "index.lock"; ajeno.write_text(""); os.utime(ajeno, (time.time() - 3600,) * 2)
+fila = {"issue": 9806, "causa": f"Pruebas fallidas: fatal: Unable to create '{ajeno}': File exists.", "tiempos": "{}",
+        "pr_numero": None, "rama": "agente/issue-9806", "worktree": str(d / "tarea"), "rama_base": "main", "paso": "agente"}
+class Con:
+    def execute(self, *a): return self
+    def fetchall(self): return [fila]
+p3 = proc(cfg); resumen = {}
+p3.arreglos_automaticos(Con(), resumen)
+assert ajeno.exists() and not resumen and not p3.gh.com, (resumen, p3.gh.com)
 PY
 
 cat >> "$S.revlib/revlib.py" <<'PY'

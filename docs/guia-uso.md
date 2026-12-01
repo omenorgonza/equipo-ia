@@ -179,9 +179,12 @@ Windows (también desde WSL), sale un globo de notificación si existe `powershe
 | Caso | Qué hace el equipo |
 |---|---|
 | **Conflictos con `main`** que un merge resuelve limpio | Hace el merge de `main` en la rama, lo sube y sigue (CI y revisión) **sin llamar al agente**. Un conflicto real no se toca: se ofrecen las opciones. |
-| **`index.lock` olvidado** | Si es más viejo que `index_lock_viejo_s` (nadie lo usa), lo retira y reanuda. Uno reciente se deja: puede ser de un git en marcha. |
+| **`index.lock` olvidado** | Solo el del **worktree de la tarea**: si es más viejo que `index_lock_viejo_s` (nadie lo usa), lo retira y reanuda. Uno reciente se deja (puede ser de un git en marcha) y uno de otro repositorio no se toca nunca: decides tú. |
 | **«fatal error in commit_refs»** al subir la rama | Comprueba en GitHub: si la rama ya tiene el commit, la tarea sigue. Si no, Bloqueo con opciones. |
-| **Cuota agotada** | Programa la reanudación a la hora que da el CLI (o tras `espera_cuota_min`) y la tarea sigue sola entonces. |
+| **Cuota agotada** | Programa la reanudación a la hora que da el CLI (o tras `espera_cuota_min`) y la tarea sigue sola entonces. Con `arreglar_solos: false` no se programa: el comentario lo dice y recomienda reanudarla tú cuando se renueve la cuota. |
+
+Lo que se cita del log en los comentarios (p. ej. la aserción de la CI) pasa antes por el filtro de secretos y de
+menciones. El globo de Windows recibe el texto como datos (variables de entorno), nunca dentro del código de PowerShell.
 
 **Lo que decides tú** (el comentario trae las opciones; la ⭐ es la recomendada):
 

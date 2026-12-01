@@ -2683,7 +2683,7 @@ class Procesador:
                 and any(c in b.causa for c in CAUSAS_DE_CALIDAD):
             anotar_leccion_pendiente(agente, numero, b.causa, str(ev))
         # #58: diagnóstico en lenguaje claro con árbol de soluciones; sin cuota, reanudación programada
-        texto_ev = self._texto_evidencia(b)
+        texto_ev = redactar(self._texto_evidencia(b))  # el diagnóstico cita el log (p. ej. la aserción de la CI)
         extra: dict = {}
         if f and D.clasificar(b.causa, texto_ev) == "cuota" and D.config(self.cfg)["arreglar_solos"]:
             cuando = D.hora_cuota(texto_ev, time.time(), D.config(self.cfg)["espera_cuota_min"])
@@ -2693,6 +2693,8 @@ class Procesador:
             extra["reanudar_en"] = D.hora_local(cuando)
             log(f"#{numero}: sin cuota; la reanudo sola a las {extra['reanudar_en']}")
         diag = D.diagnosticar(b.causa, numero, texto_ev, extra)
+        # La explicación puede citar el log (primer error de la CI, ruta del cerrojo): sin secretos ni menciones
+        diag["explicacion"] = publicable(diag["explicacion"])
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
         try:
@@ -2739,6 +2741,26 @@ class Procesador:
         actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
         self.cola.desbloquear(numero)
 
+    def _index_lock_de(self, f) -> Path | None:
+        """El `index.lock` del worktree de la tarea (su git-dir, `<clon>/.git/worktrees/<nombre>/index.lock`). Solo
+        ese se retira solo: un cerrojo citado en el error que pertenezca a otro repositorio no se toca nunca."""
+        wt = Path(f["worktree"]) if f["worktree"] else None
+        if not wt or not wt.is_dir():
+            return None
+        r = ejecutar(self.cfg["git_bin"] + ["rev-parse", "--absolute-git-dir"], cwd=wt, timeout=30)
+        gitdir = (r.stdout or "").strip()
+        return Path(gitdir) / "index.lock" if r.returncode == 0 and gitdir else None
+
+    @staticmethod
+    def _misma_ruta(a: str | Path, b: str | Path) -> bool:
+        try:
+            pa, pb = Path(a), Path(b)
+            if pa.exists() and pb.exists():
+                return os.path.samefile(pa, pb)
+            return os.path.normcase(str(pa.resolve())) == os.path.normcase(str(pb.resolve()))
+        except (OSError, ValueError):
+            return False
+
     # ---- #58: arreglos automáticos de los casos seguros (al empezar cada ciclo)
     def arreglos_automaticos(self, con, resumen: dict) -> None:
         """Tareas en pausa por un caso seguro y conocido: se arreglan y se reanudan solas. Conflictos con un merge
@@ -2764,15 +2786,17 @@ class Procesador:
                     resumen.setdefault("reanudadas_solas", []).append(n)
                 elif caso == "index-lock":
                     ruta = D.ruta_index_lock(causa)
-                    if not ruta:
-                        continue  # sin la ruta del cerrojo no se toca nada: decide Óscar con el diagnóstico
-                    viejo = D.lock_viejo(ruta, dc["index_lock_viejo_s"])
-                    if viejo is False:
-                        continue  # reciente: puede ser de un git en marcha; se mira en el ciclo siguiente
-                    hecho = "Ya no había ningún `index.lock`"
-                    if viejo:
-                        Path(ruta).unlink(missing_ok=True)
-                        hecho = f"Había un `index.lock` viejo (`{ruta}`) que ningún git usaba: lo he retirado"
+                    propio = self._index_lock_de(f)
+                    if not ruta or not propio or not self._misma_ruta(ruta, propio):
+                        continue  # sin ruta, o cerrojo de otro repositorio: no se toca nada; decide Óscar
+                    with self.git_lock:  # ningún git del coordinador corre mientras; el agente de la tarea está parado
+                        viejo = D.lock_viejo(propio, dc["index_lock_viejo_s"])
+                        if viejo is False:
+                            continue  # reciente: puede ser de un git en marcha; se mira en el ciclo siguiente
+                        hecho = "Ya no había ningún `index.lock`"
+                        if viejo:
+                            propio.unlink(missing_ok=True)
+                            hecho = f"Había un `index.lock` viejo (`{ruta}`) que ningún git usaba: lo he retirado"
                     log(f"#{n}: {hecho}; reanudo la tarea")
                     self._reanudar_solo(con, n)
                     self._avisar_arreglo(n, "index-lock", hecho + " y la tarea se ha reanudado.")

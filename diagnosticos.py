@@ -183,7 +183,8 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "después de todas las rondas." + (" Ya pasó otra vez: más rondas no van a ayudar." if segunda else ""))
         aceptar = _op("Aceptar el código tal cual", f"`reanudar {n} --aceptar-revision`: pasa a Review con los "
                       "hallazgos pendientes a la vista en la PR y decides tú al revisarla.", segunda,
-                      "si algún hallazgo es grave, pasa a C")
+                      # «Replantear la tarea» es la B la 2.ª vez (sin «Otra vuelta») y la C la 1.ª
+                      f"si algún hallazgo es grave, pasa a {'B' if segunda else 'C'}")
         agente = _op("Otra vuelta con el agente", f"`reanudar {n} --desde agente`: el agente recibe los hallazgos.",
                      not segunda, "si vuelve a agotar las rondas, pasa a B")
         opciones = ([aceptar] if segunda else [agente, aceptar]) + [
@@ -211,16 +212,28 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                 f"`reanudar {n}`."),
         ]
     elif caso == "cuota":
+        # Solo se promete la reanudación automática si el coordinador la ha programado (`reanudar_en`). Con
+        # diagnosticos.arreglar_solos desactivado no la hay: la tarea sigue en pausa hasta que alguien la reanude.
         cuando = extra.get("reanudar_en") or ""
-        explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). "
-                       + (f"La tarea se reanuda sola a las {cuando}." if cuando else
-                          "La tarea se reanuda sola cuando pase la espera configurada."))
-        opciones = [
-            _op("Esperar", "No hagas nada: se reanuda sola" + (f" a las {cuando}." if cuando else "."), True,
-                "si corre prisa, pasa a B"),
-            _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel o `agente {n} <otro>`) y `reanudar {n}`."),
-            _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado."),
-        ]
+        if cuando:
+            explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). "
+                           f"La tarea se reanuda sola a las {cuando}.")
+            opciones = [
+                _op("Esperar", f"No hagas nada: se reanuda sola a las {cuando}.", True, "si corre prisa, pasa a B"),
+                _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel o `agente {n} <otro>`) y "
+                    f"`reanudar {n}`."),
+                _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado."),
+            ]
+        else:
+            explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). No hay reanudación "
+                           "automática programada (`diagnosticos.arreglar_solos` desactivado): la tarea sigue en "
+                           "pausa hasta que la reanudes.")
+            opciones = [
+                _op("Reanudar cuando se renueve la cuota", "Cuando pase la hora de renovación que indica el CLI, "
+                    f"`reanudar {n}` (o «Reanudar» en el panel).", True, "si corre prisa, pasa a B"),
+                _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel o `agente {n} <otro>`) y "
+                    f"`reanudar {n}`."),
+            ]
     elif caso == "red":
         explicacion = "GitHub o el proveedor del agente no responden (red). No es un fallo de la tarea."
         opciones = [_op("Reanudar", f"Comprueba la conexión y `reanudar {n}`.", True)]
@@ -513,13 +526,19 @@ def notificar(titulo: str, texto: str, cfg: dict | None = None) -> bool:
     if not ps:
         return False
 
-    def lit(s: str) -> str:  # literal de PowerShell entre comillas simples
-        return "'" + re.sub(r"\s+", " ", s or "")[:240].replace("'", "''") + "'"
+    # El título y el texto nunca se interpolan en el código de PowerShell (que también trata ‘ ’ ‚ ‛ como comillas
+    # simples): viajan en variables de entorno y el script fijo solo las lee como datos.
+    def limpio(s: str) -> str:
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", re.sub(r"\s+", " ", str(s or "")))[:240]
     script = ("Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; "
               "$n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; "
-              f"$n.Visible = $true; $n.ShowBalloonTip(10000, {lit(titulo)}, {lit(texto)}, 'Info'); "
-              "Start-Sleep -Seconds 11; $n.Dispose()")
-    kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+              "$n.Visible = $true; $n.ShowBalloonTip(10000, $env:EQUIPO_IA_AVISO_TITULO, $env:EQUIPO_IA_AVISO_TEXTO, "
+              "'Info'); Start-Sleep -Seconds 11; $n.Dispose()")
+    env = dict(os.environ, EQUIPO_IA_AVISO_TITULO=limpio(titulo), EQUIPO_IA_AVISO_TEXTO=limpio(texto))
+    if os.name != "nt":  # desde WSL, las variables solo llegan a powershell.exe si se nombran en WSLENV
+        previo = [x for x in env.get("WSLENV", "").split(":") if x and not x.startswith("EQUIPO_IA_AVISO_")]
+        env["WSLENV"] = ":".join(previo + ["EQUIPO_IA_AVISO_TITULO", "EQUIPO_IA_AVISO_TEXTO"])
+    kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     else:
