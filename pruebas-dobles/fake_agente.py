@@ -86,18 +86,36 @@ if "=== REVISIÓN ENTRE AGENTES" in prompt:
     # Criterio de revisión (#53): sinrepro (bloqueante sin como_reproducir en la ronda 1), nuevo (bloqueante real en la
     # ronda 1 y, en la 2, otro bloqueante «nuevo» en EL MISMO archivo: no es pendiente ni regresión aunque el archivo
     # tuviera un bloqueante en la ronda 1), limpio (sin hallazgos).
+    # Revisión que converge (#71): carrera (bloqueante de la ronda 1 que es una carrera entre procesos, con
+    # como_reproducir), ronda3 (bloqueantes reales en las rondas 1 y 2 y, en la 3, uno que no cita ningún criterio),
+    # laxa (bloqueante de uso normal sin criterio en la ronda 1), crece (bloqueante real en la ronda 1; la corrección
+    # del autor infla el diff).
     falla = {"corrige": ronda == 1, "escala": ronda <= 2, "agota": True, "sinrepro": ronda == 1,
-             "nuevo": ronda <= 2}.get(guion, False)
+             "nuevo": ronda <= 2, "carrera": ronda == 1, "ronda3": ronda <= 3, "laxa": ronda == 1,
+             "crece": ronda == 1}.get(guion, False)
     bloq = {"gravedad": "bloqueante", "archivo": ruta, "detalle": f"Falta la explicación ({guion}, ronda {ronda}), @oscar #1",
-            "como_reproducir": f"Abre {ruta}: no explica qué hace (criterio de la tarea)"}
+            "como_reproducir": f"Abre {ruta}: no explica qué hace (criterio de la tarea)",
+            "clase": "criterio", "criterio": f"existe {ruta}"}
     if ronda > 1:
         bloq["relacion"] = "pendiente"
     if guion == "sinrepro":
         del bloq["como_reproducir"]
     if guion == "nuevo" and ronda == 2:
         bloq = {"gravedad": "bloqueante", "archivo": ruta, "relacion": "nuevo",
-                "detalle": "Caso rarísimo (nuevo, ronda 2): carrera con una escritura parcial de GitHub",
-                "como_reproducir": "Corta la red justo entre dos escrituras de GitHub"}
+                "detalle": "Caso rarísimo (nuevo, ronda 2): el título no admite emojis",
+                "como_reproducir": f"Escribe un emoji en el título de {ruta}"}
+    if guion == "carrera":
+        bloq = {"gravedad": "bloqueante", "archivo": ruta, "clase": "uso",
+                "detalle": "Carrera (carrera, ronda 1): otro proceso puede mover la tarjeta entre la lectura y la escritura",
+                "como_reproducir": "Haz que el coordinador mueva la tarjeta justo entre la última lectura y t.mover"}
+    if guion == "ronda3" and ronda == 3:
+        bloq = {"gravedad": "bloqueante", "archivo": ruta, "relacion": "pendiente", "clase": "uso",
+                "detalle": "Sin criterio (ronda3, ronda 3): el título podría ser otro",
+                "como_reproducir": f"Abre {ruta}: el título no es el que yo pondría"}
+    if guion == "laxa":
+        bloq = {"gravedad": "bloqueante", "archivo": ruta, "clase": "uso",
+                "detalle": "Uso normal (laxa, ronda 1): el título no lleva fecha",
+                "como_reproducir": f"Abre {ruta}: no hay fecha"}
     hallazgos = [bloq] if falla else [{"gravedad": "menor", "archivo": ruta, "detalle": "El título podría ser más claro"}]
     if guion == "limpio":
         hallazgos = []
@@ -199,6 +217,8 @@ elif "Crea el archivo docs/" in prompt:
         sys.exit(1)
     previo = Path(ruta).read_text() if Path(ruta).exists() else ""
     Path(ruta).write_text(previo + "# Hecho por el equipo\n" if not previo else previo + "Corregido tras la revisión de la CI.\n")
+    if previo and "[REV:crece]" in prompt:  # la corrección añade guardas y más guardas (#71): el diff crece
+        Path(ruta).write_text(Path(ruta).read_text() + "".join(f"Guarda contra otra carrera {i}.\n" for i in range(40)))
     # Cola con solapes (#51): [COLA:<archivo>=<texto>] escribe además ese archivo fuera de docs/ (código compartido)
     # Solo rutas relativas dentro del worktree: el texto de la issue no puede llevar al doble fuera de él.
     raiz = Path.cwd().resolve()

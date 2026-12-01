@@ -13,7 +13,8 @@ Operaciones principales:
   vigilar              Procesa la cola en bucle hasta `parar` o Ctrl+C.
   parar                Pide a `vigilar` que se detenga tras la tarea en curso.
   estado               Muestra el registro local de tareas.
-  reanudar N           Vuelve a encolar la issue N desde el paso pendiente.
+  reanudar N           Vuelve a encolar la issue N desde el paso pendiente (--aceptar-revision: acepta el código
+                       tal cual tras la revisión entre agentes, sin más rondas).
   agente [N AGENTE]    Cambia el agente de la tarjeta N (Backlog, Planning o To Do); sin argumentos, sincroniza
                        el campo Agente del tablero con las etiquetas agent:*.
 Auxiliares:
@@ -67,12 +68,20 @@ REVISION_DEFECTO = {
     "reservas": {},            # revisor sin cuota → quién revisa en su lugar (p. ej. {"codex": "claude"})
     # "normal": bloquean solo criterios incumplidos, fallos del uso normal y seguridad, con cómo reproducirlos; los
     # bloqueantes nuevos de la ronda 2+ que no son pendientes ni regresiones cuentan como menores.
+    # Con normal y laxa, las carreras y los fallos transitorios cuentan como menores y, desde la ronda 3, solo bloquea
+    # lo que cita un criterio de aceptación (#71).
+    # "laxa": solo bloquean criterios incumplidos y seguridad (también con la etiqueta `revision:laxa` en la issue).
     # "estricto": cualquier bloqueante del revisor bloquea (comportamiento anterior a la #53).
     "criterio": "normal",
     # tarjeta_flecos (true/false): PR aprobada con menores → una tarjeta de flecos en Planning. Sin la clave: true con
     # criterio normal y false con estricto.
+    # Una corrección que hace crecer el diff más de este porcentaje (y al menos MIN_LINEAS_CRECIMIENTO líneas) →
+    # Bloqueo sin más rondas (#71). 0 lo desactiva.
+    "crecimiento_max": 50,
 }
-CRITERIOS_REVISION = ("normal", "estricto")
+CRITERIOS_REVISION = ("normal", "laxa", "estricto")
+ETIQUETA_LAXA = "revision:laxa"
+MIN_LINEAS_CRECIMIENTO = 20  # crecer de 2 a 4 líneas no es un bucle de revisión
 ESTADO = PD / "estado"
 DB_PATH = ESTADO / "registro.db"
 LOCK_PATH = ESTADO / "coordinador.lock"
@@ -188,7 +197,8 @@ def normalizar_cadena(valor) -> list[str]:
 
 
 def normalizar_criterio(valor) -> str:
-    """revision.criterio: "normal" o "estricto" (mayúsculas y espacios dan igual). Otro valor → "normal", con aviso."""
+    """revision.criterio: "normal", "laxa" o "estricto" (mayúsculas y espacios dan igual). Otro valor → "normal",
+    con aviso."""
     c = valor.strip().lower() if isinstance(valor, str) else valor
     if c in CRITERIOS_REVISION:
         return c
@@ -196,7 +206,7 @@ def normalizar_criterio(valor) -> str:
     if marca not in _avisos_bool:
         _avisos_bool.add(marca)
         log(f"⚠ revision.criterio: valor no válido {json.dumps(valor, ensure_ascii=False)} en el config.json; "
-            "uso \"normal\" (escribe \"normal\" o \"estricto\")")
+            "uso \"normal\" (escribe \"normal\", \"laxa\" o \"estricto\")")
     return "normal"
 
 
@@ -246,6 +256,14 @@ def cargar_config() -> dict:
     rev["rondas_maximas"] = max(rev["rondas_minimas"], int(rev["rondas_maximas"]))
     rev["antes_de_pr"] = normalizar_bool(rev.get("antes_de_pr", AUSENTE), False, "revision.antes_de_pr")
     rev["criterio"] = normalizar_criterio(rev.get("criterio"))
+    try:
+        rev["crecimiento_max"] = max(0, int(rev.get("crecimiento_max")))
+    except (TypeError, ValueError):
+        marca = f"revision.crecimiento_max={rev.get('crecimiento_max')!r}"
+        if marca not in _avisos_bool:
+            _avisos_bool.add(marca)
+            log(f"⚠ revision.crecimiento_max: valor no válido {rev.get('crecimiento_max')!r}; uso 50 (un porcentaje; 0 lo apaga)")
+        rev["crecimiento_max"] = 50
     rev["tarjeta_flecos"] = normalizar_bool(rev.get("tarjeta_flecos", AUSENTE), rev["criterio"] != "estricto",
                                             "revision.tarjeta_flecos")
     cfg["revision"] = rev
@@ -1688,6 +1706,7 @@ def validar_issue(cfg: dict, issue: dict, escalado_a: str | None = None) -> tupl
                       f"Deja una sola etiqueta de agente ({', '.join(activas) or 'no hay ningún agente activo'}) "
                       "y vuelve a poner ready.")
     datos = parsear_issue(issue.get("body", ""))
+    datos["etiquetas"] = sorted(etiquetas)  # p. ej. `revision:laxa`
     if datos["agente"] and datos["agente"] != agente and agente != escalado_a:
         raise Bloqueo(f"El campo Agente ({datos['agente']}) no coincide con la etiqueta ({agente})",
                       "Corrige el campo o la etiqueta y vuelve a poner ready.")
@@ -1986,6 +2005,12 @@ def extraer_veredicto(texto: str) -> dict | None:
         relacion = str(h.get("relacion") or "").strip().lower()
         if relacion in ("pendiente", "regresion", "regresión", "nuevo"):
             x["relacion"] = relacion.replace("ó", "o")
+        criterio = h.get("criterio")
+        if isinstance(criterio, (str, int)) and not isinstance(criterio, bool) and str(criterio).strip():
+            x["criterio"] = _corto(str(criterio).strip(), 400)
+        clase = str(h.get("clase") or "").strip().lower()
+        if clase in ("criterio", "uso", "seguridad"):
+            x["clase"] = clase
         hallazgos.append(x)
     if veredicto == "cambios" and not hallazgos:
         return None
@@ -2009,20 +2034,73 @@ REBAJA_NUEVO = "nuevo en esta ronda: no es un pendiente de una ronda anterior ni
 REBAJA_SIN_RELACION = "sin `relacion` con las rondas anteriores: no consta que sea un pendiente ni una regresión"
 
 
-def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str]) -> list[dict]:
-    """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir` y, en una ronda de
-    regresiones, si el revisor lo declara (campo `relacion`) como pendiente de un archivo con un bloqueante de una
-    ronda anterior del ciclo (`pendientes`) o como regresión, en cualquier archivo (una corrección puede romper a un
-    consumidor que no edita). Sin `relacion`, con "nuevo" o con un "pendiente" sin bloqueante anterior en ese archivo,
-    pasa a «menor» con el motivo en `rebajado`. Las pruebas en rojo bloquean siempre. "estricto": tal cual."""
+REBAJA_CARRERA = "carrera entre procesos o fallo transitorio: no es un fallo del uso normal"
+REBAJA_RONDA3 = "desde la ronda 3 solo bloquea lo que cita un criterio de aceptación incumplido"
+REBAJA_LAXA = "revisión laxa: solo bloquean criterios de aceptación incumplidos y seguridad"
+# Carreras entre procesos y fallos transitorios (#71): «haz que el coordinador mueva la tarjeta justo entre la última
+# lectura y la escritura…». Cada guarda nueva abre otra carrera; para un equipo de una persona no compensa.
+_RE_CARRERA = re.compile(
+    r"carrera|\brace\b|toctou|entre (?:la|el|su|una|un) (?:última |primera |segunda )?(?:lectura|consulta|comprobación|"
+    r"validación|relectura|escritura|llamada|paso|ciclo)s? y |justo (?:entre|antes|después|cuando|mientras)|"
+    r"al mismo tiempo|simult[aá]ne|concurren|transitori|fallo temporal|error temporal|intermitente|"
+    r"escritura parcial|escrituras parciales|a mitad de|ca[ií]da (?:justo|entre|del coordinador|a mitad)|"
+    r"se interrump|interrupción|entre dos (?:pasos|escrituras|lecturas|ciclos|procesos)|otro proceso|dos procesos",
+    re.I)
+
+
+def es_carrera(h: dict) -> bool:
+    """¿El hallazgo describe una carrera entre procesos o un fallo transitorio (por su detalle o su reproducción)?"""
+    return bool(_RE_CARRERA.search(f"{h.get('detalle') or ''}\n{h.get('como_reproducir') or ''}"))
+
+
+def _norm_criterio(texto: str) -> str:
+    t = re.sub(r"[`'\"«»“”]", "", str(texto or "").lower())
+    t = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?", "", t)
+    return re.sub(r"\s+", " ", t).strip(" .;:,")
+
+
+def lista_criterios(texto: str) -> list[str]:
+    """Criterios de aceptación de la issue, uno por línea (sin viñetas, numeración ni casillas)."""
+    return [c for c in (_norm_criterio(l) for l in str(texto or "").splitlines()) if c]
+
+
+def cita_criterio(h: dict, criterios: list[str]) -> bool:
+    """¿El hallazgo cita (campo `criterio`) uno de los criterios de aceptación? Vale su número (1, «criterio 2», #3)
+    o su texto, completo o un fragmento reconocible."""
+    c = _norm_criterio(h.get("criterio") or "")
+    if not c or not criterios:
+        return False
+    m = re.fullmatch(r"(?:criterio\s*)?(?:n\.?º\s*)?#?(\d+)", c)
+    if m:
+        return 1 <= int(m.group(1)) <= len(criterios)
+    return len(c) >= 8 and any(c in k or k in c for k in criterios)
+
+
+def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str], n: int = 0,
+                     criterios: list[str] | None = None) -> list[dict]:
+    """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir`, no es una carrera
+    entre procesos ni un fallo transitorio y, en una ronda de regresiones, si el revisor lo declara (campo `relacion`)
+    como pendiente de un archivo con un bloqueante de una ronda anterior del ciclo (`pendientes`) o como regresión, en
+    cualquier archivo (una corrección puede romper a un consumidor que no edita). Sin `relacion`, con "nuevo" o con un
+    "pendiente" sin bloqueante anterior en ese archivo, pasa a «menor». Desde la ronda 3 (`n`, salvo la intensiva)
+    solo bloquea lo que cita uno de los `criterios` de aceptación. "laxa": además, solo bloquean los criterios citados
+    y la seguridad (`clase`). Lo rebajado lleva el motivo en `rebajado`. Las pruebas en rojo bloquean siempre.
+    "estricto": tal cual."""
     if criterio == "estricto":
         return hallazgos
+    criterios = criterios or []
     for h in hallazgos:
         if h["gravedad"] != "bloqueante" or h.get("origen") == "pruebas":
             continue
         motivo = ""
         if not h.get("como_reproducir"):
             motivo = REBAJA_SIN_REPRO
+        elif es_carrera(h):
+            motivo = REBAJA_CARRERA
+        elif criterio == "laxa" and h.get("clase") != "seguridad" and not cita_criterio(h, criterios):
+            motivo = REBAJA_LAXA
+        elif n >= 3 and tipo != "intensiva" and not cita_criterio(h, criterios):
+            motivo = REBAJA_RONDA3
         elif tipo == "regresiones":
             relacion = h.get("relacion")
             if not relacion:
@@ -2032,6 +2110,36 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
         if motivo:
             h["gravedad"], h["rebajado"] = "menor", motivo
     return hallazgos
+
+
+def opciones_sin_rondas(numero: int) -> str:
+    """Recuperación cuando más rondas no van a converger: decide Óscar, sin «Reintentar con el agente» (#71)."""
+    return (f"Óscar decide (sin más rondas ni reintento con el agente), una de tres: "
+            f"1) aceptar el código tal cual: `reanudar {numero} --aceptar-revision` (pasa a Testing / Review con los "
+            f"hallazgos pendientes a la vista en la PR); "
+            f"2) corregirlo tú en el worktree y `reanudar {numero}` (rondas nuevas); "
+            f"3) replantear la tarea: divídela o concreta sus criterios en la issue, o ponle la etiqueta "
+            f"`{ETIQUETA_LAXA}`, y `reanudar {numero}` (o ciérrala).")
+
+
+def criterio_de_tarea(cfg: dict, datos: dict) -> str:
+    """revision.criterio de esta tarea: la etiqueta `revision:laxa` de la issue manda sobre el config.json."""
+    if ETIQUETA_LAXA in (datos.get("etiquetas") or []):
+        return "laxa"
+    return cfg["revision"].get("criterio", "normal")
+
+
+def lineas_diff(diff: str) -> int:
+    """Líneas añadidas y quitadas de un diff unificado (sin las cabeceras ---/+++)."""
+    return sum(1 for l in (diff or "").splitlines()
+               if l[:1] in "+-" and l[:1] and not l.startswith(("+++ ", "--- ")))
+
+
+def crecimiento_excesivo(antes: int, ahora_: int, maximo: int) -> bool:
+    """¿La corrección hace crecer el diff más de `maximo` % (y al menos MIN_LINEAS_CRECIMIENTO líneas)?"""
+    if maximo <= 0 or antes <= 0:
+        return False
+    return ahora_ - antes >= MIN_LINEAS_CRECIMIENTO and ahora_ * 100 > antes * (100 + maximo)
 
 
 def menores_del_ciclo(rev: dict) -> list[dict]:
@@ -2113,10 +2221,10 @@ Criterios de aceptación:
 {diff}{cortado}
 [{m} FIN]
 
-{criterio_revisor(criterio, tipo)}"""
+{criterio_revisor(criterio, tipo, n)}"""
 
 
-def criterio_revisor(criterio: str, tipo: str) -> str:
+def criterio_revisor(criterio: str, tipo: str, n: int = 1) -> str:
     """Qué cuenta como bloqueante y forma de la respuesta (revision.criterio)."""
     if criterio == "estricto":
         return """Un hallazgo es «bloqueante» si incumple un criterio, rompe algo, abre un problema de seguridad o privacidad, o deja sin
@@ -2134,20 +2242,38 @@ que sigue sin corregir), "regresion" (algo que funcionaba y las correcciones han
 que no han tocado) o "nuevo". Un bloqueante nuevo que no es pendiente ni regresión cuenta como menor: si lo ves ahora,
 anótalo como menor. Un bloqueante sin `relacion` también cuenta como menor.
 """
-    return f"""Un hallazgo es «bloqueante» SOLO si es un fallo real de una de estas tres clases:
-1. Incumple un criterio de aceptación de la tarea (o deja sin probar lo que la tarea exige probar).
-2. Rompe el uso normal: algo que fallará al usar el cambio como se espera, con datos y pasos habituales.
-3. Abre un problema de seguridad o privacidad (secretos, permisos, datos personales, ejecución no prevista).
-Todo lo demás es «menor» y no bloquea: casos rarísimos o muy improbables (carreras con escrituras parciales de GitHub,
-combinaciones de agentes inactivos, caídas justo entre dos pasos), mejoras, estilo, deuda, cosas que la tarea no pide o
-que la plataforma no permite (p. ej. configurar vistas del tablero que la API de Projects no expone). Los menores no se
-pierden: van a una tarjeta de flecos para que Óscar decida.
+    if n >= 3 and tipo != "intensiva":
+        ronda2 += """
+Esta es la ronda {n}: solo bloquea lo que incumple un criterio de aceptación de la tarea. Cita ese criterio en el
+campo `criterio` (su texto o su número en la lista). Un bloqueante que no cita un criterio cuenta como menor.
+""".replace("{n}", str(n))
+    if criterio == "laxa":
+        clases = """Esta tarea tiene la revisión LAXA: un hallazgo es «bloqueante» SOLO si es de una de estas dos clases:
+1. Incumple un criterio de aceptación de la tarea: cítalo en `criterio` (su texto o su número en la lista).
+2. Abre un problema de seguridad o privacidad (secretos, permisos, datos personales, ejecución no prevista): pon
+   `"clase": "seguridad"`.
+Todo lo demás, también los fallos del uso normal que ningún criterio pide, es «menor»."""
+    else:
+        clases = """Un hallazgo es «bloqueante» SOLO si es un fallo real de una de estas tres clases (indícala en `clase`):
+1. "criterio": incumple un criterio de aceptación de la tarea (o deja sin probar lo que la tarea exige probar).
+   Cita ese criterio en `criterio` (su texto o su número en la lista).
+2. "uso": rompe el uso normal: algo que fallará al usar el cambio como se espera, con datos y pasos habituales.
+3. "seguridad": abre un problema de seguridad o privacidad (secretos, permisos, datos personales, ejecución no
+   prevista)."""
+    return f"""{clases}
+Todo lo demás es «menor» y no bloquea: casos rarísimos o muy improbables, mejoras, estilo, deuda, cosas que la tarea no
+pide o que la plataforma no permite (p. ej. configurar vistas del tablero que la API de Projects no expone). Las
+CARRERAS entre procesos y los fallos TRANSITORIOS (otro proceso que escribe justo entre una lectura y una escritura,
+escrituras parciales de GitHub, caídas o cortes de red justo entre dos pasos) son siempre menores: el equipo es de una
+sola persona y cada guarda nueva abre otra carrera. Los menores no se pierden: van a una tarjeta de flecos para que
+Óscar decida.
 Cada bloqueante DEBE llevar `como_reproducir`: pasos concretos de uso normal (o el criterio exacto) y qué se ve mal.
 Un bloqueante sin `como_reproducir` cuenta como menor.
 {ronda2}Cita el archivo y explica qué falla y cómo se nota, en una frase.
 Responde SOLO con un objeto JSON de esta forma (hallazgos vacío si no hay ninguno; riesgos: lo que queda sin cubrir):
 {{"veredicto": "aprobada" | "cambios", "hallazgos": [{{"gravedad": "bloqueante" | "menor", "archivo": "ruta", \
-"detalle": "qué falla", "como_reproducir": "pasos y resultado (obligatorio en los bloqueantes)"{relacion}}}], \
+"detalle": "qué falla", "como_reproducir": "pasos y resultado (obligatorio en los bloqueantes)", \
+"clase": "criterio" | "uso" | "seguridad", "criterio": "criterio de aceptación incumplido (si lo hay)"{relacion}}}], \
 "riesgos": ["riesgo residual"]}}
 """
 
@@ -2177,18 +2303,24 @@ def seccion_revision(tiempos: dict, cfg: dict) -> str:
         rev = {}  # las rondas son de código anterior: la sección vuelve a «pendiente»
     rondas = rev.get("rondas", [])
     lineas = [MARCA_REVISION[0], "### Revisión entre agentes"]
-    if rev.get("completa_sha"):
+    if rev.get("completa_sha") and rev.get("aceptada"):
+        lineas.append(f"Resultado: ✋ **aceptada por Óscar** sin aprobación de los revisores, tras {len(rondas)} rondas, "
+                      f"sobre `{rev['completa_sha'][:10]}` (los hallazgos pendientes están abajo).")
+    elif rev.get("completa_sha"):
         lineas.append(f"Resultado: ✅ **aprobada** tras {len(rondas)} rondas sobre `{rev['completa_sha'][:10]}`. "
                       f"Revisores: {', '.join(sorted({r['revisor'] for r in rondas}))}.")
     else:
         lineas.append(f"Resultado: ⏳ pendiente ({len(rondas)} de {rc['rondas_minimas']} rondas mínimas).")
     lineas += ["", publicable(historial_revision(rev, rc["rondas_minimas"], 6000)), ""]
-    if rc.get("criterio") == "estricto":
+    criterio = rev.get("criterio") or rc.get("criterio")
+    if criterio == "estricto":
         lineas.append("- Criterio de revisión: estricto (bloquea cualquier hallazgo bloqueante del revisor).")
     else:
         rebajados = sum(1 for r in rondas for h in r["hallazgos"] if h.get("rebajado"))
-        lineas.append("- Criterio de revisión: normal (bloquean solo criterios incumplidos, fallos del uso normal y "
-                      "seguridad, con cómo reproducirlos)"
+        texto = ("laxa (bloquean solo criterios incumplidos y seguridad" if criterio == "laxa" else
+                 "normal (bloquean solo criterios incumplidos, fallos del uso normal y seguridad")
+        lineas.append(f"- Criterio de revisión: {texto}, con cómo reproducirlos; carreras y fallos transitorios son "
+                      "menores; desde la ronda 3, solo criterios citados)"
                       + (f"; {rebajados} hallazgo(s) marcados como bloqueantes cuentan como menores." if rebajados else "."))
     flecos = meta.get("flecos")
     if flecos and flecos.get("issue") and not rev.get("repetir"):
@@ -3429,6 +3561,13 @@ class Procesador:
         rev, meta = t.get("revision") or {}, t.get("revision_meta") or {}
         if publicada:
             self._publicar_rondas(con, numero, rev, meta)
+        if rev.get("aceptar") and not rev.get("repetir") and not self._sucio(wt):
+            # `reanudar N --aceptar-revision`: Óscar acepta el código tal cual, sin más rondas (#71)
+            rev.pop("aceptar")
+            rev.update(completa_sha=self._head(wt), cuando=ahora(), aceptada=True, agotada=False, correccion=None)
+            self._guardar_revision(con, numero, rev, meta)
+            log(f"#{numero}: Óscar acepta el código sin más rondas de revisión")
+            return agente
         if rev.get("completa_sha") and rev["completa_sha"] == self._head(wt) and not self._sucio(wt) \
                 and not rev.get("repetir"):
             return agente
@@ -3453,6 +3592,9 @@ class Procesador:
                 self._guardar_revision(con, numero, rev, meta)
             if rev.get("correccion") == "escrita" or self._sucio(wt):
                 self._cerrar_correccion(con, numero, datos, agente, wt, rama, base, rev, meta, publicada)
+            # 1 bis. la corrección no puede inflar el diff: más guardas no hacen converger la revisión (#71)
+            if ultima and bloqueantes(ultima) and ultima.get("lineas") and self._head(wt) != ultima["sha"]:
+                self._frenar_crecimiento(con, numero, wt, base, rev, meta, ultima)
 
             # 2. ronda
             intensiva = antes and self._toca_intensiva(con, numero, meta)
@@ -3499,17 +3641,48 @@ class Procesador:
         if n >= maximas:
             rev["agotada"] = True
             rev["correccion"] = None
+            meta["agotadas"] = int(meta.get("agotadas") or 0) + 1
             self._guardar_revision(con, numero, rev, meta)
             resumen = publicable("; ".join(f"[{h['archivo']}] {h['detalle']}" for h in bloq))
+            if meta["agotadas"] >= 2:  # segunda vez: otro reintento con el agente no converge (#71)
+                raise Bloqueo(
+                    f"Revisión entre agentes: {n} rondas agotadas por {meta['agotadas']}.ª vez con {len(bloq)} "
+                    f"hallazgo(s) bloqueante(s) pendientes: " + _corto(resumen, 500),
+                    opciones_sin_rondas(numero),
+                    redactar(historial_revision(rev, rc["rondas_minimas"], 20000)))
             raise Bloqueo(
                 f"Revisión entre agentes: {n} rondas agotadas con {len(bloq)} hallazgo(s) bloqueante(s) pendientes: "
                 + _corto(resumen, 500),
                 f"Óscar decide: `reanudar {numero} --desde agente` (el agente recibe los hallazgos), o corrige en el "
-                f"worktree y ejecuta `reanudar {numero}` (nuevas rondas).",
+                f"worktree y ejecuta `reanudar {numero}` (nuevas rondas), o acepta el código tal cual con "
+                f"`reanudar {numero} --aceptar-revision`.",
                 redactar(historial_revision(rev, rc["rondas_minimas"], 20000)))
         rev["correccion"] = "pendiente"
         self._guardar_revision(con, numero, rev, meta)
         return agente
+
+    def _frenar_crecimiento(self, con, numero: int, wt: Path, base: str, rev: dict, meta: dict, ultima: dict) -> None:
+        """Tras una corrección: si el diff ha crecido más de revision.crecimiento_max % respecto a la ronda anterior,
+        Bloqueo sin más rondas (las tres opciones de Óscar, sin reintento con el agente)."""
+        maximo = int(self.cfg["revision"].get("crecimiento_max", 50) or 0)
+        if maximo <= 0:
+            return
+        diff = self.git.run("-c", "core.quotepath=false", "diff", self._base_del_diff(wt, base, con, numero), "HEAD",
+                            cwd=wt, comprobar=False)
+        antes, ahora_ = int(ultima["lineas"]), lineas_diff(diff)
+        if not crecimiento_excesivo(antes, ahora_, maximo):
+            return
+        rev["agotada"] = True
+        rev["correccion"] = None
+        self._guardar_revision(con, numero, rev, meta)
+        pct = round((ahora_ - antes) * 100 / antes)
+        log(f"#{numero}: la corrección hace crecer el diff de {antes} a {ahora_} líneas (+{pct} %); sin más rondas")
+        raise Bloqueo(
+            f"Revisión entre agentes: la corrección de la revisión {ultima['n']} hace crecer el diff de {antes} a "
+            f"{ahora_} líneas (+{pct} %, más del {maximo} % permitido). Más guardas no hacen converger la revisión: "
+            "sin más rondas.",
+            opciones_sin_rondas(numero),
+            redactar(historial_revision(rev, self.cfg["revision"]["rondas_minimas"], 20000)))
 
     def _foto(self, wt: Path) -> tuple:
         return (self.git.run("rev-parse", "HEAD", cwd=wt), self.git.run("rev-parse", "--abbrev-ref", "HEAD", cwd=wt),
@@ -3528,7 +3701,8 @@ class Procesador:
                                   for p in evidencia)
         else:
             pruebas = str(self._tiempos(con, numero).get("pruebas") or "")
-        criterio = self.cfg["revision"].get("criterio", "normal")
+        criterio = criterio_de_tarea(self.cfg, datos)
+        rev["criterio"] = criterio
         prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas,
                                 criterio)
         intento, usados = 0, {revisor}
@@ -3574,9 +3748,11 @@ class Procesador:
                 rojas = [{"gravedad": "bloqueante", "archivo": "(pruebas)", "origen": "pruebas",
                           "detalle": _corto(f"La prueba «{p['clave']}» falla (código {p['codigo']}): {p['salida'][-600:]}", 900)}
                          for p in evidencia if p["estado"] == "rojo"]
-                hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"])
+                hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"], n,
+                                                   lista_criterios(datos.get("criterios")))
                 cambios = any(h["gravedad"] == "bloqueante" for h in hallazgos)
                 return {"n": n, "tipo": tipo, "revisor": revisor, "autor": autor, "sha": sha, "cuando": ahora(),
+                        "lineas": lineas_diff(diff),
                         "veredicto": veredicto["veredicto"] if criterio == "estricto" and not rojas
                         else ("cambios" if cambios else "aprobada"),
                         "hallazgos": hallazgos, "riesgos": veredicto["riesgos"],
@@ -3590,13 +3766,14 @@ class Procesador:
         raise Bloqueo(f"Revisión entre agentes: la ronda {n} no es válida ({motivo})",
                       f"Revisa el log del revisor ({revisor}) y ejecuta `reanudar {numero}`: la ronda se repite.", f"Log: {logp}")
 
-    def _criterio(self, wt: Path, rev: dict, criterio: str, tipo: str, sha: str, hallazgos: list[dict]) -> list[dict]:
+    def _criterio(self, wt: Path, rev: dict, criterio: str, tipo: str, sha: str, hallazgos: list[dict], n: int = 0,
+                  criterios: list[str] | None = None) -> list[dict]:
         """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
         bloqueante en una ronda anterior de este ciclo."""
         if criterio == "estricto":
             return hallazgos
         pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
-        return aplicar_criterio(hallazgos, criterio, tipo, pendientes)
+        return aplicar_criterio(hallazgos, criterio, tipo, pendientes, n, criterios)
 
     def _reserva_revisor(self, revisor: str, usados: set[str], autor: str,
                          original: str | None = None) -> tuple[str | None, str]:
@@ -4458,6 +4635,15 @@ def cmd_reanudar(a) -> None:
     if f["estado"] == "en_curso" and pid_vivo(f["pid"] or 0):
         sys.exit("La tarea está en curso en un coordinador activo.")
     campos = {"estado": "pendiente", "causa": None, "recuperacion": None}
+    if getattr(a, "aceptar_revision", False):  # Óscar acepta el código tal cual, sin más rondas (#71)
+        if a.desde:
+            sys.exit("--aceptar-revision no se combina con --desde.")
+        tiempos = json.loads(f["tiempos"] or "{}")
+        if not (tiempos.get("revision") or {}).get("rondas"):
+            sys.exit(f"La issue #{a.issue} no tiene rondas de revisión entre agentes que aceptar.")
+        tiempos["revision"]["aceptar"] = True
+        tiempos["revision"].pop("repetir", None)
+        campos["tiempos"] = json.dumps(tiempos)
     if a.desde:
         idx = PASOS.index(a.desde)
         campos["paso"] = PASOS[idx - 1] if idx > 0 else "reservada"
@@ -4575,6 +4761,8 @@ def main() -> None:
     x = sp.add_parser("reanudar")
     x.add_argument("issue", type=int)
     x.add_argument("--desde", choices=PASOS[1:-1], help="Repetir desde este paso (por defecto, el siguiente pendiente).")
+    x.add_argument("--aceptar-revision", action="store_true",
+                   help="Acepta el código tal cual tras la revisión entre agentes, sin más rondas.")
     x.set_defaults(f=cmd_reanudar)
     a = p.parse_args()
     if hasattr(sys.stdout, "reconfigure"):

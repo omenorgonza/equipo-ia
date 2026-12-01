@@ -125,6 +125,7 @@
       "codex": "claude"
     },
     "senior": "claude",
-    "criterio": "normal"
+    "criterio": "normal",
+    "crecimiento_max": 50
   }
 }

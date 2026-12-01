@@ -42,6 +42,9 @@ sigue en borrador (proyectos con `--prueba ci`) hasta que la revisión la aprueb
   junior: issues hijas, sin autorizar hasta que Óscar las pase a To Do.
 - **Rondas agotadas** (`rondas_maximas`) → Bloqueo con los hallazgos pendientes. `reanudar N --desde agente` se los pasa
   al agente; si los corriges tú en el worktree, `reanudar N`. `reanudar N --desde revision-agentes` pide rondas nuevas.
+  `reanudar N --aceptar-revision` acepta el código tal cual. Si las rondas se agotan **por segunda vez** en la misma
+  tarea, el Bloqueo ya no ofrece «Reintentar con el agente», solo las tres opciones de
+  [Revisión que converge](#revisión-que-converge-carreras-ronda-3-y-crecimiento-del-diff).
 - **Lecciones**: cada hallazgo bloqueante corregido (la ronda siguiente ya no marca ese archivo) se añade a
   `lecciones/<autor>.md` y a su skill.
 - La descripción de la PR lleva la sección «Revisión entre agentes» con rondas, revisores y resultado.
@@ -73,7 +76,43 @@ una vista del tablero que la API de Projects no expone). El coordinador lo compr
   generan lecciones (el autor no tuvo que corregirlos).
 
 `"criterio": "estricto"` deja el comportamiento anterior: cualquier bloqueante del revisor bloquea, sin
-`como_reproducir` ni `relacion`, y sin tarjeta de flecos (salvo que pongas `"tarjeta_flecos": true`).
+`como_reproducir` ni `relacion`, sin las reglas de la sección siguiente y sin tarjeta de flecos (salvo que pongas
+`"tarjeta_flecos": true`).
+
+`"criterio": "laxa"` (o la etiqueta **`revision:laxa`** en la issue, que manda sobre el `config.json` solo para esa
+tarea) es aún más corta: **solo bloquean los criterios de aceptación incumplidos** (el revisor cita el criterio en el
+campo `criterio`) **y la seguridad** (`"clase": "seguridad"`). Un fallo del uso normal que ningún criterio pide cuenta
+como menor («revisión laxa: solo bloquean criterios de aceptación incumplidos y seguridad»).
+
+### Revisión que converge: carreras, ronda 3 y crecimiento del diff
+
+En la #62 (9 rondas, 447 líneas de guardas) y la #12 (una casilla de `tasks.md`, 6 rondas y 713 líneas), cada ronda
+encontraba otra carrera entre procesos («haz que el coordinador mueva la tarjeta justo entre la última lectura y
+`t.mover`…»), el autor añadía otra guarda y aparecía otra carrera, con la CI en verde todo el tiempo. Para un equipo
+de una persona eso gasta cuota y tiempo sin mejorar nada. Con `normal` y `laxa`, el coordinador lo corta así:
+
+- **Carreras y fallos transitorios son menores.** Un bloqueante cuyo detalle o `como_reproducir` describe una carrera
+  (otro proceso que escribe entre la lectura y la escritura, «justo entre» dos pasos, dos procesos a la vez) o un
+  fallo transitorio (escrituras parciales, cortes o caídas a mitad de un paso) cuenta como menor, con la nota
+  «carrera entre procesos o fallo transitorio: no es un fallo del uso normal». Va a la tarjeta de flecos.
+- **Desde la ronda 3, solo criterios.** En la ronda 3 y siguientes (salvo la intensiva), un bloqueante que no cita un
+  criterio de aceptación de la tarea en su campo `criterio` (el texto, un fragmento reconocible o su número en la
+  lista) cuenta como menor. El prompt del revisor se lo dice en esa ronda.
+- **Freno al crecimiento del diff.** Antes de cada ronda tras una corrección, si el diff de la PR ha crecido más de
+  `crecimiento_max` % (50 por defecto) respecto a la ronda anterior, y al menos 20 líneas, hay **Bloqueo sin más
+  rondas**: «la corrección de la revisión 1 hace crecer el diff de 120 a 260 líneas (+117 %, más del 50 %
+  permitido)…». `"crecimiento_max": 0` lo apaga. También vale con `estricto`.
+- **Las tres opciones de Óscar.** Ese Bloqueo, y el de unas rondas agotadas por segunda vez en la misma tarea, no
+  ofrecen «Reintentar con el agente» (ni en el texto ni en el panel), solo:
+  1. **Aceptar el código tal cual**: `reanudar N --aceptar-revision`. La PR pasa a Testing / Review y su sección dice
+     «aceptada por Óscar», con los hallazgos pendientes a la vista.
+  2. **Corregirlo tú** en el worktree y `reanudar N` (rondas nuevas).
+  3. **Replantear la tarea**: dividirla o concretar sus criterios en la issue, o ponerle la etiqueta `revision:laxa`, y
+     `reanudar N` (o cerrarla).
+
+```json
+"revision": {"criterio": "normal", "crecimiento_max": 50}
+```
 
 ### Tarjeta de flecos (`tarjeta_flecos`)
 

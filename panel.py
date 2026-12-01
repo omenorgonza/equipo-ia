@@ -589,9 +589,10 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             if it["bloqueo"]:
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} bloqueada: {it['bloqueo'][:160]}",
-                                           "url": it["url"], "reintentar": "CI en rojo" in it["bloqueo"]
-                                           or "sin modificar" in it["bloqueo"] or "Pruebas fallidas" in it["bloqueo"]
-                                           or "PR con conflictos" in it["bloqueo"],
+                                           "url": it["url"], "reintentar": not sin_reintento(it["bloqueo"]) and (
+                                               "CI en rojo" in it["bloqueo"] or "sin modificar" in it["bloqueo"]
+                                               or "Pruebas fallidas" in it["bloqueo"]
+                                               or "PR con conflictos" in it["bloqueo"]),
                                            "reanudar": True})
             elif e == T.REVIEW:
                 salida["atencion"].append({"nivel": "alta", "tipo": "revision",
@@ -710,6 +711,12 @@ def arrancar(nombre: str) -> dict:
 def parar(nombre: str) -> dict:
     r = E.script(nombre, "coordinador.py", "parar", capturar=True, timeout=30)
     return {"ok": r.returncode == 0, "mensaje": "Se detendrá al terminar la tarea en curso"}
+
+
+def sin_reintento(bloqueo: str) -> bool:
+    """Bloqueos de la revisión que no converge (#71): decide Óscar entre tres opciones, sin «Reintentar con el
+    agente» (rondas agotadas por segunda vez o una corrección que infla el diff)."""
+    return "sin más rondas" in (bloqueo or "") or bool(re.search(r"rondas agotadas por \d+\.ª vez", bloqueo or ""))
 
 
 def reintentar(nombre: str, numero: int) -> dict:
