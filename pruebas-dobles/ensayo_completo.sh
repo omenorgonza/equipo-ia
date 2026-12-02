@@ -2426,7 +2426,8 @@ cp proyectos/demo/config.json "$S.demo-config.bak"
 python3 - <<'PY'
 import json
 c = json.load(open("proyectos/demo/config.json"))
-c["agentes"]["dormido"] = {"activo": False, "etiqueta": "agent:dormido", "proveedor": "ollama", "modelo": "ollama/x"}
+# Desde la sección 4 novies el config.json de demo ya no trae `agentes` (vienen de equipo.json): se fusiona encima
+c.setdefault("agentes", {})["dormido"] = {"activo": False, "etiqueta": "agent:dormido", "proveedor": "ollama", "modelo": "ollama/x"}
 json.dump(c, open("proyectos/demo/config.json", "w"), indent=2)
 PY
 comentar_issue "$NDM" intruso "/opcion 1"
