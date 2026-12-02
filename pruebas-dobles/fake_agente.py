@@ -189,7 +189,8 @@ elif "Crea el archivo docs/" in prompt:
     # Guion de fallos del autor (marca [FALLO:…] del objetivo): fuera1 (escribe fuera de alcance la primera vez),
     # junior (el agente local falla siempre), todos (falla cualquiera), cuota (el local agota la cuota),
     # junior1 (el local falla solo la primera vez), cuota2 (el local falla, agota la cuota y después falla siempre),
-    # alterno (el local falla en sus invocaciones impares: 1.ª, 3.ª…).
+    # alterno (el local falla en sus invocaciones impares: 1.ª, 3.ª…), cuota1 (el local agota la cuota la primera vez y
+    # avisa de que se renueva en FAKE_CUOTA_ESPERA_S segundos, #58).
     fallo = (_re.search(r"\[FALLO:(\w+)\]", prompt) or [None, ""])[1]
     local = "--file" in a
     vez_local = 0
@@ -198,6 +199,15 @@ elif "Crea el archivo docs/" in prompt:
         cuenta = Path(os.environ["FAKE_GH_STATE"] + f".fallo-{fallo}-{n_issue}")
         vez_local = int(cuenta.read_text() or 0) + 1 if cuenta.exists() else 1
         cuenta.write_text(str(vez_local))
+    if fallo == "cuota1" and local:  # #58: el local agota la cuota la primera vez, con hora de renovación
+        n_issue = _re.search(r"issue #(\d+)", prompt).group(1)
+        marca = Path(os.environ["FAKE_GH_STATE"] + f".fallo-cuota1-{n_issue}")
+        if not marca.exists():
+            marca.write_text("1")
+            import time as _t
+            renueva = int(_t.time()) + int(os.environ.get("FAKE_CUOTA_ESPERA_S", "3600"))
+            print(f"Claude AI usage limit reached|{renueva}", file=sys.stderr)
+            sys.exit(1)
     if fallo == "cuota2" and vez_local == 2:
         print("Claude AI usage limit reached|1700000000", file=sys.stderr)
         sys.exit(1)

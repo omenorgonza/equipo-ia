@@ -131,6 +131,7 @@
   /* «¿Qué hago ahora?»: el siguiente paso de cada proyecto (T.recomendar) y el campo Siguiente por tarjeta. */
   .at.sig .t b { font-weight: 600; }
   .at.sig .luego { display: block; color: var(--muted); font-size: 13px; }
+  .at .luego.opciones { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
   .tarj { flex-wrap: wrap; }
   .tarj .sig-t { width: 100%; color: var(--muted); font-size: 12.5px; padding-left: 2px; }
   /* Dependencias pendientes (sección «Dependencias» + «Blocked by» de GitHub) de las tareas en To Do. */
@@ -339,7 +340,9 @@ function pintar() {
   const urgente = at.filter(a => a.tipo !== "instalacion");
   document.getElementById("atencion").innerHTML = urgente.length ? urgente.map(a => `
     <div class="at ${a.nivel} ${a.tipo === "atasco" ? "atasco" : ""}"><span class="p c-${esc(a.color)}">${esc(a.proyecto)}</span>
-      <span class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}</span>
+      <span class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}
+        ${(a.opciones || []).length ? `<span class="luego opciones">${a.diagnostico ? `<b>${esc(a.diagnostico)}</b> · ` : ""}${a.opciones.map(esc).join("<br>")}</span>` : ""}</span>
+      ${a.arrancar ? `<button class="mini primary" onclick="accion('${a.proyecto}','arrancar')">Arrancar equipo</button>` : ""}
       ${a.progreso ? `<button class="mini" onclick="verProgreso('${a.proyecto}', ${a.numero})">Ver progreso</button>` : ""}
       ${a.reintentar ? `<button class="mini" onclick="reintentar('${a.proyecto}', ${a.numero})">Reintentar con el agente</button>` : ""}
       ${a.reanudar ?`<button class="mini" onclick="reanudar('${a.proyecto}', ${a.numero})" title="Continúa desde el paso pendiente sin volver a llamar al agente">Reanudar</button>` : ""}

@@ -114,6 +114,14 @@
   "solapes": {
     "respetar": true
   },
+  "diagnosticos": {
+    "arreglar_solos": true,
+    "notificar_windows": true,
+    "index_lock_viejo_s": 120,
+    "espera_cuota_min": 60,
+    "comprobar_codigo_min": 10,
+    "dueno": ""
+  },
   "revision": {
     "rondas_minimas": 2,
     "rondas_maximas": 3,

@@ -160,7 +160,66 @@ python3 equipo.py equipo-ia reanudar N --desde ci   # o el paso que toque; la ta
 El campo **Bloqueo** dice la causa y cómo seguir. En el panel: **Reanudar** continúa desde el paso pendiente
 sin volver a llamar al agente; **Reintentar con el agente** le pasa el fallo (por ejemplo, el log de la CI) para
 que lo corrija. Para reintentar también basta con **vaciar Bloqueo** en el tablero (o
-`python coordinador.py reanudar N`).
+`python coordinador.py reanudar N`). Qué significa cada causa y qué conviene hacer: [Cuando algo falla](#cuando-algo-falla).
+
+## Cuando algo falla
+
+No hace falta preguntar por el chat: el equipo **avisa solo**. Cuando una tarea se pausa, el coordinador comenta en
+la issue (mencionando al dueño, el primero de `autores_autorizados` o `diagnosticos.dueno`) con:
+
+- la **causa en lenguaje claro** (por ejemplo, la primera línea del log de la CI que falla);
+- un **árbol de soluciones**: A, B, C… con la recomendada marcada con ⭐ y, en cada una, a dónde ir si no funciona.
+
+El mismo comentario **no se repite** mientras la causa no cambie (una tarea que vuelve a pausarse por lo mismo solo
+actualiza el campo Bloqueo). El panel muestra el diagnóstico y las opciones junto a cada tarjeta bloqueada y, en
+Windows (también desde WSL), sale un globo de notificación si existe `powershell.exe` (si no, no se intenta).
+
+**Lo que el equipo arregla solo** (casos seguros; al empezar cada ciclo, con un comentario «Arreglado solo 🔧»):
+
+| Caso | Qué hace el equipo |
+|---|---|
+| **Conflictos con `main`** que un merge resuelve limpio | Hace el merge de `main` en la rama, lo sube y sigue (CI y revisión) **sin llamar al agente**. Un conflicto real no se toca: se ofrecen las opciones. |
+| **`index.lock` olvidado** | Solo el del **worktree de la tarea**: si es más viejo que `index_lock_viejo_s` **y** comprueba que ningún proceso git trabaja en ese worktree (tampoco uno abierto en tu terminal, como un `git add -p`), lo retira y reanuda. Uno reciente, uno con un git en marcha o uno que no se puede comprobar (sin `/proc`, o un `git.exe` de Windows abierto si el worktree está en `/mnt/c/…`) se deja para el ciclo siguiente; uno de otro repositorio no se toca nunca. En esos casos decides tú. |
+| **«fatal error in commit_refs»** al subir la rama | Comprueba en GitHub: si la rama ya tiene el commit, la tarea sigue. Si no, Bloqueo con opciones. |
+| **Cuota agotada** | Programa la reanudación a la hora que da el CLI (o tras `espera_cuota_min`) y la tarea sigue sola entonces. Con `arreglar_solos: false` no se programa: el comentario lo dice y recomienda reanudarla tú cuando se renueve la cuota. |
+
+Lo que se cita del log en los comentarios (p. ej. la aserción de la CI) pasa antes por el filtro de secretos y de
+menciones. El globo de Windows recibe el texto como datos (variables de entorno), nunca dentro del código de PowerShell.
+
+**Lo que decides tú** (el comentario trae las opciones; la ⭐ es la recomendada):
+
+| Caso | Recomendado | Si no funciona |
+|---|---|---|
+| CI en rojo (p. ej. una línea en una prueba) | «Reintentar con el agente»: recibe el log | Corregir tú la línea y `reanudar N --desde ci`; si es intermitente, relanzar la CI |
+| Conflicto real con `main` | «Reintentar con el agente» desde la base actualizada | Resolverlo tú en el worktree; o rehacer la tarea |
+| Rondas de revisión agotadas | 1.ª vez: otra vuelta con el agente; 2.ª: `reanudar N --aceptar-revision` | Replantear la tarea (dividirla, concretar criterios, `revision:laxa`) |
+
+**Avisos del equipo** (no son de una tarea; arriba del todo en «Requiere tu atención»):
+
+- **Equipo parado con tareas en To Do**: el coordinador no está en marcha (botón «Arrancar equipo») o su agente está
+  desactivado (cambia el agente de la tarjeta o reactívalo).
+- **Coordinador con código sin cargar**: `origin/main` del laboratorio tiene commits más nuevos que el código con el
+  que arrancó el coordinador (típico tras integrar una PR del propio equipo). Haz `git pull` y reinicia
+  («Parar» y «Arrancar»); el aviso desaparece al reiniciar. `vigilar` trae `origin/main` cada `comprobar_codigo_min`.
+- **Bloqueo mutuo**: tarjetas en cola 🟡 que esperan a una PR cuya tarea está en pausa; nadie avanza. La **primera
+  acción es la tarea raíz** (la que está en pausa): desbloquéala y las demás arrancan solas al integrarse su PR. El
+  comentario en cada tarjeta en espera ofrece también `orden:libre` o descartar la raíz.
+
+Ajustes en el `config.json` del proyecto (todos opcionales):
+
+```jsonc
+"diagnosticos": {
+  "arreglar_solos": true,        // false: solo avisa, no arregla nada
+  "notificar_windows": true,     // globo de Windows (solo si existe powershell.exe)
+  "index_lock_viejo_s": 120,     // edad mínima para retirar un index.lock (y sin ningún git en su worktree)
+  "espera_cuota_min": 60,        // reanudación sin cuota si el CLI no dice la hora
+  "comprobar_codigo_min": 10,    // cada cuánto se mira origin/main (0 apaga el aviso de código sin cargar)
+  "dueno": ""                    // a quién mencionar (vacío: el primero de autores_autorizados)
+}
+```
+
+Los avisos vigentes están en `proyectos/<p>/estado/avisos.json` y las huellas de los comentarios ya publicados en
+`estado/diagnosticos.json` (bórralo para que el equipo vuelva a avisar de todo).
 
 ## Done y PRO
 

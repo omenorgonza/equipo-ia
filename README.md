@@ -39,7 +39,7 @@ móvil), desplegable del panel o etiqueta `agent:*` ([cómo](docs/tablero.md#cam
 Toda la documentación vive en [`docs/`](docs/README.md):
 
 - [Guía de uso](docs/guia-uso.md): día a día, cola y prioridades, dependencias, integrar PR, parar, bloqueos,
-  Done/PRO, «¿Qué hago ahora?» y actualizar la instalación.
+  [cuando algo falla](docs/guia-uso.md#cuando-algo-falla), Done/PRO, «¿Qué hago ahora?» y actualizar la instalación.
 - [Instalación](docs/instalacion.md): WSL, agentes, Ollama, token y secretos, migrar desde la v3.
 - [Panel](docs/panel.md): qué hace el panel local y cada uno de sus botones.
 - [Tablero](docs/tablero.md): columnas, quién mueve cada tarjeta, campos, vistas y etiquetas.
