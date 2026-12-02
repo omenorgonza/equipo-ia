@@ -233,8 +233,9 @@ recuerda cuál es cada número.
 | `/opcion 1` (o `/opcion A`) | Aplica la opción A del árbol; `/opcion 2` = B, `/opcion 3` = C… |
 | `/agente codex` | Pasa la tarea a ese agente (etiqueta, campo «### Agente» y campo Agente del tablero) y la reanuda |
 
-En el ciclo siguiente (`vigilar` mira la issue en cada vuelta) el coordinador aplica la orden y **contesta en la
-issue** con lo que ha hecho («📱 Respuesta a tu orden»). Lo que significa cada opción:
+En el ciclo siguiente (`vigilar` hace en cada vuelta una sola consulta de los comentarios nuevos del repo y solo lee
+las issues en pausa que tienen alguno; el punto por el que va se guarda en `estado/movil.json`) el coordinador aplica
+la orden y **contesta en la issue** con lo que ha hecho («📱 Respuesta a tu orden»). Lo que significa cada opción:
 
 - las que reanudan («Reintentar con el agente», «Reanudar», «Relanzar la CI»…) hacen lo mismo que
   `reanudar N --desde …` y la tarea vuelve a la cola en esa misma vuelta;

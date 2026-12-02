@@ -4,7 +4,7 @@
 Admite varios repos y varios proyectos. La CI se simula por repo con s["ci"][repo] = "success" | "failure".
 Los repos nuevos se crean como bare en FAKE_GH_REMOTOS/<nombre>.git y git los alcanza con url.insteadOf.
 """
-import base64, json, os, re, subprocess, sys
+import base64, datetime, json, os, re, subprocess, sys
 
 ST = os.environ["FAKE_GH_STATE"]
 LOGIN = os.environ.get("FAKE_GH_LOGIN", "oscar")
@@ -69,6 +69,14 @@ def issue_json(s, i):
 def id_rest(i):
     """Id numérico de la API REST (distinto del número y del node id de GraphQL)."""
     return 100000 + int(i["id"].split("_")[1])
+
+
+def comentario_rest(i, k):
+    """El comentario k de la issue i como lo da la API REST (#59). Fecha: la hora real (UTC) en que se escribió,
+    como en GitHub; los comentarios sin fecha (escritos a mano en el estado) cuentan como antiguos."""
+    return {"id": id_rest(i) * 1000 + k, "user": {"login": i.get("autores_comentarios", {}).get(str(k), LOGIN)},
+            "body": i["comments"][k], "issue_url": f"https://api.github.com/repos/{i['repo']}/issues/{i['number']}",
+            "updated_at": i.get("fechas_comentarios", {}).get(str(k), "2000-01-01T00:00:00Z")}
 
 
 def issue_rest(i):
@@ -391,9 +399,12 @@ def api(s, a):
         i = s["issues"].get(clave(repo, int(m.group(1))))
         if not i:
             print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
-        autores = i.get("autores_comentarios", {})
-        return [{"id": id_rest(i) * 1000 + k, "user": {"login": autores.get(str(k), LOGIN)}, "body": c}
-                for k, c in enumerate(i.get("comments", []))]
+        return [comentario_rest(i, k) for k in range(len(i.get("comments", [])))]
+    if sub.split("?")[0] == "issues/comments":  # los de todo el repo actualizados desde `since` (#59), por fecha
+        since = (re.search(r"[?&]since=([^&]+)", sub) or [None, ""])[1]
+        todos = [comentario_rest(i, k) for i in s["issues"].values() if i["repo"] == repo
+                 for k in range(len(i.get("comments", [])))]
+        return sorted((c for c in todos if c["updated_at"] >= since), key=lambda c: (c["updated_at"], c["id"]))
     m = re.fullmatch(r"issues/(\d+)(/dependencies/blocked_by)?", sub.split("?")[0])
     if m:
         i = s["issues"].get(clave(repo, int(m.group(1))))
@@ -540,6 +551,8 @@ elif a[:2] == ["issue", "comment"]:
         sys.exit(1)
     i = s["issues"][clave(repo_de(a), int(a[2]))]
     i["comments"].append(body(a))
+    i.setdefault("fechas_comentarios", {})[str(len(i["comments"]) - 1)] = \
+        datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # FAKE_GH_COMMENT_AUTHOR=<login>: el comentario lo escribe otra cuenta (p. ej. alguien que no es el dueño, #59)
     if os.environ.get("FAKE_GH_COMMENT_AUTHOR"):
         i.setdefault("autores_comentarios", {})[str(len(i["comments"]) - 1)] = os.environ["FAKE_GH_COMMENT_AUTHOR"]

@@ -129,6 +129,18 @@ def ahora() -> str:
 AVISO_PAUSA = "**Tarea en pausa"  # inicio del aviso de Bloqueo en la issue: `/opcion N` responde al último (#59)
 
 
+def _paginas_json(out: str | None) -> list:
+    """Salida de `gh api --paginate` de una lista: gh concatena las páginas («[…][…]») → una sola lista."""
+    dec, pos, lista, out = json.JSONDecoder(), 0, [], out or ""
+    while True:
+        while pos < len(out) and out[pos].isspace():
+            pos += 1
+        if pos >= len(out):
+            return lista
+        pagina, pos = dec.raw_decode(out, pos)
+        lista += pagina if isinstance(pagina, list) else []
+
+
 class Bloqueo(Exception):
     """Fallo no recuperable automáticamente: la tarea pasa a `blocked`."""
 
@@ -960,18 +972,21 @@ class GH:
 
     def comentarios(self, numero: int) -> list[dict]:
         """Comentarios de la issue en orden (REST, todas las páginas) → [{"id", "autor", "cuerpo"}] (#59)."""
-        out = self.run("api", f"repos/{self.repo}/issues/{numero}/comments?per_page=100", "--paginate")
-        dec, pos, lista = json.JSONDecoder(), 0, []
-        out = out or ""
-        while True:  # con --paginate, gh concatena las páginas: «[…][…]»
-            while pos < len(out) and out[pos].isspace():
-                pos += 1
-            if pos >= len(out):
-                break
-            pagina, pos = dec.raw_decode(out, pos)
-            lista += pagina if isinstance(pagina, list) else []
+        lista = _paginas_json(self.run("api", f"repos/{self.repo}/issues/{numero}/comments?per_page=100", "--paginate"))
         return [{"id": str(c.get("id")), "autor": ((c.get("user") or {}).get("login") or ""),
                  "cuerpo": c.get("body") or ""} for c in lista if isinstance(c, dict) and c.get("id") is not None]
+
+    def comentarios_desde(self, desde: str) -> list[dict]:
+        """Comentarios de todo el repo creados o editados desde `desde` (ISO UTC, inclusive), en una sola consulta
+        → [{"id", "issue", "fecha"}] (#59): así el ciclo no pide los comentarios de cada tarea en pausa."""
+        lista = _paginas_json(self.run("api", f"repos/{self.repo}/issues/comments?sort=updated&direction=asc"
+                                              f"&per_page=100&since={desde}", "--paginate"))
+        r = []
+        for c in lista:
+            m = re.search(r"/issues/(\d+)$", str(c.get("issue_url") or "")) if isinstance(c, dict) else None
+            if m and c.get("id") is not None and c.get("updated_at"):
+                r.append({"id": str(c["id"]), "issue": int(m.group(1)), "fecha": str(c["updated_at"])})
+        return r
 
     def editar_cuerpo_issue(self, numero: int, cuerpo: str) -> None:
         self.run("issue", "edit", str(numero), "--repo", self.repo, "--body-file", "-", stdin_text=cuerpo)
@@ -2771,13 +2786,49 @@ class Procesador:
         dueno = D.dueno(self.cfg).lower()
         if not dueno:
             return
-        filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='bloqueada'", (self.repo,)).fetchall()
-        for f in filas:
-            n = f["issue"]
+        filas = {f["issue"]: f for f in
+                 con.execute("SELECT * FROM tareas WHERE repo=? AND estado='bloqueada'", (self.repo,)).fetchall()}
+        if not filas:
+            return
+        try:  # una sola consulta por ciclo: solo se leen las issues en pausa con comentarios nuevos
+            revisar = self._issues_con_comentarios_nuevos(set(filas))
+        except Exception as e:  # noqa: BLE001
+            log(f"no pude leer los comentarios nuevos del repo ({_corto(str(e), 200)}); lo intento en el ciclo siguiente")
+            return
+        for n in sorted(revisar):
             try:
-                self._ordenes_de(con, f, dueno, resumen)
+                self._ordenes_de(con, filas[n], dueno, resumen)
+                D.movil_revisada(ESTADO, self.repo, n)
             except Exception as e:  # noqa: BLE001
                 log(f"#{n}: no pude leer las órdenes de la issue ({_corto(str(e), 200)}); lo intento en el ciclo siguiente")
+
+    def _issues_con_comentarios_nuevos(self, bloqueadas: set[int]) -> set[int]:
+        """Issues en pausa con comentarios creados o editados desde la consulta anterior (cursor en estado/movil.json:
+        la fecha más reciente vista, con la fecha de GitHub, y los ids vistos en esa fecha). La primera vez, todas.
+        Las que quedan por leer (fallo al leerlas) se guardan y se vuelven a mirar en el ciclo siguiente."""
+        cur = D.cursor_movil(ESTADO, self.repo)
+        desde, vistos = cur.get("desde"), set(cur.get("vistos") or [])
+        revisar = set(cur.get("por_revisar") or [])
+        if not desde:
+            desde = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            revisar |= bloqueadas
+        nuevo, nuevos_vistos = desde, set(vistos)
+        try:  # un segundo antes: aunque GitHub trate `since` como estricto, no se pierde lo escrito en el mismo segundo
+            consulta = (dt.datetime.strptime(desde, "%Y-%m-%dT%H:%M:%SZ") - dt.timedelta(seconds=1)) \
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            consulta = desde
+        for c in self.gh.comentarios_desde(consulta):
+            if c["fecha"] < desde or (c["fecha"] == desde and c["id"] in vistos):  # ya vistos en un ciclo anterior
+                continue
+            revisar.add(c["issue"])
+            if c["fecha"] > nuevo:
+                nuevo, nuevos_vistos = c["fecha"], set()
+            if c["fecha"] == nuevo:
+                nuevos_vistos.add(c["id"])
+        revisar &= bloqueadas
+        D.guardar_cursor_movil(ESTADO, self.repo, nuevo, nuevos_vistos, revisar)
+        return revisar
 
     def _ordenes_de(self, con, f, dueno: str, resumen: dict) -> None:
         n = f["issue"]

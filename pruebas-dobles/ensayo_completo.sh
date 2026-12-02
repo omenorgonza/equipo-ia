@@ -2336,14 +2336,21 @@ for causa in ("PR con conflictos con main (PR #3)", "Error de red persistente", 
 PY
 
 python3 - <<'PY' && ok "órdenes del móvil: solo el dueño, tras el último aviso de pausa, una sola vez por comentario; inválida → lista; agente inactivo → rechazo" || mal "órdenes del móvil: Procesador"
-import json, os
+import json, os, tempfile
+from pathlib import Path
 os.environ["EQUIPO_IA_PROYECTO"] = "demo"
 import coordinador as C
 import diagnosticos as D
+C.ESTADO = Path(tempfile.mkdtemp())   # movil.json aparte: no toca el cursor del proyecto demo
 class GH:
-    def __init__(self): self.com, self.lista = [], []
+    def __init__(self): self.com, self.lista, self.lecturas = [], [], 0
     def comentar(self, n, cuerpo): self.com.append((n, cuerpo))
-    def comentarios(self, n): return list(self.lista)
+    # Solo la issue n tiene comentarios: el registro demo tiene otras tareas en pausa de ensayos anteriores
+    def comentarios(self, m):
+        self.lecturas += m == n
+        return list(self.lista) if m == n else []
+    def comentarios_desde(self, desde):  # todas con la misma fecha: cuentan los ids aún no vistos
+        return [{"id": c["id"], "issue": n, "fecha": "2999-01-01T00:00:00Z"} for c in self.lista]
 class Cola:
     nombre = "etiquetas"
     def desbloquear(self, *a): raise AssertionError("en modo etiquetas `reanudar` no toca las etiquetas")
@@ -2385,9 +2392,11 @@ assert f["estado"] == "pendiente" and f["paso"] == "worktree" and f["causa"] is 
 assert len(p.gh.com) == 4 and "✅ Aplicada la opción 1 (A). Reintentar con el agente" in p.gh.com[3][1], p.gh.com
 # Vuelve a pausarse por lo mismo (sin aviso nuevo): ningún comentario ya atendido se aplica otra vez
 pausar()
+lecturas = p.gh.lecturas
 p.ordenes_movil(con, res)
 p.ordenes_movil(con, res)
 assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and len(p.gh.com) == 4, p.gh.com
+assert p.gh.lecturas == lecturas, "sin comentarios nuevos no se vuelve a leer la issue"
 assert res.get("ordenes_aplicadas") == [n], res
 # Una orden nueva del dueño sí cuenta; «aceptar» sin rondas de revisión se explica y no reanuda
 p.gh.lista.append({"id": "9", "autor": "oscar", "cuerpo": "/opcion 3"})

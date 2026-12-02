@@ -380,6 +380,32 @@ def leer_opciones(estado: Path, numero: int) -> list[dict] | None:
     return [o for o in ops if isinstance(o, dict) and o.get("titulo")] if isinstance(ops, list) and ops else None
 
 
+def cursor_movil(estado: Path, repo: str) -> dict:
+    """Hasta dónde se han mirado los comentarios del repo: {"desde": fecha ISO de GitHub, "vistos": ids con esa
+    fecha, "por_revisar": issues pendientes de leer}. Vacío la primera vez."""
+    with _lock:
+        c = (_leer(estado / MOVIL).get("cursor") or {}).get(repo)
+    return c if isinstance(c, dict) else {}
+
+
+def guardar_cursor_movil(estado: Path, repo: str, desde: str, vistos, por_revisar) -> None:
+    with _lock:
+        d = _leer(estado / MOVIL)
+        d.setdefault("cursor", {})[repo] = {"desde": desde, "vistos": sorted(str(x) for x in vistos)[-300:],
+                                            "por_revisar": sorted(int(x) for x in por_revisar)}
+        _escribir(estado / MOVIL, d)
+
+
+def movil_revisada(estado: Path, repo: str, numero: int) -> None:
+    """La issue ya se ha leído: deja de estar pendiente de revisar."""
+    with _lock:
+        d = _leer(estado / MOVIL)
+        c = (d.get("cursor") or {}).get(repo)
+        if isinstance(c, dict) and numero in (c.get("por_revisar") or []):
+            c["por_revisar"] = [x for x in c["por_revisar"] if x != numero]
+            _escribir(estado / MOVIL, d)
+
+
 def comentarios_atendidos(estado: Path, numero: int) -> set[str]:
     with _lock:
         return {str(x) for x in ((_leer(estado / MOVIL).get("atendidos") or {}).get(f"issue-{numero}") or [])}
