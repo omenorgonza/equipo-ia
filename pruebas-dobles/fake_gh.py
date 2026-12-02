@@ -76,7 +76,8 @@ def comentario_rest(i, k):
     como en GitHub; los comentarios sin fecha (escritos a mano en el estado) cuentan como antiguos."""
     return {"id": id_rest(i) * 1000 + k, "user": {"login": i.get("autores_comentarios", {}).get(str(k), LOGIN)},
             "body": i["comments"][k], "issue_url": f"https://api.github.com/repos/{i['repo']}/issues/{i['number']}",
-            "updated_at": i.get("fechas_comentarios", {}).get(str(k), "2000-01-01T00:00:00Z")}
+            "updated_at": i.get("fechas_comentarios", {}).get(str(k), "2000-01-01T00:00:00Z"),
+            "created_at": i.get("fechas_comentarios", {}).get(str(k), "2000-01-01T00:00:00Z")}
 
 
 def issue_rest(i):

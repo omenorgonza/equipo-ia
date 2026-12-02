@@ -249,8 +249,11 @@ Reglas:
 
 - **Solo cuenta lo que escribe el dueño** (`diagnosticos.dueno` o, si está vacío, el primero de
   `autores_autorizados`). El comentario de cualquier otro usuario con `/opcion 1` se ignora (queda en el log).
-- Solo cuentan las respuestas **posteriores al último aviso de pausa** de la issue, y solo mientras la tarea está en
-  pausa. Puedes responder citando el aviso: las líneas citadas (`> …`) se saltan.
+- Solo cuentan las respuestas **escritas después de que la tarea se pausara**, y solo mientras sigue en pausa. Al
+  pausar, el coordinador apunta en `movil.json` el id del aviso (o del último comentario, si no repite el aviso); no
+  busca el aviso por su texto, así que un comentario que lo imite no tapa tu orden, y si se borra el aviso una orden
+  antigua no se cuela. Una orden escrita antes de la pausa no vale: repítela. Puedes responder citando el aviso: las
+  líneas citadas (`> …`) se saltan.
 - **Cada comentario se aplica una sola vez**, aunque la tarea vuelva a pausarse por lo mismo: los ya atendidos se
   anotan en `proyectos/<p>/estado/movil.json` antes de actuar. Para repetir una opción, escribe un comentario nuevo.
   Si escribiste varias órdenes seguidas, vale la primera que reanuda la tarea; las demás de esa pausa se ignoran.

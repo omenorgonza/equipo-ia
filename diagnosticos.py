@@ -380,6 +380,28 @@ def leer_opciones(estado: Path, numero: int) -> list[dict] | None:
     return [o for o in ops if isinstance(o, dict) and o.get("titulo")] if isinstance(ops, list) and ops else None
 
 
+def marcar_pausa(estado: Path, numero: int, *, desde: str | None = None, corte: int | None = None) -> None:
+    """Dónde empieza la pausa actual de la tarea: solo cuentan las órdenes escritas DESPUÉS. `corte` es el id del
+    último comentario de la issue al pausarse (el propio aviso, si se publicó): los ids de GitHub crecen, así que no
+    depende del texto del aviso (que cualquiera puede imitar) ni de que el aviso siga existiendo. `desde` (hora UTC
+    de la pausa) es la reserva si no se pudo leer ese id. Una pausa nueva borra el corte anterior."""
+    with _lock:
+        d = _leer(estado / MOVIL)
+        p = d.setdefault("pausas", {})
+        if desde is not None:
+            p[f"issue-{numero}"] = {"desde": desde}
+        if corte is not None:
+            p.setdefault(f"issue-{numero}", {})["corte"] = int(corte)
+        _escribir(estado / MOVIL, d)
+
+
+def leer_pausa(estado: Path, numero: int) -> dict:
+    """{"desde": ISO UTC, "corte": id} de la pausa actual; vacío si no consta (pausa anterior a la marca)."""
+    with _lock:
+        p = (_leer(estado / MOVIL).get("pausas") or {}).get(f"issue-{numero}")
+    return p if isinstance(p, dict) else {}
+
+
 def cursor_movil(estado: Path, repo: str) -> dict:
     """Hasta dónde se han mirado los comentarios del repo: {"desde": fecha ISO de GitHub, "vistos": ids con esa
     fecha, "por_revisar": issues pendientes de leer}. Vacío la primera vez."""

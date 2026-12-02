@@ -126,7 +126,7 @@ def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-AVISO_PAUSA = "**Tarea en pausa"  # inicio del aviso de Bloqueo en la issue: `/opcion N` responde al último (#59)
+AVISO_PAUSA = "**Tarea en pausa"  # inicio del aviso de Bloqueo en la issue (#59: la pausa se marca por id, no por texto)
 
 
 def _paginas_json(out: str | None) -> list:
@@ -974,7 +974,8 @@ class GH:
         """Comentarios de la issue en orden (REST, todas las páginas) → [{"id", "autor", "cuerpo"}] (#59)."""
         lista = _paginas_json(self.run("api", f"repos/{self.repo}/issues/{numero}/comments?per_page=100", "--paginate"))
         return [{"id": str(c.get("id")), "autor": ((c.get("user") or {}).get("login") or ""),
-                 "cuerpo": c.get("body") or ""} for c in lista if isinstance(c, dict) and c.get("id") is not None]
+                 "cuerpo": c.get("body") or "", "fecha": str(c.get("created_at") or "")}
+                for c in lista if isinstance(c, dict) and c.get("id") is not None]
 
     def comentarios_desde(self, desde: str) -> list[dict]:
         """Comentarios de todo el repo creados o editados desde `desde` (ISO UTC, inclusive), en una sola consulta
@@ -2730,6 +2731,10 @@ class Procesador:
         diag["explicacion"] = publicable(diag["explicacion"])
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
+        try:  # #59: solo cuentan las órdenes escritas a partir de esta pausa (no las de antes, ni las de otra pausa)
+            D.marcar_pausa(ESTADO, numero, desde=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        except OSError as e:
+            log(f"#{numero}: no pude marcar el inicio de la pausa ({_corto(str(e), 160)})")
         try:  # #59: `/opcion N` en la issue elige entre estas mismas opciones
             D.guardar_opciones(ESTADO, numero, diag)
         except OSError as e:
@@ -2738,13 +2743,16 @@ class Procesador:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
             if D.ya_avisado(ESTADO, clave, h):  # misma causa que el último aviso: no se repite el comentario
                 log(f"#{numero}: misma causa que el aviso anterior; no repito el comentario")
+                self._marcar_corte(numero)
                 return
-            self.gh.comentar(numero, f"{AVISO_PAUSA} — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
-                                     f"- Recuperación: {b.recuperacion}\n- Evidencia local: `{ev}`\n"
-                                     + (f"- Cambios conservados en: `{wt}`\n" if wt else "")
-                                     + D.seccion(diag, self.cfg)
-                                     + (f"\nHistorial de intentos:\n{publicable(b.historial)}\n" if b.historial else ""))
+            aviso = (f"{AVISO_PAUSA} — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
+                     f"- Recuperación: {b.recuperacion}\n- Evidencia local: `{ev}`\n"
+                     + (f"- Cambios conservados en: `{wt}`\n" if wt else "")
+                     + D.seccion(diag, self.cfg)
+                     + (f"\nHistorial de intentos:\n{publicable(b.historial)}\n" if b.historial else ""))
+            self.gh.comentar(numero, aviso)
             D.recordar(ESTADO, clave, h)
+            self._marcar_corte(numero, aviso)
             rec = next((o for o in diag["opciones"] if o.get("recomendada")), diag["opciones"][0])
             D.notificar(f"Equipo IA · #{numero} en pausa: {diag['titulo']}", f"Recomendado: {rec['titulo']}", self.cfg)
         except Exception as e:
@@ -2830,15 +2838,56 @@ class Procesador:
         D.guardar_cursor_movil(ESTADO, self.repo, nuevo, nuevos_vistos, revisar)
         return revisar
 
+    def _marcar_corte(self, numero: int, aviso: str | None = None) -> None:
+        """Al pausar: guarda el id del aviso recién publicado (el último comentario con ese cuerpo exacto) o, si no
+        se publicó, el del último comentario de la issue. Solo las órdenes con un id mayor responden a esta pausa: así
+        no se pierde una respuesta rapidísima escrita entre el aviso y esta lectura. Si no se puede leer, queda la
+        hora de la pausa como reserva."""
+        try:
+            coms = [c for c in self.gh.comentarios(numero) if str(c["id"]).isdigit()]
+            propio = [int(c["id"]) for c in coms if aviso is not None and c["cuerpo"].strip() == aviso.strip()]
+            D.marcar_pausa(ESTADO, numero, corte=max(propio or [int(c["id"]) for c in coms], default=0))
+        except Exception as e:  # noqa: BLE001
+            log(f"#{numero}: no pude marcar el inicio de la pausa ({_corto(str(e), 160)}); uso la hora de la pausa")
+
+    @staticmethod
+    def _de_esta_pausa(c: dict, pausa: dict) -> bool:
+        """¿El comentario se escribió después de que la tarea se pausara? Por id si consta el corte (exacto, no
+        depende del texto ni de que el aviso siga ahí); si no, por la fecha de creación frente a la hora de la pausa."""
+        if pausa.get("corte") is not None:
+            return str(c["id"]).isdigit() and int(c["id"]) > int(pausa["corte"])
+        return bool(c.get("fecha")) and c["fecha"] > pausa["desde"]
+
     def _ordenes_de(self, con, f, dueno: str, resumen: dict) -> None:
         n = f["issue"]
         coms = self.gh.comentarios(n)
-        # Solo cuentan las respuestas al último aviso de pausa (las anteriores eran para otra pausa)
-        ultimo = max((i for i, c in enumerate(coms) if c["cuerpo"].lstrip().startswith(AVISO_PAUSA)), default=-1)
         atendidos = D.comentarios_atendidos(ESTADO, n)
+        # Solo cuentan las respuestas a la pausa actual, marcada por el coordinador al pausar (id del último
+        # comentario o, en su defecto, la hora). No se busca el aviso por su texto: otra cuenta podría imitarlo para
+        # tapar una orden del dueño, y si alguien lo borra se colarían órdenes antiguas.
+        pausa = D.leer_pausa(ESTADO, n)
+        if pausa.get("corte") is None and not pausa.get("desde"):
+            # Pausa sin marca (anterior a esta versión): empieza aquí. Las órdenes ya escritas no se aplican porque no
+            # se sabe a qué pausa respondían; al dueño se le pide que la repita.
+            ids = [int(c["id"]) for c in coms if str(c["id"]).isdigit()]
+            D.marcar_pausa(ESTADO, n, desde=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           corte=max(ids, default=0))
+            viejas = [c for c in coms if c["id"] not in atendidos and c["autor"].lower() == dueno
+                      and D.leer_orden(c["cuerpo"])]
+            D.anotar_atendidos(ESTADO, n, [c["id"] for c in coms if c["id"] not in atendidos and D.leer_orden(c["cuerpo"])])
+            if viejas:
+                log(f"#{n}: pausa sin marca de inicio; no aplico {len(viejas)} orden(es) anterior(es) y pido repetirla")
+                try:
+                    self.gh.comentar(n, "**📱 Respuesta a tu orden**\n\nNo sé a qué pausa respondía tu orden (es "
+                                        "anterior a la marca de esta pausa), así que no la aplico. Repítela ahora y la "
+                                        "atiendo:\n\n" + D.lista_opciones(D.leer_opciones(ESTADO, n) or self._opciones_de(f)))
+                except Exception as e:  # noqa: BLE001
+                    log(f"#{n}: no pude pedir que repita la orden ({_corto(str(e), 160)})")
+                resumen.setdefault("ordenes_respondidas", []).append(n)
+            return
         pendientes = []
-        for c in coms[ultimo + 1:]:
-            if c["id"] in atendidos:
+        for c in coms:
+            if c["id"] in atendidos or not self._de_esta_pausa(c, pausa):
                 continue
             orden = D.leer_orden(c["cuerpo"])
             if not orden:

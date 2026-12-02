@@ -2335,7 +2335,7 @@ for causa in ("PR con conflictos con main (PR #3)", "Error de red persistente", 
                for o in D.diagnosticar(causa, 3)["opciones"]), causa
 PY
 
-python3 - <<'PY' && ok "órdenes del móvil: solo el dueño, tras el último aviso de pausa, una sola vez por comentario; inválida → lista; agente inactivo → rechazo" || mal "órdenes del móvil: Procesador"
+python3 - <<'PY' && ok "órdenes del móvil: solo el dueño, solo tras la pausa (aviso imitado o borrado no cuentan), una sola vez por comentario; inválida → lista; agente inactivo → rechazo" || mal "órdenes del móvil: Procesador"
 import json, os, tempfile
 from pathlib import Path
 os.environ["EQUIPO_IA_PROYECTO"] = "demo"
@@ -2362,14 +2362,17 @@ p.cfg, p.repo, p.gh, p.cola = cfg, cfg["repo"], GH(), Cola()
 con = C.db(); n = 9901
 con.execute("DELETE FROM tareas WHERE repo=? AND issue=?", (cfg["repo"], n))
 assert C.reservar(con, cfg["repo"], n, "local", "Tarea móvil", False)
-def pausar():
+def pausar(aviso=None):  # como _bloquear: marca el inicio de la pausa (hora y, tras el aviso, el id de corte)
     C.actualizar(con, cfg["repo"], n, estado="bloqueada", causa="CI en rojo: pruebas=FAILURE (PR #3)", pid=0, paso="ci")
-pausar()
+    D.marcar_pausa(C.ESTADO, n, desde="2999-01-01T00:00:00Z")
+    p._marcar_corte(n, aviso)
 diag = D.diagnosticar("CI en rojo: pruebas=FAILURE (PR #3)", n); D.guardar_opciones(C.ESTADO, n, diag)
 aviso = "**Tarea en pausa — nadie se queda atrás 🤝**\n\n" + D.seccion(diag, cfg)
-p.gh.lista = [{"id": "1", "autor": "oscar", "cuerpo": "/opcion 1"},          # anterior al último aviso: no cuenta
-              {"id": "2", "autor": "oscar", "cuerpo": aviso},                # el aviso del equipo (cuenta de Óscar)
-              {"id": "3", "autor": "intruso", "cuerpo": "/opcion 1"},        # otro usuario: se ignora
+p.gh.lista = [{"id": "1", "autor": "oscar", "cuerpo": "/opcion 1"},          # anterior a la pausa: no cuenta
+              {"id": "2", "autor": "oscar", "cuerpo": aviso}]                # el aviso del equipo (cuenta de Óscar)
+pausar(aviso)
+assert D.leer_pausa(C.ESTADO, n)["corte"] == 2, D.leer_pausa(C.ESTADO, n)
+p.gh.lista += [{"id": "3", "autor": "intruso", "cuerpo": "/opcion 1"},       # otro usuario: se ignora
               {"id": "4", "autor": "Oscar", "cuerpo": "/opcion 7"},          # no válida: lista de opciones
               {"id": "5", "autor": "oscar", "cuerpo": "/agente dormido"},    # agente inactivo: rechazo con motivo
               {"id": "6", "autor": "oscar", "cuerpo": "/agente nadie"}]      # agente que no existe
@@ -2412,6 +2415,33 @@ assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and "no tiene ron
 p.cfg = dict(cfg, autores_autorizados=[""], diagnosticos={}); p.gh.lista.append({"id": "11", "autor": "oscar", "cuerpo": "/opcion 1"})
 p.ordenes_movil(con, res)
 assert len(p.gh.com) == 6 and "11" not in D.comentarios_atendidos(C.ESTADO, n)
+p.cfg = cfg
+D.anotar_atendidos(C.ESTADO, n, ["11"])
+def ultima(): return p.gh.com[-1][1]
+# Otra cuenta imita el aviso («**Tarea en pausa**») después de la orden del dueño: la orden sigue valiendo
+p.gh.lista.append({"id": "12", "autor": "oscar", "cuerpo": aviso}); pausar(aviso)
+p.gh.lista.append({"id": "13", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.gh.lista.append({"id": "14", "autor": "intruso", "cuerpo": "**Tarea en pausa**"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "pendiente" and "✅ Aplicada la opción 1 (A)" in ultima(), p.gh.com
+# Orden escrita antes de la pausa y aviso borrado después: la orden antigua no se aplica al bloqueo nuevo
+p.gh.lista.append({"id": "15", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.gh.lista.append({"id": "16", "autor": "oscar", "cuerpo": aviso}); pausar(aviso)
+assert D.leer_pausa(C.ESTADO, n)["corte"] == 16
+p.gh.lista = [c for c in p.gh.lista if c["id"] != "16"]             # alguien borra el aviso
+total = len(p.gh.com)
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and len(p.gh.com) == total, p.gh.com
+# Pausa sin marca (anterior a esta versión): no se adivina a qué pausa responde la orden; se pide repetirla
+d = json.loads((C.ESTADO / D.MOVIL).read_text(encoding="utf-8")); d["pausas"].pop(f"issue-{n}")
+(C.ESTADO / D.MOVIL).write_text(json.dumps(d), encoding="utf-8")
+p.gh.lista.append({"id": "17", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and "No sé a qué pausa" in ultima(), p.gh.com
+assert D.leer_pausa(C.ESTADO, n)["corte"] == 17
+p.gh.lista.append({"id": "18", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "pendiente" and "✅ Aplicada la opción 1 (A)" in ultima(), p.gh.com
 con.execute("DELETE FROM tareas WHERE repo=? AND issue=?", (cfg["repo"], n))
 PY
 
