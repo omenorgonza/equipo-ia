@@ -161,6 +161,7 @@ El campo **Bloqueo** dice la causa y cómo seguir. En el panel: **Reanudar** con
 sin volver a llamar al agente; **Reintentar con el agente** le pasa el fallo (por ejemplo, el log de la CI) para
 que lo corrija. Para reintentar también basta con **vaciar Bloqueo** en el tablero (o
 `python coordinador.py reanudar N`). Qué significa cada causa y qué conviene hacer: [Cuando algo falla](#cuando-algo-falla).
+Desde el móvil, responde al aviso de la issue con `/opcion N`: [Responder desde el móvil](#responder-desde-el-móvil).
 
 ## Cuando algo falla
 
@@ -220,6 +221,42 @@ Ajustes en el `config.json` del proyecto (todos opcionales):
 
 Los avisos vigentes están en `proyectos/<p>/estado/avisos.json` y las huellas de los comentarios ya publicados en
 `estado/diagnosticos.json` (bórralo para que el equipo vuelva a avisar de todo).
+
+## Responder desde el móvil
+
+Para elegir una solución no hace falta abrir el panel ni la terminal: **responde al aviso «Tarea en pausa» en la
+issue de GitHub** (también desde la app del móvil) con un comentario que empiece por la orden. El final del aviso
+recuerda cuál es cada número.
+
+| Orden | Qué hace |
+|---|---|
+| `/opcion 1` (o `/opcion A`) | Aplica la opción A del árbol; `/opcion 2` = B, `/opcion 3` = C… |
+| `/agente codex` | Pasa la tarea a ese agente (etiqueta, campo «### Agente» y campo Agente del tablero) y la reanuda |
+
+En el ciclo siguiente (`vigilar` mira la issue en cada vuelta) el coordinador aplica la orden y **contesta en la
+issue** con lo que ha hecho («📱 Respuesta a tu orden»). Lo que significa cada opción:
+
+- las que reanudan («Reintentar con el agente», «Reanudar», «Relanzar la CI»…) hacen lo mismo que
+  `reanudar N --desde …` y la tarea vuelve a la cola en esa misma vuelta;
+- «Aceptar el código tal cual» equivale a `reanudar N --aceptar-revision`;
+- «Esperar» no toca nada (por ejemplo, la cuota que se reanuda sola);
+- «Cambiar de agente» te pide el nombre: responde `/agente <nombre>`;
+- las que haces tú a mano (por ejemplo, «Rehacer la tarea») se contestan con los pasos; cuando estén hechas, responde
+  con otra opción.
+
+Reglas:
+
+- **Solo cuenta lo que escribe el dueño** (`diagnosticos.dueno` o, si está vacío, el primero de
+  `autores_autorizados`). El comentario de cualquier otro usuario con `/opcion 1` se ignora (queda en el log).
+- Solo cuentan las respuestas **posteriores al último aviso de pausa** de la issue, y solo mientras la tarea está en
+  pausa. Puedes responder citando el aviso: las líneas citadas (`> …`) se saltan.
+- **Cada comentario se aplica una sola vez**, aunque la tarea vuelva a pausarse por lo mismo: los ya atendidos se
+  anotan en `proyectos/<p>/estado/movil.json` antes de actuar. Para repetir una opción, escribe un comentario nuevo.
+  Si escribiste varias órdenes seguidas, vale la primera que reanuda la tarea; las demás de esa pausa se ignoran.
+- Una orden **no válida** (`/opcion 9`, `/opcion` sin número) recibe la lista de opciones con su número.
+- `/agente X` con un agente **desactivado** (`"activo": false`) o que no existe se **rechaza con el motivo** y la
+  lista de agentes activos. En modo tablero, el agente solo se cambia con la tarjeta en To Do (donde queda al pausarse).
+- Tras aplicar una opción, si la tarea vuelve a pausarse, el equipo avisa otra vez aunque la causa sea la misma.
 
 ## Done y PRO
 

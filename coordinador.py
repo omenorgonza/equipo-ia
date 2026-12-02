@@ -126,6 +126,9 @@ def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+AVISO_PAUSA = "**Tarea en pausa"  # inicio del aviso de Bloqueo en la issue: `/opcion N` responde al último (#59)
+
+
 class Bloqueo(Exception):
     """Fallo no recuperable automáticamente: la tarea pasa a `blocked`."""
 
@@ -954,6 +957,21 @@ class GH:
 
     def comentar(self, numero: int, cuerpo: str) -> None:
         self.run("issue", "comment", str(numero), "--repo", self.repo, "--body-file", "-", stdin_text=cuerpo)
+
+    def comentarios(self, numero: int) -> list[dict]:
+        """Comentarios de la issue en orden (REST, todas las páginas) → [{"id", "autor", "cuerpo"}] (#59)."""
+        out = self.run("api", f"repos/{self.repo}/issues/{numero}/comments?per_page=100", "--paginate")
+        dec, pos, lista = json.JSONDecoder(), 0, []
+        out = out or ""
+        while True:  # con --paginate, gh concatena las páginas: «[…][…]»
+            while pos < len(out) and out[pos].isspace():
+                pos += 1
+            if pos >= len(out):
+                break
+            pagina, pos = dec.raw_decode(out, pos)
+            lista += pagina if isinstance(pagina, list) else []
+        return [{"id": str(c.get("id")), "autor": ((c.get("user") or {}).get("login") or ""),
+                 "cuerpo": c.get("body") or ""} for c in lista if isinstance(c, dict) and c.get("id") is not None]
 
     def editar_cuerpo_issue(self, numero: int, cuerpo: str) -> None:
         self.run("issue", "edit", str(numero), "--repo", self.repo, "--body-file", "-", stdin_text=cuerpo)
@@ -2697,12 +2715,16 @@ class Procesador:
         diag["explicacion"] = publicable(diag["explicacion"])
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
+        try:  # #59: `/opcion N` en la issue elige entre estas mismas opciones
+            D.guardar_opciones(ESTADO, numero, diag)
+        except OSError as e:
+            log(f"#{numero}: no pude guardar las opciones del diagnóstico ({_corto(str(e), 160)})")
         try:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
             if D.ya_avisado(ESTADO, clave, h):  # misma causa que el último aviso: no se repite el comentario
                 log(f"#{numero}: misma causa que el aviso anterior; no repito el comentario")
                 return
-            self.gh.comentar(numero, f"**Tarea en pausa — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
+            self.gh.comentar(numero, f"{AVISO_PAUSA} — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
                                      f"- Recuperación: {b.recuperacion}\n- Evidencia local: `{ev}`\n"
                                      + (f"- Cambios conservados en: `{wt}`\n" if wt else "")
                                      + D.seccion(diag, self.cfg)
@@ -2740,6 +2762,154 @@ class Procesador:
         """Como `reanudar N`, desde el propio coordinador tras un arreglo automático."""
         actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
         self.cola.desbloquear(numero)
+
+    # ---- #59: elegir la solución desde el móvil, respondiendo al aviso en la issue
+    def ordenes_movil(self, con, resumen: dict) -> None:
+        """Tareas en pausa: `/opcion N` o `/agente X` del dueño en un comentario posterior al último aviso «Tarea en
+        pausa» se aplica y se contesta en la issue. Cada comentario se atiende una sola vez (estado/movil.json, anotado
+        antes de actuar). Los de otros usuarios se ignoran. Un fallo con una tarea nunca para el ciclo."""
+        dueno = D.dueno(self.cfg).lower()
+        if not dueno:
+            return
+        filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='bloqueada'", (self.repo,)).fetchall()
+        for f in filas:
+            n = f["issue"]
+            try:
+                self._ordenes_de(con, f, dueno, resumen)
+            except Exception as e:  # noqa: BLE001
+                log(f"#{n}: no pude leer las órdenes de la issue ({_corto(str(e), 200)}); lo intento en el ciclo siguiente")
+
+    def _ordenes_de(self, con, f, dueno: str, resumen: dict) -> None:
+        n = f["issue"]
+        coms = self.gh.comentarios(n)
+        # Solo cuentan las respuestas al último aviso de pausa (las anteriores eran para otra pausa)
+        ultimo = max((i for i, c in enumerate(coms) if c["cuerpo"].lstrip().startswith(AVISO_PAUSA)), default=-1)
+        atendidos = D.comentarios_atendidos(ESTADO, n)
+        pendientes = []
+        for c in coms[ultimo + 1:]:
+            if c["id"] in atendidos:
+                continue
+            orden = D.leer_orden(c["cuerpo"])
+            if not orden:
+                continue
+            if c["autor"].lower() != dueno:
+                D.anotar_atendidos(ESTADO, n, [c["id"]])
+                log(f"#{n}: ignoro la orden de @{c['autor']} en la issue: solo cuenta la del dueño (@{dueno})")
+                resumen.setdefault("ordenes_ignoradas", []).append(n)
+                continue
+            pendientes.append((c, orden))
+        if not pendientes:
+            return
+        opciones = D.leer_opciones(ESTADO, n) or self._opciones_de(f)
+        for k, (c, orden) in enumerate(pendientes):
+            D.anotar_atendidos(ESTADO, n, [c["id"]])  # antes de actuar: nunca se aplica dos veces
+            respuesta, aplicada = self._orden_movil(con, f, orden, opciones)
+            log(f"#{n}: orden desde la issue «/{orden['orden']} {_corto(orden['arg'], 40)}» "
+                f"→ {'aplicada' if aplicada else 'no aplicada'}")
+            try:
+                self.gh.comentar(n, respuesta)
+            except Exception as e:  # noqa: BLE001 — la orden ya está atendida; la respuesta es informativa
+                log(f"#{n}: no pude contestar la orden ({_corto(str(e), 160)})")
+            if aplicada:
+                resumen.setdefault("ordenes_aplicadas", []).append(n)
+                resto = [x["id"] for x, _ in pendientes[k + 1:]]
+                if resto:  # la tarea ya no está en pausa: el resto de órdenes de esta pausa sobra
+                    D.anotar_atendidos(ESTADO, n, resto)
+                    log(f"#{n}: la tarea ya sigue; ignoro {len(resto)} orden(es) posterior(es) de la misma pausa")
+                return
+            resumen.setdefault("ordenes_respondidas", []).append(n)
+
+    def _opciones_de(self, f) -> list[dict]:
+        """Sin opciones guardadas (pausa anterior a #59): las del diagnóstico de su causa."""
+        t = json.loads(f["tiempos"] or "{}")
+        extra = {"reanudar_en": D.hora_local(float(t["reanudar_en"]))} if t.get("reanudar_en") else {}
+        return D.diagnosticar(f["causa"] or "", f["issue"], f["causa"] or "", extra)["opciones"]
+
+    def _orden_movil(self, con, f, orden: dict, opciones: list[dict]) -> tuple[str, bool]:
+        """Aplica una orden del dueño → (respuesta para la issue, ¿la tarea se ha reanudado?)."""
+        n = f["issue"]
+        activos = agentes_activos(self.cfg["agentes"])
+        lista_agentes = ", ".join(f"`{a}`" for a in activos) or "ninguno"
+        cab = "**📱 Respuesta a tu orden**"
+        if orden["orden"] == "agente":
+            nombre = (orden["arg"].split() or [""])[0].strip("`").lower()
+            if not nombre:
+                return (f"{cab}\n\nFalta el agente: responde `/agente <nombre>`. Activos: {lista_agentes}.", False)
+            if not T.NOMBRE_AGENTE_OK.match(nombre) or nombre not in (self.cfg["agentes"] or {}):
+                return (f"{cab}\n\n❌ Rechazada: `{publicable(nombre[:40])}` no es un agente de este proyecto. "
+                        f"Activos: {lista_agentes}.", False)
+            if nombre not in activos:
+                return (f"{cab}\n\n❌ Rechazada: el agente `{nombre}` está desactivado (`\"activo\": false` en el "
+                        f"config.json), así que nadie recogería la tarea. Activos: {lista_agentes}.", False)
+            try:
+                previo = self._cambiar_agente(n, nombre)
+            except Exception as e:  # noqa: BLE001 — p. ej. CambioAgenteNoPermitido: la tarjeta no está en To Do
+                return (f"{cab}\n\n❌ No he podido cambiar el agente a `{nombre}`: {publicable(_corto(str(e), 300))}", False)
+            try:
+                paso = reanudar_tarea(con, self.repo, n)
+                if self.cola.nombre == "tablero":
+                    self.cola.desbloquear(n)
+            except Exception as e:  # noqa: BLE001
+                return (f"{cab}\n\nAgente cambiado a `{nombre}`, pero no he podido reanudar la tarea: "
+                        f"{publicable(_corto(str(e), 300))}. Reanúdala desde el panel o con `reanudar {n}`.", False)
+            D.recordar(ESTADO, f"issue-{n}", None)  # si vuelve a pausarse, aunque sea por lo mismo, se avisa otra vez
+            return (f"{cab}\n\n✅ Agente cambiado: `{previo or 'sin agente'}` → `{nombre}`. La tarea vuelve a la cola "
+                    f"(paso completado: {paso or 'ninguno'}) y la recoge `{nombre}` en esta misma vuelta del equipo.", True)
+        i = D.resolver_opcion(orden["arg"], opciones)
+        if i is None:
+            pedida = publicable(_corto(orden["arg"], 40).replace("`", "'")) if orden["arg"] else ""
+            return (f"{cab}\n\n❓ No entiendo `/opcion {pedida}`. Responde con una de estas:\n\n"
+                    f"{D.lista_opciones(opciones)}\n\nO `/agente <nombre>` para cambiar de agente (activos: "
+                    f"{lista_agentes}).", False)
+        op, letra = opciones[i], D.LETRAS[i]
+        acc = op.get("accion") if isinstance(op.get("accion"), dict) else {"tipo": "manual"}
+        nombre_op = f"{i + 1} ({letra}). {op['titulo']}"
+        if acc.get("tipo") == "agente":
+            return (f"{cab}\n\nOpción {nombre_op}: dime a qué agente pasarla respondiendo `/agente <nombre>`. "
+                    f"Activos: {lista_agentes}.", False)
+        if acc.get("tipo") == "esperar":
+            return (f"{cab}\n\n👍 Opción {nombre_op}: no toco nada. {op['como']}", False)
+        if acc.get("tipo") not in ("reanudar", "aceptar"):
+            return (f"{cab}\n\n✋ La opción {nombre_op} la tienes que hacer tú: {op['como']}\n\nCuando esté hecha, "
+                    f"responde con otra opción o reanúdala desde el panel.", False)
+        try:
+            paso = reanudar_tarea(con, self.repo, n, desde=acc.get("desde") or None, aceptar=acc.get("tipo") == "aceptar")
+            if self.cola.nombre == "tablero":
+                self.cola.desbloquear(n)
+        except Exception as e:  # noqa: BLE001
+            return (f"{cab}\n\n❌ No he podido aplicar la opción {nombre_op}: {publicable(_corto(str(e), 300))}", False)
+        D.recordar(ESTADO, f"issue-{n}", None)  # si vuelve a pausarse, aunque sea por lo mismo, se avisa otra vez
+        desde = f" desde el paso «{acc['desde']}»" if acc.get("desde") else ""
+        return (f"{cab}\n\n✅ Aplicada la opción {nombre_op}. La tarea se reanuda{desde} (paso completado: "
+                f"{paso or 'ninguno'}) y el equipo la recoge en esta misma vuelta.", True)
+
+    def _cambiar_agente(self, n: int, nombre: str) -> str:
+        """Pasa la tarea al agente `nombre` (etiqueta, campo «### Agente» y, con tablero, su campo Agente). Devuelve
+        el agente anterior. Se llama dentro del ciclo, que ya tiene el cerrojo de agentes en modo tablero."""
+        agentes = self.cfg["agentes"]
+        etiqueta_de = {a: c["etiqueta"] for a, c in agentes.items() if isinstance(c, dict) and c.get("etiqueta")}
+        if self.cola.nombre == "tablero":
+            t = self.cola.t
+            it = t.item_de_issue(self.repo, n)
+            if not it:
+                raise RuntimeError(f"#{n} no está en el tablero")
+            previo = T.agente_por_etiquetas(it["etiquetas"], etiqueta_de) or ""
+            if previo == nombre and it.get("agente_campo") == nombre:
+                return previo
+            t.asegurar_opciones(T.CAMPO_AGENTE, agentes_activos(agentes))
+            recuerdo = ESTADO / RECUERDO_AGENTES
+            aplicar_agente(t, it, nombre, agentes, self.cfg["gh_bin"], "el móvil (`/agente` en la issue)", recuerdo)
+            _anotar_recuerdo(recuerdo, {T.clave_tarjeta(it): it.get("agente_campo") or ""})
+            return previo
+        issue = self.gh.issue(n)
+        etq = {l["name"] for l in issue.get("labels", [])}
+        previo = agente_de_etiquetas(self.cfg, etq) or ""
+        self.gh.etiquetas(n, etiqueta_de[nombre], [e for a, e in etiqueta_de.items() if a != nombre])
+        cuerpo = issue.get("body") or ""
+        nuevo = cambiar_campo_agente(cuerpo, nombre)
+        if nuevo != cuerpo:
+            self.gh.editar_cuerpo_issue(n, nuevo)
+        return previo
 
     def _index_lock_de(self, f) -> Path | None:
         """El `index.lock` del worktree de la tarea (su git-dir, `<clon>/.git/worktrees/<nombre>/index.lock`). Solo
@@ -4402,6 +4572,8 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     con = db()
     resumen: dict[str, list[int]] = {}
     proc.arreglos_automaticos(con, resumen)  # #58: casos seguros (merge limpio, index.lock viejo, cuota renovada)
+    # #59: `/opcion N` o `/agente X` del dueño en la issue (antes de leer la cola: lo reanudado se recoge ya)
+    proc.ordenes_movil(con, resumen)
     candidatos: list[dict] = []
     vistos: set[int] = set()
     # Varias tarjetas en To Do: con el tablero y solapes.respetar, primero se ponen al día las PR si se ha integrado
@@ -4881,39 +5053,52 @@ def cmd_estado(_a) -> None:
             print(f"       causa: {f['causa']}\n       recuperación: {f['recuperacion']}")
 
 
-def cmd_reanudar(a) -> None:
-    cfg = cargar_config()
-    con = db()
-    f = obtener(con, cfg["repo"], a.issue)
+def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False) -> str:
+    """Marca la tarea como pendiente en el registro (lo que hace `reanudar`; también `/opcion N` desde la issue, #59).
+    Devuelve el último paso completado. ValueError con el motivo si no se puede. No toca el tablero: quien llama
+    retira el bloqueo de la tarjeta."""
+    f = obtener(con, repo, numero)
     if not f:
-        sys.exit(f"La issue #{a.issue} no está en el registro. Ponle la etiqueta ready para que se recoja.")
+        raise ValueError(f"La issue #{numero} no está en el registro. Ponle la etiqueta ready para que se recoja.")
     if f["estado"] == "en_curso" and pid_vivo(f["pid"] or 0):
-        sys.exit("La tarea está en curso en un coordinador activo.")
+        raise ValueError("La tarea está en curso en un coordinador activo.")
+    if desde is not None and desde not in PASOS[1:-1]:
+        raise ValueError(f"Paso desconocido: {desde!r}")
     campos = {"estado": "pendiente", "causa": None, "recuperacion": None}
-    if getattr(a, "aceptar_revision", False):  # Óscar acepta el código tal cual, sin más rondas (#71)
-        if a.desde:
-            sys.exit("--aceptar-revision no se combina con --desde.")
+    if aceptar:  # Óscar acepta el código tal cual, sin más rondas (#71)
+        if desde:
+            raise ValueError("--aceptar-revision no se combina con --desde.")
         tiempos = json.loads(f["tiempos"] or "{}")
         if not (tiempos.get("revision") or {}).get("rondas"):
-            sys.exit(f"La issue #{a.issue} no tiene rondas de revisión entre agentes que aceptar.")
+            raise ValueError(f"La issue #{numero} no tiene rondas de revisión entre agentes que aceptar.")
         tiempos["revision"]["aceptar"] = True
         tiempos["revision"].pop("repetir", None)
         campos["tiempos"] = json.dumps(tiempos)
-    if a.desde:
-        idx = PASOS.index(a.desde)
+    if desde:
+        idx = PASOS.index(desde)
         campos["paso"] = PASOS[idx - 1] if idx > 0 else "reservada"
-    if a.desde == "revision-agentes":  # rondas nuevas aunque el código ya estuviera aprobado
+    if desde == "revision-agentes":  # rondas nuevas aunque el código ya estuviera aprobado
         tiempos = json.loads(f["tiempos"] or "{}")
         if tiempos.get("revision"):
             tiempos["revision"]["repetir"] = True
             campos["tiempos"] = json.dumps(tiempos)
         if not f["pr_url"]:  # la PR aún no existe (antes_de_pr): no saltarse el push ni la PR
             campos["paso"] = min(f["paso"] or "reservada", "commit", key=PASOS.index)
-    actualizar(con, cfg["repo"], a.issue, **campos)
+    actualizar(con, repo, numero, **campos)
+    return campos.get("paso", f["paso"])
+
+
+def cmd_reanudar(a) -> None:
+    cfg = cargar_config()
+    con = db()
+    try:
+        paso = reanudar_tarea(con, cfg["repo"], a.issue, a.desde, getattr(a, "aceptar_revision", False))
+    except ValueError as e:
+        sys.exit(str(e))
     if cfg["fuente_cola"] == "tablero":
         ColaTablero(cfg, GH(cfg)).desbloquear(a.issue)
         print(f"#{a.issue}: bloqueo retirado y tarjeta en To Do.")
-    print(f"#{a.issue} marcada como pendiente (paso completado: {campos.get('paso', f['paso'])}). "
+    print(f"#{a.issue} marcada como pendiente (paso completado: {paso}). "
           "Ejecuta `una-vez` o deja `vigilar` en marcha.")
 
 

@@ -386,6 +386,14 @@ def api(s, a):
                 "title": p["title"], "body": p.get("body", ""),
                 "base": {"ref": p["base"]}, "head": {"ref": p["head"], "sha": head_sha(p["repo"], p["head"])},
                 "mergeable": not choca, "mergeable_state": "dirty" if choca else "clean"}
+    m = re.fullmatch(r"issues/(\d+)/comments", sub.split("?")[0])
+    if m:  # comentarios por REST (#59): id estable, autor (FAKE_GH_COMMENT_AUTHOR al comentar) y cuerpo
+        i = s["issues"].get(clave(repo, int(m.group(1))))
+        if not i:
+            print("HTTP 404: Not Found", file=sys.stderr); sys.exit(1)
+        autores = i.get("autores_comentarios", {})
+        return [{"id": id_rest(i) * 1000 + k, "user": {"login": autores.get(str(k), LOGIN)}, "body": c}
+                for k, c in enumerate(i.get("comments", []))]
     m = re.fullmatch(r"issues/(\d+)(/dependencies/blocked_by)?", sub.split("?")[0])
     if m:
         i = s["issues"].get(clave(repo, int(m.group(1))))
@@ -530,7 +538,11 @@ elif a[:2] == ["issue", "comment"]:
     if os.environ.get("FAKE_GH_FALLA_COMENTARIO") == a[2]:
         sys.stderr.write("HTTP 502: Bad Gateway\n")
         sys.exit(1)
-    s["issues"][clave(repo_de(a), int(a[2]))]["comments"].append(body(a))
+    i = s["issues"][clave(repo_de(a), int(a[2]))]
+    i["comments"].append(body(a))
+    # FAKE_GH_COMMENT_AUTHOR=<login>: el comentario lo escribe otra cuenta (p. ej. alguien que no es el dueño, #59)
+    if os.environ.get("FAKE_GH_COMMENT_AUTHOR"):
+        i.setdefault("autores_comentarios", {})[str(len(i["comments"]) - 1)] = os.environ["FAKE_GH_COMMENT_AUTHOR"]
 elif a[:2] == ["pr", "list"]:
     repo, h, autor, st = repo_de(a), opt(a, "--head"), opt(a, "--author"), (opt(a, "--state") or "open").upper()
     campos = (opt(a, "--json") or "").split(",")
