@@ -2309,6 +2309,187 @@ assert len(a) == 1 and "Cuota agotada" in a[0] and "reanudado sola" in a[0], iss
 assert "reanudar_en" not in json.loads(registro()["tiempos"])
 PY
 
+echo "== 4 duodecies. Elegir la solución desde el móvil (#59): /opcion N y /agente X en la issue"
+python3 - <<'PY' && ok "órdenes del móvil: leer_orden (cita, aviso propio), opciones con su acción y /opcion 1 = A" || mal "órdenes del móvil: catálogo"
+import diagnosticos as D
+assert D.leer_orden("/opcion 2") == {"orden": "opcion", "arg": "2"}
+assert D.leer_orden("> **Tarea en pausa**\n> texto\n\n/Opción B  ") == {"orden": "opcion", "arg": "B"}
+assert D.leer_orden("/agente codex por favor") == {"orden": "agente", "arg": "codex por favor"}
+assert D.leer_orden("Gracias. /opcion 1") is None and D.leer_orden("/opcionx 1") is None and D.leer_orden("") is None
+d = D.diagnosticar("CI en rojo: pruebas=FAILURE (PR #3)", 3)
+assert [o["accion"] for o in d["opciones"]] == [{"tipo": "reanudar", "desde": "agente"},
+                                               {"tipo": "reanudar", "desde": "ci"}, {"tipo": "reanudar", "desde": "ci"}]
+assert D.resolver_opcion("1", d["opciones"]) == 0 and D.resolver_opcion("c", d["opciones"]) == 2
+assert D.resolver_opcion("4", d["opciones"]) is None and D.resolver_opcion("0", d["opciones"]) is None
+assert D.resolver_opcion("", d["opciones"]) is None and D.resolver_opcion("x", d["opciones"]) is None
+r = D.diagnosticar("Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s)", 3)["opciones"]
+assert r[1]["accion"] == {"tipo": "aceptar"}, r
+q = D.diagnosticar("Cuota agotada o límite de uso alcanzado", 3, extra={"reanudar_en": "14:05"})["opciones"]
+assert [o["accion"]["tipo"] for o in q] == ["esperar", "agente", "reanudar"], q
+s = D.seccion(d, {"autores_autorizados": ["oscar"]})
+assert "📱 **Desde el móvil**" in s and "`/opcion 1` = A" in s and "`/opcion 3` = C" in s, s
+assert D.leer_orden(s) is None   # el propio aviso del equipo nunca es una orden
+for causa in ("PR con conflictos con main (PR #3)", "Error de red persistente", "Pruebas fallidas", "otra cosa",
+              "No pude subir la rama r: x", "Dependencias pendientes: #2"):
+    assert all(o["accion"]["tipo"] in ("reanudar", "aceptar", "agente", "esperar", "manual")
+               for o in D.diagnosticar(causa, 3)["opciones"]), causa
+PY
+
+python3 - <<'PY' && ok "órdenes del móvil: solo el dueño, solo tras la pausa (aviso imitado o borrado no cuentan), una sola vez por comentario; inválida → lista; agente inactivo → rechazo" || mal "órdenes del móvil: Procesador"
+import json, os, tempfile
+from pathlib import Path
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+import diagnosticos as D
+C.ESTADO = Path(tempfile.mkdtemp())   # movil.json aparte: no toca el cursor del proyecto demo
+class GH:
+    def __init__(self): self.com, self.lista, self.lecturas = [], [], 0
+    def comentar(self, n, cuerpo): self.com.append((n, cuerpo))
+    # Solo la issue n tiene comentarios: el registro demo tiene otras tareas en pausa de ensayos anteriores
+    def comentarios(self, m):
+        self.lecturas += m == n
+        return list(self.lista) if m == n else []
+    def comentarios_desde(self, desde):  # todas con la misma fecha: cuentan los ids aún no vistos
+        return [{"id": c["id"], "issue": n, "fecha": "2999-01-01T00:00:00Z"} for c in self.lista]
+class Cola:
+    nombre = "etiquetas"
+    def desbloquear(self, *a): raise AssertionError("en modo etiquetas `reanudar` no toca las etiquetas")
+cfg = C.cargar_config()
+cfg["agentes"] = dict(cfg["agentes"], dormido={"activo": False, "etiqueta": "agent:dormido", "proveedor": "ollama",
+                                              "modelo": "ollama/x"})
+p = object.__new__(C.Procesador)
+p.cfg, p.repo, p.gh, p.cola = cfg, cfg["repo"], GH(), Cola()
+con = C.db(); n = 9901
+con.execute("DELETE FROM tareas WHERE repo=? AND issue=?", (cfg["repo"], n))
+assert C.reservar(con, cfg["repo"], n, "local", "Tarea móvil", False)
+def pausar(aviso=None):  # como _bloquear: marca el inicio de la pausa (hora y, tras el aviso, el id de corte)
+    C.actualizar(con, cfg["repo"], n, estado="bloqueada", causa="CI en rojo: pruebas=FAILURE (PR #3)", pid=0, paso="ci")
+    D.marcar_pausa(C.ESTADO, n, desde="2999-01-01T00:00:00Z")
+    p._marcar_corte(n, aviso)
+diag = D.diagnosticar("CI en rojo: pruebas=FAILURE (PR #3)", n); D.guardar_opciones(C.ESTADO, n, diag)
+aviso = "**Tarea en pausa — nadie se queda atrás 🤝**\n\n" + D.seccion(diag, cfg)
+p.gh.lista = [{"id": "1", "autor": "oscar", "cuerpo": "/opcion 1"},          # anterior a la pausa: no cuenta
+              {"id": "2", "autor": "oscar", "cuerpo": aviso}]                # el aviso del equipo (cuenta de Óscar)
+pausar(aviso)
+assert D.leer_pausa(C.ESTADO, n)["corte"] == 2, D.leer_pausa(C.ESTADO, n)
+p.gh.lista += [{"id": "3", "autor": "intruso", "cuerpo": "/opcion 1"},       # otro usuario: se ignora
+              {"id": "4", "autor": "Oscar", "cuerpo": "/opcion 7"},          # no válida: lista de opciones
+              {"id": "5", "autor": "oscar", "cuerpo": "/agente dormido"},    # agente inactivo: rechazo con motivo
+              {"id": "6", "autor": "oscar", "cuerpo": "/agente nadie"}]      # agente que no existe
+res = {}
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada"
+assert [m for m, _ in p.gh.com] == [n, n, n], p.gh.com
+inval, dormido, nadie = (c for _, c in p.gh.com)
+assert "No entiendo `/opcion 7`" in inval and "`/opcion 1` (A) ⭐ Reintentar con el agente" in inval \
+    and "`/opcion 3` (C) Relanzar la CI" in inval, inval
+assert "Rechazada" in dormido and "`dormido` está desactivado" in dormido and "`local`" in dormido, dormido
+assert "Rechazada" in nadie and "no es un agente de este proyecto" in nadie, nadie
+assert not any("intruso" in c for _, c in p.gh.com) and res.get("ordenes_ignoradas") == [n], res
+# Óscar responde citando el aviso con /opcion 1: se aplica (reanudar desde el agente) y se contesta
+p.gh.lista.append({"id": "7", "autor": "oscar", "cuerpo": "> Qué hacer\n\n/opcion 1"})
+p.gh.lista.append({"id": "8", "autor": "oscar", "cuerpo": "/opcion 2"})       # posterior: la tarea ya sigue, sobra
+p.ordenes_movil(con, res)
+f = C.obtener(con, cfg["repo"], n)
+assert f["estado"] == "pendiente" and f["paso"] == "worktree" and f["causa"] is None, dict(f)
+assert len(p.gh.com) == 4 and "✅ Aplicada la opción 1 (A). Reintentar con el agente" in p.gh.com[3][1], p.gh.com
+# Vuelve a pausarse por lo mismo (sin aviso nuevo): ningún comentario ya atendido se aplica otra vez
+pausar()
+lecturas = p.gh.lecturas
+p.ordenes_movil(con, res)
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and len(p.gh.com) == 4, p.gh.com
+assert p.gh.lecturas == lecturas, "sin comentarios nuevos no se vuelve a leer la issue"
+assert res.get("ordenes_aplicadas") == [n], res
+# Una orden nueva del dueño sí cuenta; «aceptar» sin rondas de revisión se explica y no reanuda
+p.gh.lista.append({"id": "9", "autor": "oscar", "cuerpo": "/opcion 3"})
+p.ordenes_movil(con, res)
+f = C.obtener(con, cfg["repo"], n)
+assert f["estado"] == "pendiente" and f["paso"] == "pr" and "Relanzar la CI" in p.gh.com[4][1], (dict(f), p.gh.com)
+pausar(); C.actualizar(con, cfg["repo"], n, causa="Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s)")
+D.guardar_opciones(C.ESTADO, n, D.diagnosticar("Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s)", n))
+p.gh.lista.append({"id": "10", "autor": "oscar", "cuerpo": "/opcion B"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and "no tiene rondas de revisión" in p.gh.com[5][1], p.gh.com
+# Sin dueño configurado no se obedece a nadie
+p.cfg = dict(cfg, autores_autorizados=[""], diagnosticos={}); p.gh.lista.append({"id": "11", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.ordenes_movil(con, res)
+assert len(p.gh.com) == 6 and "11" not in D.comentarios_atendidos(C.ESTADO, n)
+p.cfg = cfg
+D.anotar_atendidos(C.ESTADO, n, ["11"])
+def ultima(): return p.gh.com[-1][1]
+# Otra cuenta imita el aviso («**Tarea en pausa**») después de la orden del dueño: la orden sigue valiendo
+p.gh.lista.append({"id": "12", "autor": "oscar", "cuerpo": aviso}); pausar(aviso)
+p.gh.lista.append({"id": "13", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.gh.lista.append({"id": "14", "autor": "intruso", "cuerpo": "**Tarea en pausa**"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "pendiente" and "✅ Aplicada la opción 1 (A)" in ultima(), p.gh.com
+# Orden escrita antes de la pausa y aviso borrado después: la orden antigua no se aplica al bloqueo nuevo
+p.gh.lista.append({"id": "15", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.gh.lista.append({"id": "16", "autor": "oscar", "cuerpo": aviso}); pausar(aviso)
+assert D.leer_pausa(C.ESTADO, n)["corte"] == 16
+p.gh.lista = [c for c in p.gh.lista if c["id"] != "16"]             # alguien borra el aviso
+total = len(p.gh.com)
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and len(p.gh.com) == total, p.gh.com
+# Pausa sin marca (anterior a esta versión): no se adivina a qué pausa responde la orden; se pide repetirla
+d = json.loads((C.ESTADO / D.MOVIL).read_text(encoding="utf-8")); d["pausas"].pop(f"issue-{n}")
+(C.ESTADO / D.MOVIL).write_text(json.dumps(d), encoding="utf-8")
+p.gh.lista.append({"id": "17", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "bloqueada" and "No sé a qué pausa" in ultima(), p.gh.com
+assert D.leer_pausa(C.ESTADO, n)["corte"] == 17
+p.gh.lista.append({"id": "18", "autor": "oscar", "cuerpo": "/opcion 1"})
+p.ordenes_movil(con, res)
+assert C.obtener(con, cfg["repo"], n)["estado"] == "pendiente" and "✅ Aplicada la opción 1 (A)" in ultima(), p.gh.com
+con.execute("DELETE FROM tareas WHERE repo=? AND issue=?", (cfg["repo"], n))
+PY
+
+# De punta a punta contra el GitHub simulado: CI en rojo → aviso con la ayuda del móvil → órdenes → /opcion 1 → Review
+comentar_issue() {  # comentar_issue <issue> <autor> <texto>
+  FAKE_GH_COMMENT_AUTHOR="$2" python3 pruebas-dobles/fake_gh.py issue comment "$1" --repo oscar/demo-app --body "$3" > /dev/null
+}
+ci_demo failure
+NDM=$(diag_tarea diag-movil "")
+python3 equipo.py demo una-vez > "$S.movil1.log" 2>&1 || true
+cp proyectos/demo/config.json "$S.demo-config.bak"
+python3 - <<'PY'
+import json
+c = json.load(open("proyectos/demo/config.json"))
+# Desde la sección 4 novies el config.json de demo ya no trae `agentes` (vienen de equipo.json): se fusiona encima
+c.setdefault("agentes", {})["dormido"] = {"activo": False, "etiqueta": "agent:dormido", "proveedor": "ollama", "modelo": "ollama/x"}
+json.dump(c, open("proyectos/demo/config.json", "w"), indent=2)
+PY
+comentar_issue "$NDM" intruso "/opcion 1"
+comentar_issue "$NDM" oscar "/opcion 9"
+comentar_issue "$NDM" oscar "/agente dormido"
+python3 equipo.py demo una-vez > "$S.movil2.log" 2>&1 || true
+config_demo restaurar
+L2="$S.movil2.log" comprobar_rev "$NDM" "móvil: otro usuario se ignora; orden no válida → lista de opciones; agente inactivo → rechazo con motivo" <<'PY' || cat "$S.movil1.log" "$S.movil2.log"
+from revlib import *
+assert "CI en rojo" in (campos.get("Bloqueo") or "") and campos["Estado"] == "To Do", campos
+d = diagnosticos()
+assert len(d) == 1 and "📱 **Desde el móvil**" in d[0] and "`/opcion 1` = A" in d[0], issue["comments"]
+r = [c for c in issue["comments"] if c.startswith("**📱 Respuesta a tu orden**")]
+assert len(r) == 2, issue["comments"]
+assert "No entiendo `/opcion 9`" in r[0] and "`/opcion 1` (A) ⭐ Reintentar con el agente" in r[0], r[0]
+assert "Rechazada" in r[1] and "`dormido` está desactivado" in r[1], r[1]
+assert "ignoro la orden de @intruso" in log_de("L2"), log_de("L2")
+PY
+ci_demo success
+comentar_issue "$NDM" oscar "/opcion 1"
+python3 equipo.py demo una-vez > "$S.movil3.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.movil4.log" 2>&1 || true
+L3="$S.movil3.log" comprobar_rev "$NDM" "móvil: /opcion 1 del dueño se aplica (reintento con el agente hasta Review), se contesta y no se repite" <<'PY' || cat "$S.movil3.log" "$S.movil4.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+r = [c for c in issue["comments"] if c.startswith("**📱 Respuesta a tu orden**")]
+assert len(r) == 3 and "✅ Aplicada la opción 1 (A). Reintentar con el agente" in r[2], issue["comments"]
+l = log_de("L3")
+assert "→ aplicada" in l and f"#{n}: invocando agente" in l, l
+assert sum(1 for x in json.load(open("proyectos/demo/estado/movil.json"))["atendidos"][f"issue-{n}"] if x) == 4
+PY
+
 echo "== 5. Panel local"
 PUERTO=8791
 python3 equipo.py panel --puerto $PUERTO --no-abrir > "$S.panel.log" 2>&1 &

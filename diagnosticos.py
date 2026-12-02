@@ -10,6 +10,9 @@ y la subida de la rama):
   push           → si la rama ya está en GitHub pese al error del push («fatal error in commit_refs»), se sigue;
   cuota          → la tarea se reanuda sola cuando se renueva la cuota (hora del aviso del CLI o una espera fija).
 
+Desde el móvil (#59): el dueño responde al aviso de la issue con `/opcion N` (o `/agente X`) y el coordinador aplica
+esa opción en el ciclo siguiente y contesta (`Procesador.ordenes_movil`). Cada opción lleva su `accion`.
+
 Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
   codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
                       reiniciar); desaparece al reiniciar con el código al día;
@@ -89,8 +92,19 @@ def mencion(cfg: dict | None) -> str:
 
 # --------------------------------------------------------------------------- catálogo
 
-def _op(titulo: str, como: str, recomendada: bool = False, si_no: str = "") -> dict:
-    return {"titulo": titulo, "como": como, "recomendada": recomendada, "si_no": si_no}
+def _op(titulo: str, como: str, recomendada: bool = False, si_no: str = "", accion: dict | None = None) -> dict:
+    """Una opción del árbol. `accion`: lo que hace el coordinador si Óscar la elige desde la issue con `/opcion N`
+    (#59): {"tipo": "reanudar", "desde": paso|None}, {"tipo": "aceptar"} (`--aceptar-revision`), {"tipo": "agente"}
+    (pide `/agente X`), {"tipo": "esperar"} (no se toca nada) o {"tipo": "manual"} (la hace Óscar a mano)."""
+    return {"titulo": titulo, "como": como, "recomendada": recomendada, "si_no": si_no,
+            "accion": dict(accion or {"tipo": "manual"})}
+
+
+def _reanudar(desde: str | None = None) -> dict:
+    return {"tipo": "reanudar", "desde": desde}
+
+
+ACEPTAR, AGENTE, ESPERAR = {"tipo": "aceptar"}, {"tipo": "agente"}, {"tipo": "esperar"}
 
 
 PATRON_LOCK = re.compile(r"""['"]?([^'"\n]*index\.lock)['"]?:?\s*File exists""", re.I)
@@ -159,11 +173,12 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        + "Suele ser un fallo pequeño (una línea en una prueba) que el agente corrige con el log.")
         opciones = [
             _op("Reintentar con el agente", f"«Reintentar con el agente» en el panel o `reanudar {n} --desde agente`: "
-                "recibe el extracto del log de la CI.", True, "si vuelve a fallar en lo mismo, pasa a B"),
+                "recibe el extracto del log de la CI.", True, "si vuelve a fallar en lo mismo, pasa a B",
+                _reanudar("agente")),
             _op("Corregir tú la línea", f"Arregla la línea en la rama de la PR (o en el worktree), súbela y "
-                f"`reanudar {n} --desde ci`."),
+                f"`reanudar {n} --desde ci`.", accion=_reanudar("ci")),
             _op("Relanzar la CI", f"Si el fallo es intermitente (red, runner), «Re-run failed jobs» en GitHub y "
-                f"`reanudar {n} --desde ci`."),
+                f"`reanudar {n} --desde ci`.", accion=_reanudar("ci")),
         ]
     elif caso == "conflictos":
         explicacion = ("La PR choca con la rama base: alguien ha integrado antes cambios en los mismos archivos. "
@@ -172,9 +187,9 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         opciones = [
             _op("Reintentar con el agente", f"«Reintentar con el agente» o `reanudar {n} --desde agente`: parte de la "
                 "base actualizada y recibe los archivos en conflicto y sus cambios anteriores.", True,
-                "si el resultado mezcla mal las dos versiones, pasa a B"),
+                "si el resultado mezcla mal las dos versiones, pasa a B", _reanudar("agente")),
             _op("Resolver tú el conflicto", "En el worktree: `git merge origin/<base>`, resuelve, confirma y sube; "
-                f"después `reanudar {n} --desde ci`."),
+                f"después `reanudar {n} --desde ci`.", accion=_reanudar("ci")),
             _op("Rehacer la tarea", "Cierra la PR y vuelve a poner la tarjeta en To Do: empieza desde la base actual."),
         ]
     elif caso == "rondas-agotadas":
@@ -184,11 +199,12 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         aceptar = _op("Aceptar el código tal cual", f"`reanudar {n} --aceptar-revision`: pasa a Review con los "
                       "hallazgos pendientes a la vista en la PR y decides tú al revisarla.", segunda,
                       # «Replantear la tarea» es la B la 2.ª vez (sin «Otra vuelta») y la C la 1.ª
-                      f"si algún hallazgo es grave, pasa a {'B' if segunda else 'C'}")
+                      f"si algún hallazgo es grave, pasa a {'B' if segunda else 'C'}", ACEPTAR)
         agente = _op("Otra vuelta con el agente", f"`reanudar {n} --desde agente`: el agente recibe los hallazgos.",
-                     not segunda, "si vuelve a agotar las rondas, pasa a B")
+                     not segunda, "si vuelve a agotar las rondas, pasa a B", _reanudar("agente"))
         opciones = ([aceptar] if segunda else [agente, aceptar]) + [
-            _op("Replantear la tarea", f"Divídela o concreta sus criterios (o ponle `revision:laxa`) y `reanudar {n}`.")]
+            _op("Replantear la tarea", f"Divídela o concreta sus criterios (o ponle `revision:laxa`) y `reanudar {n}`.",
+                accion=_reanudar())]
     elif caso == "index-lock":
         ruta = ruta_index_lock(texto) or ruta_index_lock(causa)
         detalle = ruta
@@ -199,18 +215,18 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "y reanuda la tarea en el ciclo siguiente. Si no puede comprobarlo, no lo toca.")
         opciones = [
             _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo y ningún git lo usa, se retira solo y la tarea "
-                "sigue.", True, "si el aviso sigue (hay un git abierto o no se puede comprobar), pasa a B"),
+                "sigue.", True, "si el aviso sigue (hay un git abierto o no se puede comprobar), pasa a B", ESPERAR),
             _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
-                f"`reanudar {n}`."),
+                f"`reanudar {n}`.", accion=_reanudar()),
         ]
     elif caso == "push":
         explicacion = ("El push de la rama devolvió un error (p. ej. «fatal error in commit_refs»). A menudo GitHub ya "
                        "ha recibido la rama: el coordinador lo comprueba y, si está, sigue solo. Esta vez la rama no "
                        "está en GitHub.")
         opciones = [
-            _op("Reanudar", f"`reanudar {n}`: repite el push.", True, "si vuelve a fallar, pasa a B"),
+            _op("Reanudar", f"`reanudar {n}`: repite el push.", True, "si vuelve a fallar, pasa a B", _reanudar()),
             _op("Revisar la sesión de GitHub", "`gh auth status` y permisos de escritura del repo; después "
-                f"`reanudar {n}`."),
+                f"`reanudar {n}`.", accion=_reanudar()),
         ]
     elif caso == "cuota":
         # Solo se promete la reanudación automática si el coordinador la ha programado (`reanudar_en`). Con
@@ -220,10 +236,11 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). "
                            f"La tarea se reanuda sola a las {cuando}.")
             opciones = [
-                _op("Esperar", f"No hagas nada: se reanuda sola a las {cuando}.", True, "si corre prisa, pasa a B"),
-                _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel o `agente {n} <otro>`) y "
-                    f"`reanudar {n}`."),
-                _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado."),
+                _op("Esperar", f"No hagas nada: se reanuda sola a las {cuando}.", True, "si corre prisa, pasa a B",
+                    ESPERAR),
+                _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel, `agente {n} <otro>` o `/agente "
+                    f"<otro>` en la issue) y `reanudar {n}`.", accion=AGENTE),
+                _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado.", accion=_reanudar()),
             ]
         else:
             explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). No hay reanudación "
@@ -231,30 +248,31 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                            "pausa hasta que la reanudes.")
             opciones = [
                 _op("Reanudar cuando se renueve la cuota", "Cuando pase la hora de renovación que indica el CLI, "
-                    f"`reanudar {n}` (o «Reanudar» en el panel).", True, "si corre prisa, pasa a B"),
-                _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel o `agente {n} <otro>`) y "
-                    f"`reanudar {n}`."),
+                    f"`reanudar {n}` (o «Reanudar» en el panel).", True, "si corre prisa, pasa a B", _reanudar()),
+                _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel, `agente {n} <otro>` o `/agente "
+                    f"<otro>` en la issue) y `reanudar {n}`.", accion=AGENTE),
             ]
     elif caso == "red":
         explicacion = "GitHub o el proveedor del agente no responden (red). No es un fallo de la tarea."
-        opciones = [_op("Reanudar", f"Comprueba la conexión y `reanudar {n}`.", True)]
+        opciones = [_op("Reanudar", f"Comprueba la conexión y `reanudar {n}`.", True, accion=_reanudar())]
     elif caso == "dependencias":
         explicacion = "La tarea depende de otras que aún no están en Review ni cerradas."
         opciones = [_op("Esperar a las dependencias", "Cuando estén en Review o cerradas, vuelve a ponerla en To Do "
-                        f"o `reanudar {n}`.", True)]
+                        f"o `reanudar {n}`.", True, accion=_reanudar())]
     elif caso == "pruebas":
         explicacion = "Las pruebas locales de la tarea han fallado."
         opciones = [
             _op("Reintentar con el agente", f"`reanudar {n} --desde agente`: recibe la salida de las pruebas.", True,
-                "si las pruebas no pueden ejecutarse (comando no encontrado), pasa a B"),
-            _op("Revisar el comando de pruebas", f"Revisa `pruebas` en el config.json y `reanudar {n}`."),
+                "si las pruebas no pueden ejecutarse (comando no encontrado), pasa a B", _reanudar("agente")),
+            _op("Revisar el comando de pruebas", f"Revisa `pruebas` en el config.json y `reanudar {n}`.",
+                accion=_reanudar()),
         ]
     else:
         explicacion = "Fallo sin diagnóstico automático: revisa la evidencia local."
         opciones = [
             _op("Revisar el log y reanudar", f"Mira la evidencia y `reanudar {n}`.", True,
-                "si el fallo es del código del agente, pasa a B"),
-            _op("Reintentar con el agente", f"`reanudar {n} --desde agente`."),
+                "si el fallo es del código del agente, pasa a B", _reanudar()),
+            _op("Reintentar con el agente", f"`reanudar {n} --desde agente`.", accion=_reanudar("agente")),
         ]
     return {"caso": caso, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
             "detalle": detalle, "opciones": opciones}
@@ -293,7 +311,139 @@ def seccion(diag: dict, cfg: dict | None) -> str:
     """Bloque «Diagnóstico» de un comentario, con la mención al dueño."""
     quien = mencion(cfg)
     return (f"\n**Diagnóstico: {diag['titulo']}**{(' · ' + quien) if quien else ''}\n\n{diag['explicacion']}\n\n"
-            f"**Qué hacer** (árbol de soluciones):\n{arbol(diag['opciones'])}\n")
+            f"**Qué hacer** (árbol de soluciones):\n{arbol(diag['opciones'])}\n\n{ayuda_movil(diag['opciones'])}\n")
+
+
+# --------------------------------------------------------------------------- responder desde el móvil (#59)
+
+MOVIL = "movil.json"   # estado/movil.json: opciones del último diagnóstico de cada tarea y comentarios ya atendidos
+LETRAS = "ABCDEFG"
+PATRON_ORDEN = re.compile(r"^/(opci[oó]n|agente)(?:\s+(.*))?$", re.I)
+
+
+def ayuda_movil(opciones: list[dict]) -> str:
+    """Línea final del aviso: cómo elegir respondiendo en la issue (solo vale lo que escribe el dueño)."""
+    ejemplos = ", ".join(f"`/opcion {i + 1}` = {LETRAS[i]}" for i in range(min(len(opciones), len(LETRAS))))
+    return (f"📱 **Desde el móvil**: responde con un comentario que empiece por la orden ({ejemplos}); "
+            "`/agente <nombre>` cambia de agente y reanuda. Solo cuenta lo que escribe el dueño del proyecto.")
+
+
+def leer_orden(texto: str) -> dict | None:
+    """`/opcion N` o `/agente X` al principio de un comentario → {"orden": "opcion"|"agente", "arg": "…"}.
+    Se saltan las líneas citadas («> …», al responder citando el aviso) y las vacías; la orden tiene que ser la primera
+    línea que queda (así el propio aviso del equipo, que menciona `/opcion 1` en mitad del texto, nunca cuenta)."""
+    for linea in (texto or "").splitlines():
+        linea = linea.strip()
+        if not linea or linea.startswith(">"):
+            continue
+        m = PATRON_ORDEN.match(linea)
+        if not m:
+            return None
+        orden = "agente" if m.group(1).lower() == "agente" else "opcion"
+        return {"orden": orden, "arg": (m.group(2) or "").strip()}
+    return None
+
+
+def resolver_opcion(arg: str, opciones: list[dict]) -> int | None:
+    """«2», «B» o «b» → índice 1 (0-based) si existe esa opción; si no, None."""
+    a = (arg or "").strip().split()[0] if (arg or "").strip() else ""
+    a = a.rstrip(".):")
+    if a.isdigit():
+        i = int(a) - 1
+    elif len(a) == 1 and a.upper() in LETRAS:
+        i = LETRAS.index(a.upper())
+    else:
+        return None
+    return i if 0 <= i < len(opciones) else None
+
+
+def lista_opciones(opciones: list[dict]) -> str:
+    """Las opciones numeradas para una respuesta: «- `/opcion 1` (A) ⭐ Reintentar con el agente: …»."""
+    return "\n".join(f"- `/opcion {i + 1}` ({LETRAS[i]}) {'⭐ ' if o.get('recomendada') else ''}{o['titulo']}: {o['como']}"
+                     for i, o in enumerate(opciones[:len(LETRAS)]))
+
+
+def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
+    """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar)."""
+    with _lock:
+        d = _leer(estado / MOVIL)
+        d.setdefault("opciones", {})[f"issue-{numero}"] = {
+            "caso": diag.get("caso"), "titulo": diag.get("titulo"),
+            "opciones": [{k: o.get(k) for k in ("titulo", "como", "recomendada", "accion")} for o in diag["opciones"]]}
+        _escribir(estado / MOVIL, d)
+
+
+def leer_opciones(estado: Path, numero: int) -> list[dict] | None:
+    with _lock:
+        x = (_leer(estado / MOVIL).get("opciones") or {}).get(f"issue-{numero}")
+    ops = x.get("opciones") if isinstance(x, dict) else None
+    return [o for o in ops if isinstance(o, dict) and o.get("titulo")] if isinstance(ops, list) and ops else None
+
+
+def marcar_pausa(estado: Path, numero: int, *, desde: str | None = None, corte: int | None = None) -> None:
+    """Dónde empieza la pausa actual de la tarea: solo cuentan las órdenes escritas DESPUÉS. `corte` es el id del
+    último comentario de la issue al pausarse (el propio aviso, si se publicó): los ids de GitHub crecen, así que no
+    depende del texto del aviso (que cualquiera puede imitar) ni de que el aviso siga existiendo. `desde` (hora UTC
+    de la pausa) es la reserva si no se pudo leer ese id. Una pausa nueva borra el corte anterior."""
+    with _lock:
+        d = _leer(estado / MOVIL)
+        p = d.setdefault("pausas", {})
+        if desde is not None:
+            p[f"issue-{numero}"] = {"desde": desde}
+        if corte is not None:
+            p.setdefault(f"issue-{numero}", {})["corte"] = int(corte)
+        _escribir(estado / MOVIL, d)
+
+
+def leer_pausa(estado: Path, numero: int) -> dict:
+    """{"desde": ISO UTC, "corte": id} de la pausa actual; vacío si no consta (pausa anterior a la marca)."""
+    with _lock:
+        p = (_leer(estado / MOVIL).get("pausas") or {}).get(f"issue-{numero}")
+    return p if isinstance(p, dict) else {}
+
+
+def cursor_movil(estado: Path, repo: str) -> dict:
+    """Hasta dónde se han mirado los comentarios del repo: {"desde": fecha ISO de GitHub, "vistos": ids con esa
+    fecha, "por_revisar": issues pendientes de leer}. Vacío la primera vez."""
+    with _lock:
+        c = (_leer(estado / MOVIL).get("cursor") or {}).get(repo)
+    return c if isinstance(c, dict) else {}
+
+
+def guardar_cursor_movil(estado: Path, repo: str, desde: str, vistos, por_revisar) -> None:
+    with _lock:
+        d = _leer(estado / MOVIL)
+        d.setdefault("cursor", {})[repo] = {"desde": desde, "vistos": sorted(str(x) for x in vistos)[-300:],
+                                            "por_revisar": sorted(int(x) for x in por_revisar)}
+        _escribir(estado / MOVIL, d)
+
+
+def movil_revisada(estado: Path, repo: str, numero: int) -> None:
+    """La issue ya se ha leído: deja de estar pendiente de revisar."""
+    with _lock:
+        d = _leer(estado / MOVIL)
+        c = (d.get("cursor") or {}).get(repo)
+        if isinstance(c, dict) and numero in (c.get("por_revisar") or []):
+            c["por_revisar"] = [x for x in c["por_revisar"] if x != numero]
+            _escribir(estado / MOVIL, d)
+
+
+def comentarios_atendidos(estado: Path, numero: int) -> set[str]:
+    with _lock:
+        return {str(x) for x in ((_leer(estado / MOVIL).get("atendidos") or {}).get(f"issue-{numero}") or [])}
+
+
+def anotar_atendidos(estado: Path, numero: int, ids) -> None:
+    """Comentarios ya atendidos (aplicados, rechazados o ignorados): no se vuelven a mirar nunca. Se anotan ANTES de
+    actuar, así una caída a mitad no aplica dos veces la misma orden."""
+    ids = [str(x) for x in ids]
+    if not ids:
+        return
+    with _lock:
+        d = _leer(estado / MOVIL)
+        lista = [x for x in ((d.setdefault("atendidos", {})).get(f"issue-{numero}") or []) if x not in ids] + ids
+        d["atendidos"][f"issue-{numero}"] = lista[-300:]
+        _escribir(estado / MOVIL, d)
 
 
 def huella(*partes) -> str:
