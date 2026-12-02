@@ -316,7 +316,66 @@ def datos_cuerpo(cuerpo: str) -> dict:
             "archivos": [l.strip().strip("`").lstrip("-* ").strip().strip("`")
                          for l in v("archivos permitidos").splitlines() if l.strip()],
             "dependencias": [int(n) for n in re.findall(r"#(\d+)", v("dependencias"))],
-            "prueba": v("comando de prueba").strip("`")}
+            "prueba": v("comando de prueba").strip("`"),
+            "subtareas": numeros_de_lista(v(SECCION_SUBTAREAS)),
+            "madre": (numeros_de_lista(v(SECCION_MADRE)) or [None])[0]}
+
+
+# --------------------------------------------------------------------------- tareas grandes y subtareas (#68)
+
+SECCION_SUBTAREAS = "subtareas"      # «### Subtareas» de la madre: una línea «- #N título» por hija, en orden
+SECCION_MADRE = "tarea madre"        # «### Tarea madre» de cada hija: «#N»
+SIN_DIVIDIR = "sin-dividir"          # etiqueta: la tarea grande se hace entera, sin pasar por planificar
+
+
+def numeros_de_lista(texto: str) -> list[int]:
+    """Números de issue al principio de cada línea («- #12 título» o «#12»): un «#5» dentro de un título no cuenta."""
+    salida = []
+    for l in (texto or "").splitlines():
+        m = re.match(r"^\s*(?:[-*+]\s*)?#(\d+)\b", l)
+        if m and int(m.group(1)) not in salida:
+            salida.append(int(m.group(1)))
+    return salida
+
+
+def sin_dividir(etiquetas) -> bool:
+    return SIN_DIVIDIR in {str(e).strip().lower() for e in etiquetas or []}
+
+
+def archivos_de_codigo(archivos: list[str]) -> list[str]:
+    """Archivos permitidos que son código: sin README, docs ni ensayos (los mismos que no cuentan como solape)."""
+    return [a for a in archivos or [] if a and not solape_inofensivo(a)]
+
+
+def es_madre(it: dict) -> bool:
+    """Tarjeta dividida en subtareas (su cuerpo tiene la sección «### Subtareas»)."""
+    return bool(datos_cuerpo(it.get("cuerpo") or "")["subtareas"])
+
+
+def hija_hecha(it: dict) -> bool:
+    """Una subtarea cuenta como hecha solo cuando su issue está cerrada: una tarjeta movida a Done o PRO con la issue
+    aún abierta no basta (la madre se cerraría antes que su última hija)."""
+    return it.get("abierta") is False
+
+
+def progreso_subtareas(madre: dict, items: list[dict]) -> dict | None:
+    """{"total", "hechas", "hijas": [{numero, estado, hecha}]} de una madre; None si no está dividida. Una hija que no
+    está en `items` (fuera del tablero) queda con `hecha` None: quien llama decide si la consulta aparte."""
+    hijas = datos_cuerpo(madre.get("cuerpo") or "")["subtareas"]
+    if not hijas:
+        return None
+    repo = (madre.get("repo") or "").lower()
+    indice = {(it["repo"].lower(), it["numero"]): it for it in items if it.get("repo")}
+    lista = []
+    for n in hijas:
+        it = indice.get((repo, n))
+        lista.append({"numero": n, "estado": it.get("estado") if it else None,
+                      "hecha": hija_hecha(it) if it else None})
+    return {"total": len(hijas), "hechas": sum(1 for x in lista if x["hecha"]), "hijas": lista}
+
+
+def texto_dividida(p: dict) -> str:
+    return f"🧩 dividida en {p['total']} subtareas · {p['hechas']}/{p['total']} hechas"
 
 
 def solape_inofensivo(ruta: str) -> bool:
@@ -362,8 +421,8 @@ def ocupantes(items: list[dict], prs: dict[tuple[str, int], dict]) -> list[dict]
         con_pr.add((repo, n))
         salida.append({"repo": repo, "numero": n, "pr": pr.get("pr"), "archivos": pr.get("archivos") or [],
                        "donde": "pr"})
-    for it in items:
-        if it.get("abierta") and it.get("estado") == DOING and _clave(it) not in con_pr:
+    for it in items:  # una madre dividida no ocupa archivos: los ocupan sus subtareas
+        if it.get("abierta") and it.get("estado") == DOING and _clave(it) not in con_pr and not es_madre(it):
             salida.append({"repo": it["repo"].lower(), "numero": it["numero"], "pr": None,
                            "archivos": datos_cuerpo(it.get("cuerpo") or "")["archivos"], "donde": "doing"})
     return salida
@@ -456,9 +515,13 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     por_clave = {_clave(it): it for it in items}
     datos = {_clave(it): datos_cuerpo(it.get("cuerpo") or "") for it in items}
     orden = lambda it: (rango_prioridad(it.get("prioridad")), it.get("creada") or "", it["numero"])  # noqa: E731
-    activas = sorted((it for it in items if it["abierta"] and it["estado"] in (PLANNING, TODO, DOING, REVIEW)),
-                     key=orden)
+    # Madres divididas en subtareas (#68): no se recomiendan ni ocupan archivos; su campo dice cuánto llevan.
+    madres = {_clave(it): it for it in items if it["abierta"] and datos[_clave(it)]["subtareas"]}
+    activas = sorted((it for it in items if it["abierta"] and it["estado"] in (PLANNING, TODO, DOING, REVIEW)
+                      and _clave(it) not in madres), key=orden)
     textos: dict[tuple[str, int], str] = {}
+    for k, it in madres.items():
+        textos[k] = texto_dividida(progreso_subtareas(it, items))
     acciones: list[dict] = []
     esperas: list[dict] = []
     en_cola: list[dict] = []

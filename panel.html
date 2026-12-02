@@ -398,7 +398,7 @@ function pintar() {
         ${activas.map(t => `<div class="tarj"><span>${esc(CORTO[t.e] || t.e)}</span>
           <a href="${esc(t.pr || t.url)}" target="_blank" rel="noopener">#${t.numero} ${esc(t.titulo)}</a>
           <span class="pr">${esc((t.prioridad || "").slice(0,2))}</span> ${htmlAgente(p, t)}
-          ${htmlDistintivo(t)}
+          ${htmlDistintivo(t)}${htmlSubtareas(t)}
           ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
             `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
           ${t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
@@ -441,6 +441,13 @@ function htmlDistintivo(t) {
   const d = t.distintivo;
   if (!d || !d.texto) return "";
   return `<span class="dist ${d.tipo === "en_cola" ? "ambar" : "verde"}" title="${esc(d.motivo || d.texto)}">${esc(d.texto)}</span>`;
+}
+
+// Tareas grandes (#68): la madre muestra «x/N subtareas» y cada subtarea, de qué tarea sale.
+function htmlSubtareas(t) {
+  if (t.subtareas) return `<span class="dist sub" title="Dividida en subtareas: ${esc(t.subtareas.hijas.map(n => "#" + n).join(", "))}">🧩 ${t.subtareas.hechas}/${t.subtareas.total} subtareas</span>`;
+  if (t.madre) return `<span class="dist sub" title="Subtarea de #${t.madre}">↳ de #${t.madre}</span>`;
+  return "";
 }
 
 // Escalado automático al senior (escalar_fallos / fallos_para_escalar del config.json del proyecto). Lo que se ha

@@ -53,6 +53,46 @@ def responder(texto: str) -> None:
     evento({"type": "result", "subtype": "success", "is_error": False, "result": texto, "total_cost_usd": 0.0}, texto)
 
 
+if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:
+    # Planificador (#68), en solo lectura. La marca [PLAN:…] del objetivo elige el guion: escribe (escribe un archivo
+    # la primera vez), invalido (JSON roto la primera vez), escribe2 (escribe SIEMPRE, pero devuelve un plan válido:
+    # la escritura invalida la ronda igual y hay Bloqueo tras la repetición), invalido2 (JSON roto siempre),
+    # fuera (pide un archivo fuera de los permitidos). Sin marca: una subtarea por cada dos archivos de código, en
+    # orden, con el agente sugerido alternando local y claude.
+    import re as _re
+    if {"acceptEdits", "--auto", "Read,Edit,Write,Glob,Grep"} & set(a):
+        print("EL PLANIFICADOR TIENE PERMISOS DE ESCRITURA:", a, file=sys.stderr)
+        sys.exit(4)
+    issue = _re.search(r"issue #(\d+)", prompt).group(1)
+    guion = (_re.search(r"\[PLAN:(\w+)\]", prompt) or [None, ""])[1]
+    Path(os.environ.get("FAKE_AGENTE_LOG", "/dev/null")).open("a").write(f"planificar #{issue}\n")
+    marca = Path(os.environ["FAKE_GH_STATE"] + f".plan-{guion}-{issue}")
+    primera = not marca.exists()
+    marca.write_text("1")
+    if guion == "escribe2":
+        Path("escrito-por-el-planificador.txt").write_text("no debería\n")  # y sigue: devuelve un plan válido
+    elif guion == "escribe" and primera:
+        Path("escrito-por-el-planificador.txt").write_text("no debería\n")
+        responder("He escrito un archivo.\n```json\n{\"subtareas\": []}\n```")
+        sys.exit(0)
+    if guion in ("invalido", "invalido2") and (primera or guion == "invalido2"):
+        responder("Plan: {\"subtareas\": [ {\"titulo\": \"a\", ]")
+        sys.exit(0)
+    bloque = prompt.split("Archivos permitidos:\n", 1)[1].split("\n\n", 1)[0]
+    archivos = [l[2:].strip() for l in bloque.splitlines() if l.startswith("- ")]
+    codigo = [x for x in archivos if not (x.startswith("docs/") or x.endswith(".md") or "ensayo" in x)]
+    grupos = [codigo[i:i + 2] for i in range(0, len(codigo), 2)]
+    subtareas = [{"titulo": f"Parte {k} de la tarea {issue}",
+                  "objetivo": f"Crea el archivo docs/parte-{issue}-{k}.md con un título. " + " ".join(
+                      f"[COLA:{x}={k}]" for x in g if _re.fullmatch(r"[\w./-]+", x)),
+                  "archivos": [f"docs/parte-{issue}-{k}.md", *g],
+                  "criterios": [f"existe docs/parte-{issue}-{k}.md"],
+                  "agente": "local" if k % 2 else "claude"} for k, g in enumerate(grupos, 1)]
+    if guion == "fuera":
+        subtareas[0]["archivos"].append("/etc/passwd")
+    responder("Divido la tarea en partes pequeñas.\n```json\n"
+              + json.dumps({"subtareas": subtareas}, ensure_ascii=False) + "\n```")
+    sys.exit(0)
 if "=== REVISIÓN ENTRE AGENTES" in prompt:
     # Revisor. La marca [REV:…] del objetivo elige el guion: corrige (falla la ronda 1), escala (fallan la 1 y la 2),
     # agota (fallan todas), edita / intenta (escribe, o lo intenta, la primera vez), ilegible (primer veredicto roto),

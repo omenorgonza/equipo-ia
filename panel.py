@@ -593,6 +593,14 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                        "agente": agente_tarjeta(it, etiqueta_de),
                        "agente_editable": bool(salida["agentes_tablero"]) and it["abierta"]
                        and it["estado"] in T.AGENTE_EDITABLE and cfg.get("fuente_cola") == "tablero"}
+            # #68: tarea dividida → «x/N subtareas»; subtarea → su madre
+            sub = T.progreso_subtareas(it, its)
+            if sub:
+                tarjeta["subtareas"] = {"total": sub["total"], "hechas": sub["hechas"],
+                                        "hijas": [h["numero"] for h in sub["hijas"]]}
+            madre = T.datos_cuerpo(it.get("cuerpo") or "")["madre"]
+            if madre:
+                tarjeta["madre"] = madre
             pg = prog.get(it["numero"]) if (not repo_cola or (it["repo"] or "").lower() == repo_cola) else None
             if pg is not None:
                 vistos.add(it["numero"])

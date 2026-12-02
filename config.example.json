@@ -114,6 +114,12 @@
   "solapes": {
     "respetar": true
   },
+  "planificacion": {
+    "activa": true,
+    "max_archivos": 5,
+    "max_subtareas": 6,
+    "planificador": ""
+  },
   "diagnosticos": {
     "arreglar_solos": true,
     "notificar_windows": true,

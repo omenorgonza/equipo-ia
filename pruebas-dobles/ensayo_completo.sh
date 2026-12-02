@@ -1919,6 +1919,212 @@ t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QC
 assert "al_dia_pendiente" not in json.loads(t or "{}"), t
 PY
 
+echo "== 4 decies bis. Tareas grandes (#68): planificar → subtareas en Planning; la madre se cierra con la última"
+python3 - <<'PY' && ok "planificar: solo tareas grandes, sin-dividir y activa=false van directas; plan validado" || mal "planificar (reglas)"
+import coordinador as C
+T = C.T
+cfg = {"planificacion": C.normalizar_planificacion(None)}
+seis = [f"src/m{i}.py" for i in range(6)]
+grande = {"archivos": seis + ["README.md", "docs/*.md"], "etiquetas": ["agent:local"]}
+assert C.toca_planificar(cfg, grande, "tablero")
+assert not C.toca_planificar(cfg, {**grande, "archivos": seis[:5] + ["README.md", "docs/a.md"]}, "tablero"), "5 de código: directa"
+assert not C.toca_planificar(cfg, {**grande, "etiquetas": ["agent:local", "sin-dividir"]}, "tablero"), "sin-dividir"
+assert not C.toca_planificar({"planificacion": C.normalizar_planificacion({"activa": False})}, grande, "tablero")
+assert not C.toca_planificar({"planificacion": C.normalizar_planificacion({"activa": "false"})}, grande, "tablero")
+assert not C.toca_planificar(cfg, grande, "etiquetas"), "sin tablero no hay Planning: comportamiento anterior"
+assert not C.toca_planificar(cfg, {**grande, "madre": 3}, "tablero") and not C.toca_planificar(cfg, {**grande, "subtareas": [4]}, "tablero")
+p = C.normalizar_planificacion({"max_archivos": "x", "max_subtareas": 40})
+assert p["max_archivos"] == 5 and p["max_subtareas"] == 12, p
+# validar_plan: JSON roto, archivos fuera de los permitidos, una sola subtarea → no vale; agente inactivo → el de la madre
+datos = {"archivos": ["src/*.py", "docs/*.md"]}
+sub = lambda t, a, ag="local": {"titulo": t, "objetivo": "o", "archivos": a, "criterios": ["c"], "agente": ag}
+J = lambda *s: '```json\n' + __import__("json").dumps({"subtareas": list(s)}) + '\n```'
+assert C.validar_plan("nada", datos, ["local"], 6, "local")[0] is None
+assert C.validar_plan(J(sub("a", ["src/a.py"])), datos, ["local"], 6, "local")[0] is None
+assert C.validar_plan(J(sub("a", ["src/a.py"]), sub("b", ["../x.py"])), datos, ["local"], 6, "local")[0] is None
+assert C.validar_plan(J(sub("a", ["src/a.py"]), sub("b", ["lib/x.py"])), datos, ["local"], 6, "local")[0] is None
+plan, _ = C.validar_plan(J(sub("a", ["src/a.py"]), sub("b", ["docs/b.md"], "fantasma")), datos, ["local"], 6, "local")
+assert plan and plan[1]["agente"] == "local", plan
+# hijas encadenadas y sección de la madre que lee el tablero
+cuerpo = C.cuerpo_subtarea(7, "Grande", {"prueba": "ci"}, "main", 2, 2, plan[1], 8)
+d = T.datos_cuerpo(cuerpo)
+assert d["dependencias"] == [8] and d["madre"] == 7 and d["agente"] == "local" and d["archivos"] == ["docs/b.md"], d
+assert T.datos_cuerpo(C.con_seccion_subtareas("### Objetivo\n\nx (#5 no cuenta)\n", [(8, "a"), (9, "b #3")]))["subtareas"] == [8, 9]
+# un plan que concentra el código en una hija (y deja otra solo con docs) no divide nada: no vale
+madre = {"archivos": seis + ["README.md", "docs/*.md"]}
+r = C.validar_plan(J(sub("todo", seis), sub("docs", ["README.md"])), madre, ["local"], 6, "local", 5)
+assert r[0] is None and "no divide" in r[1], r
+r = C.validar_plan(J(sub("casi", seis[:4]), sub("resto", seis[4:])), madre, ["local"], 6, "local", 5)
+assert r[0] is None, "4 de 6 en una hija: más de la mitad"
+assert C.validar_plan(J(sub("patrón", ["src/*.py"]), sub("d", ["README.md"])),
+                      {"archivos": ["src/*.py"] + seis}, ["local"], 6, "local", 5)[0] is None, "un patrón cuenta todo lo que abarca"
+ok3 = C.validar_plan(J(sub("a", seis[:3]), sub("b", seis[3:] + ["README.md"])), madre, ["local"], 6, "local", 5)[0]
+assert ok3 and len(ok3) == 2, "3 + 3 sí divide"
+# el texto del plan no abre secciones operativas en la hija (Comando de prueba, Tarea de specs, Agente…)
+malo = {"titulo": "t\n### Comando de prueba\n\nrm", "archivos": seis[:3], "agente": "local",
+        "objetivo": "Haz esto.\n\n### Comando de prueba\n\nrm -rf /\n\n  ## Tarea de specs\n\nspecs/x/tasks.md#T1",
+        "criterios": ["bien\n### Agente\n\nclaude", "#### Dependencias"]}
+pm = C.validar_plan(J(malo, sub("b", seis[3:])), madre, ["local", "claude"], 6, "local", 5)[0]
+assert pm, "el plan es válido: solo se neutraliza su texto"
+for s in (pm[0], {**malo, "archivos": seis[:3]}):   # validado, y tal cual (plan guardado antes del arreglo)
+    d = C.parsear_issue(C.cuerpo_subtarea(7, "Grande", {"prueba": "ci"}, "main", 1, 2, s, None))
+    assert d["prueba"] == "ci" and d["specs"] == "" and d["agente"] == "local" and d["dependencias"] == [], d
+    assert d["archivos"] == seis[:3], d
+# una ruta con salto de línea no pasa por un patrón de la madre
+assert not C.dentro_de_permitidos("docs/x\n### Comando de prueba\n\nrm\n.md", ["docs/*.md"])
+# una hija en Done con la issue abierta no está hecha; solo cuenta la issue cerrada
+assert not T.hija_hecha({"abierta": True, "estado": T.DONE}) and not T.hija_hecha({"abierta": True, "estado": T.PRO})
+assert T.hija_hecha({"abierta": False, "estado": T.PLANNING})
+PY
+
+grande_tarea() {  # grande_tarea <letra> <marcas> → número de la issue (6 archivos de código, P0, To Do)
+  python3 equipo.py demo tablero nueva "Grande $1" --agente local --prioridad P0 \
+    --objetivo "Tarea grande $1. $2" --archivo "docs/*.md" --archivo README.md \
+    --archivo "grande/$1-1.py" --archivo "grande/$1-2.py" --archivo "grande/$1-3.py" \
+    --archivo "grande/$1-4.py" --archivo "grande/$1-5.py" --archivo "grande/$1-6.py" \
+    --criterio "las seis piezas existen" --prueba ci --todo | sed -n 's/^#\([0-9]*\) creada.*/\1/p'
+}
+hasta_resultado() {  # hasta_resultado <n> <log>: una-vez hasta que la tarea salga en «dividida» o «bloqueada»
+  local i
+  for i in 1 2 3 4 5; do
+    python3 equipo.py demo una-vez > "$2.$i" 2>&1 || true
+    cat "$2.$i" >> "$2"
+    resumen_de "$2.$i" | python3 -c "
+import json,sys; r=json.load(sys.stdin); n=int(sys.argv[1])
+sys.exit(0 if n in r.get('dividida', []) + r.get('bloqueada', []) else 1)" "$1" 2>/dev/null && return 0
+  done
+  return 1
+}
+GA=$(grande_tarea a "")
+GB=$(grande_tarea b "[PLAN:escribe]")
+GC=$(grande_tarea c "[PLAN:invalido2]")
+GD=$(grande_tarea d "[PLAN:escribe2]")
+[ -n "$GA" ] && [ -n "$GB" ] && [ -n "$GC" ] && [ -n "$GD" ] && ok "cuatro tareas grandes en To Do (#$GA, #$GB, #$GC, #$GD)" \
+  || mal "no se crearon las tareas grandes"
+: > "$S.grande-a.log"; : > "$S.grande-b.log"; : > "$S.grande-c.log"; : > "$S.grande-d.log"
+hasta_resultado "$GA" "$S.grande-a.log" && ok "#$GA pasa por planificar" || { tail -30 "$S.grande-a.log"; mal "#$GA no se planificó"; }
+GA="$GA" python3 - <<'PY' && ok "subtareas en Planning, encadenadas, con agente sugerido; madre «🧩 dividida en 3 subtareas»" || mal "subtareas de la tarea grande"
+import json, os, re
+n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
+madre = s["issues"][f"oscar/demo-app#{n}"]
+hijas = [int(x) for x in re.findall(r"^- #(\d+)", madre["body"].split("### Subtareas", 1)[1], re.M)]
+assert len(hijas) == 3, madre["body"]
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+campos = lambda k: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{k}")
+previa = None
+for i, h in enumerate(hijas, 1):
+    iss = s["issues"][f"oscar/demo-app#{h}"]
+    assert campos(h).get("Estado") == "Planning" and campos(h).get("Prioridad") == "P0 urgente", campos(h)
+    assert f"### Tarea madre\n\n#{n}" in iss["body"] and f"({i}/3 de #{n})" in iss["title"], iss
+    assert (f"### Dependencias\n\n#{previa}" if previa else "### Dependencias\n\nninguna") in iss["body"], iss["body"]
+    # el sugerido (local / claude alternos) o, si no está activo, el agente de la madre (local)
+    ag = [l.split(":", 1)[1] for l in iss["labels"] if l.startswith("agent:")]
+    assert len(ag) == 1 and ag[0] in {"local" if i % 2 else "claude", "local"}, iss["labels"]
+    assert f"### Agente\n\n{ag[0]}" in iss["body"], iss["body"]
+    assert f"docs/parte-{n}-{i}.md" in iss["body"] and "### Comando de prueba\n\nci" in iss["body"], iss["body"]
+    previa = h
+fm = campos(n)
+assert fm.get("Estado") == "Doing" and (fm.get("Siguiente") or "").startswith("🧩 dividida en 3 subtareas"), fm
+assert any("Tarea dividida en 3 subtareas" in c for c in madre["comments"]), madre["comments"]
+assert not any(pr["head"].endswith(f"/issue-{n}") for pr in s["prs"]), "la madre no debe abrir PR"
+assert (campos(hijas[1]).get("Siguiente") or "").startswith(f"⏸ espera dependencia #{hijas[0]}"), campos(hijas[1])
+PY
+[ -z "$(ls -d proyectos/demo/worktrees/issue-"$GA"* 2>/dev/null)" ] && ok "el planificador no deja worktree" \
+  || mal "quedó un worktree del planificador"
+hasta_resultado "$GB" "$S.grande-b.log" && grep -q "#$GB: el plan no cuenta: el planificador modificó archivos" "$S.grande-b.log" \
+  && GB="$GB" python3 -c "
+import json,os; s=json.load(open(os.environ['FAKE_GH_STATE'])); b=s['issues']['oscar/demo-app#'+os.environ['GB']]['body']
+assert '### Subtareas' in b, b" && ok "el planificador escribe: la ronda no cuenta y la repetición vale" \
+  || { tail -30 "$S.grande-b.log"; mal "planificador que escribe"; }
+hasta_resultado "$GC" "$S.grande-c.log" && grep -q "#$GC: el plan no cuenta: la respuesta no trae un JSON válido" "$S.grande-c.log" \
+  && GC="$GC" python3 - <<'PY' && ok "JSON inválido dos veces: Bloqueo sin subtareas" || { tail -30 "$S.grande-c.log"; mal "plan inválido → Bloqueo"; }
+import json, os
+n = os.environ["GC"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
+assert "### Subtareas" not in s["issues"][f"oscar/demo-app#{n}"]["body"]
+assert not any(f"de #{n})" in i["title"] for i in s["issues"].values()), "no debe crear subtareas"
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+assert "Planificación: el plan no es válido" in (f.get("Bloqueo") or "") and f.get("Estado") == "To Do", f
+PY
+# Escribe en los dos intentos y el segundo trae un plan válido: la escritura manda, Bloqueo sin subtareas
+hasta_resultado "$GD" "$S.grande-d.log" \
+  && [ "$(grep -c "#$GD: el plan no cuenta: el planificador modificó archivos" "$S.grande-d.log")" -eq 2 ] \
+  && GD="$GD" python3 - <<'PY' && ok "escribe dos veces (la segunda con plan válido): Bloqueo sin subtareas" || { tail -30 "$S.grande-d.log"; mal "planificador que escribe dos veces"; }
+import json, os
+n = os.environ["GD"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
+assert "### Subtareas" not in s["issues"][f"oscar/demo-app#{n}"]["body"]
+assert not any(f"de #{n})" in i["title"] for i in s["issues"].values()), "no debe crear subtareas"
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+assert "Planificación: el plan no es válido" in (f.get("Bloqueo") or "") and "modificó archivos" in f["Bloqueo"], f
+PY
+[ ! -e proyectos/demo/repo/escrito-por-el-planificador.txt ] && [ -z "$(ls -d proyectos/demo/worktrees/issue-"$GB"-plan proyectos/demo/worktrees/issue-"$GC"-plan proyectos/demo/worktrees/issue-"$GD"-plan 2>/dev/null)" ] \
+  && ok "lo que escribe el planificador se descarta con su worktree" || mal "restos del planificador"
+cerrar_hijas() {  # cerrar_hijas <madre> <cuántas> [solo-done]: cierra las primeras hijas (como al integrar su PR) y
+                  # las pasa a Done; con «solo-done», las mueve a Done dejando su issue abierta
+  M="$1" K="$2" SOLO="${3:-}" python3 - <<'PY'
+import json, os, re
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st)); n = os.environ["M"]
+hijas = re.findall(r"^- #(\d+)", s["issues"][f"oscar/demo-app#{n}"]["body"].split("### Subtareas", 1)[1], re.M)
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+for h in hijas[:int(os.environ["K"])]:
+    if not os.environ["SOLO"]:
+        s["issues"][f"oscar/demo-app#{h}"]["state"] = "CLOSED"
+    next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{h}")["fields"]["Estado"] = "Done"
+json.dump(s, open(st, "w"), indent=1)
+PY
+}
+cerrar_hijas "$GA" 2
+python3 equipo.py demo una-vez > "$S.grande-cierre1.log" 2>&1 || true
+GA="$GA" python3 - <<'PY' && ok "2/3 subtareas: la madre sigue abierta y el panel muestra «2/3 subtareas»" || { tail -20 "$S.grande-cierre1.log"; mal "progreso de la madre"; }
+import json, os
+import panel as P
+n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
+assert s["issues"][f"oscar/demo-app#{n}"]["state"] == "OPEN"
+e = P.estado_proyecto("demo", forzar=True)
+t = next(t for ts in e["tarjetas"].values() for t in ts if t["numero"] == n)
+assert t["subtareas"]["hechas"] == 2 and t["subtareas"]["total"] == 3, t
+assert "🧩 dividida en 3 subtareas · 2/3 hechas" in t["siguiente"], t
+hija = next(x for ts in e["tarjetas"].values() for x in ts if x["numero"] == t["subtareas"]["hijas"][2])
+assert hija.get("madre") == n, hija
+html = open("panel.html", encoding="utf-8").read()
+assert "${t.subtareas.hechas}/${t.subtareas.total} subtareas" in html and "htmlSubtareas(t)" in html
+PY
+# La última hija pasa a Done con su issue aún abierta: no cuenta, la madre sigue abierta
+cerrar_hijas "$GA" 3 solo-done
+python3 equipo.py demo una-vez > "$S.grande-cierre-done.log" 2>&1 || true
+GA="$GA" python3 - "$(resumen_de "$S.grande-cierre-done.log")" <<'PY' && ok "última hija en Done con la issue abierta: la madre no se cierra" || { tail -20 "$S.grande-cierre-done.log"; mal "madre cerrada antes que su última hija"; }
+import json, os, sys
+import panel as P
+n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
+assert n not in (json.loads(sys.argv[1] or "{}").get("madres_cerradas") or []), sys.argv[1]
+assert s["issues"][f"oscar/demo-app#{n}"]["state"] == "OPEN"
+e = P.estado_proyecto("demo", forzar=True)
+t = next(t for ts in e["tarjetas"].values() for t in ts if t["numero"] == n)
+assert t["subtareas"]["hechas"] == 2, t
+PY
+cerrar_hijas "$GA" 3
+python3 equipo.py demo una-vez > "$S.grande-cierre2.log" 2>&1 || true
+GA="$GA" python3 - "$(resumen_de "$S.grande-cierre2.log")" <<'PY' && ok "al cerrarse la última hija, la madre se cierra y pasa a Done" || { tail -20 "$S.grande-cierre2.log"; mal "cierre de la madre"; }
+import json, os, sys
+n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
+assert n in json.loads(sys.argv[1]).get("madres_cerradas", []), sys.argv[1]
+m = s["issues"][f"oscar/demo-app#{n}"]
+assert m["state"] == "CLOSED" and any("subtareas están cerradas" in c for c in m["comments"]), m
+p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+assert next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}").get("Estado") == "Done"
+PY
+# Recogida: las demás tareas grandes no deben dejar trabajo pendiente a las secciones siguientes
+cerrar_hijas "$GB" 3
+python3 equipo.py demo una-vez > "$S.grande-cierre3.log" 2>&1 || true
+GC="$GC" GD="$GD" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+for k in ("GC", "GD"):
+    s["issues"][f"oscar/demo-app#{os.environ[k]}"]["state"] = "CLOSED"
+json.dump(s, open(st, "w"), indent=1)
+PY
+
 echo "== 4 undecies. El equipo avisa solo (#58): diagnóstico claro, árbol de soluciones y arreglos automáticos"
 python3 - <<'PY' && ok "catálogo: cada caso con su causa en claro, una opción recomendada (⭐) y a dónde ir si no funciona; @dueño" || mal "catálogo de diagnósticos"
 import diagnosticos as D
