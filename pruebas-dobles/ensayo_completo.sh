@@ -3298,6 +3298,42 @@ check([e["tipo"] for e in evs] == ["sesion", "piensa", "edita", "piensa", "dice"
       and [e["n"] for e in evs] == list(range(1, 10)) and tok not in crudo,
       "Cocina abierta: eventos del coordinador (rachas de pensar, diff con «++ »/«-- », codex, opencode, stderr, numeración)",
       evs)
+# Un Edit que solo añade (o quita) el salto de línea final también tiene diff.
+check(C.diff_lineas("contenido", "contenido\n") == ["@@ -1 +1 @@", "-contenido", C.SIN_SALTO_FINAL, "+contenido"]
+      and C.diff_lineas("contenido\n", "contenido") == ["@@ -1 +1 @@", "-contenido", "+contenido", C.SIN_SALTO_FINAL]
+      and C.diff_lineas("a", "b") == ["@@ -1 +1 @@", "-a", "+b"],
+      "Cocina abierta: un Edit que añade o quita el salto de línea final muestra el cambio",
+      [C.diff_lineas("contenido", "contenido\n"), C.diff_lineas("contenido\n", "contenido")])
+# La numeración sigue tras reiniciar aunque el último evento ocupe más de 64 KiB.
+grande = "x" * 1000
+C.cocina_registrar(6, "autor", "claude", "edita", "g.py", {"diff": ["+" + grande] * 150})
+check(C.eventos_path(6).stat().st_size > 65536, "Cocina abierta: el evento grande pasa de 64 KiB",
+      C.eventos_path(6).stat().st_size)
+C._cocina_seq.clear()
+C.cocina_registrar(6, "autor", "claude", "dice", datos={"texto": "sigo"})
+ns6 = [json.loads(l)["n"] for l in C.eventos_path(6).read_text(encoding="utf-8").splitlines()]
+check(ns6 == [1, 2], "Cocina abierta: tras reiniciar, la numeración sigue aunque el último evento pase de 64 KiB", ns6)
+# Reconexión con Last-Event-ID y más de 200 eventos pendientes: llegan todos, desde el siguiente al último recibido.
+import panel as P
+P.E.PROYECTOS = d / "proyectos"
+rp = P.eventos_cocina_path("x", 7)
+rp.parent.mkdir(parents=True)
+rp.write_text("".join(json.dumps({"n": i, "tipo": "dice", "datos": {}}) + "\n" for i in range(1, 251)), encoding="utf-8")
+class H:
+    headers = {"Last-Event-ID": "1"}
+    def __init__(self):
+        import io; self.wfile = io.BytesIO()
+    def send_response(self, *a): pass
+    def send_header(self, *a): pass
+    def end_headers(self): pass
+P.COCINA_MAX_S, P.cocina_en_curso = 0, lambda *a: False
+h = H(); P.servir_cocina(h, "x", 7)
+ids = [int(l[3:]) for l in h.wfile.getvalue().decode().splitlines() if l.startswith("id:")]
+check(ids == list(range(2, 251)), "Cocina abierta: al reconectar con Last-Event-ID llegan TODOS los pendientes (>200)",
+      ids[:5])
+h = H(); h.headers = {}; P.servir_cocina(h, "x", 7)
+ids = [int(l[3:]) for l in h.wfile.getvalue().decode().splitlines() if l.startswith("id:")]
+check(ids == list(range(51, 251)), "Cocina abierta: sin Last-Event-ID, al conectar solo los últimos 200", ids[:5])
 import sys; sys.exit(fallos)
 PY
 

@@ -748,6 +748,7 @@ def resumir_evento_claude(linea: str) -> str | None:
 MAX_EVENTOS = 2_000_000          # bytes; al pasar de aquí se conservan las últimas EVENTOS_CONSERVAR líneas
 EVENTOS_CONSERVAR = 2000
 MAX_LINEAS_DIFF = 400
+SIN_SALTO_FINAL = "\\ Sin salto de línea al final"
 _cocina_lock = threading.Lock()
 _cocina_seq: dict[str, int] = {}          # último número de evento escrito por tarea (sigue al del archivo)
 _cocina_pensando: dict[str, bool] = {}    # tarea → en una racha de `thinking_tokens` (una racha = un evento)
@@ -775,10 +776,23 @@ def _texto(v, n: int) -> str:
 
 def diff_lineas(antes: str, despues: str) -> list[str]:
     """Diff unificado (sin las dos cabeceras ---/+++) de un Edit: líneas «-» quitadas, «+» añadidas, « » contexto y
-    «@@». Las cabeceras se quitan por posición, no por contenido: una línea «++ x» añadida es «+++ x» y se conserva."""
+    «@@». Las cabeceras se quitan por posición, no por contenido: una línea «++ x» añadida es «+++ x» y se conserva.
+    Se comparan las líneas con su final: si un lado acaba en salto de línea y el otro no, ese cambio sale en el diff y
+    la línea sin salto lleva detrás SIN_SALTO_FINAL (como el «\\ No newline at end of file» de git)."""
     import difflib
-    lineas = list(difflib.unified_diff(str(antes or "").splitlines(), str(despues or "").splitlines(),
-                                       lineterm="", n=2))[2:]
+    antes, despues = str(antes or ""), str(despues or "")
+    acaba = lambda s: not s or s.endswith(("\n", "\r"))  # noqa: E731
+    marcar = acaba(antes) != acaba(despues)
+    lineas = []
+    for l in list(difflib.unified_diff(antes.splitlines(keepends=True), despues.splitlines(keepends=True),
+                                       lineterm="", n=2))[2:]:
+        if l.startswith("@@"):
+            lineas.append(l)
+            continue
+        limpia = l.rstrip("\r\n")
+        lineas.append(limpia)
+        if marcar and limpia == l:
+            lineas.append(SIN_SALTO_FINAL)
     if len(lineas) > MAX_LINEAS_DIFF:
         lineas = lineas[:MAX_LINEAS_DIFF] + [f"… ({len(lineas) - MAX_LINEAS_DIFF} líneas más)"]
     return [_texto(l, 500) for l in lineas]
@@ -879,16 +893,31 @@ def eventos_de_linea(linea: str) -> list[dict]:
 
 
 def _ultimo_n(p: Path) -> int:
-    """Número del último evento del archivo (0 si no hay): sigue la cuenta aunque el coordinador se reinicie."""
+    """Número del último evento del archivo (0 si no hay): sigue la cuenta aunque el coordinador se reinicie.
+    Lee desde el final en ventanas que se duplican hasta encontrar una línea completa y válida, por larga que sea (un
+    Edit con diff grande puede pasar de 64 KiB); la primera línea de una ventana que no empieza en 0 puede estar
+    cortada y no se usa."""
     try:
         with open(p, "rb") as fh:
             fh.seek(0, os.SEEK_END)
-            fh.seek(max(0, fh.tell() - 65536))
-            for l in reversed(fh.read().splitlines()):
-                try:
-                    return int(json.loads(l)["n"])
-                except (ValueError, KeyError, TypeError):
-                    continue
+            tam = fh.tell()
+            ventana = 65536
+            while True:
+                inicio = max(0, tam - ventana)
+                fh.seek(inicio)
+                lineas = fh.read(tam - inicio).splitlines()
+                if inicio > 0:
+                    lineas = lineas[1:]
+                for l in reversed(lineas):
+                    try:
+                        n = json.loads(l)["n"]
+                        if isinstance(n, int):
+                            return n
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                if inicio == 0:
+                    break
+                ventana *= 2
     except OSError:
         pass
     return 0

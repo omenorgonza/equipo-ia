@@ -477,7 +477,7 @@ def log_progreso(nombre: str, numero: int) -> dict:
 
 # --------------------------------------------------------------------------- «Cocina abierta» (#64)
 # estado/agentes/issue-N.eventos.jsonl (lo escribe el coordinador, una línea por acción del agente) servido por SSE:
-# al conectar, los últimos COCINA_INICIAL eventos (o los posteriores a Last-Event-ID) y `event: listo`; después, cada
+# al conectar, los últimos COCINA_INICIAL eventos (o TODOS los posteriores a Last-Event-ID) y `event: listo`; después, cada
 # evento nuevo según se escribe, `event: estado` cuando la tarea entra o sale de curso y un latido cada 15 s.
 
 COCINA_INICIAL = 200
@@ -499,8 +499,10 @@ def _evento_cocina(linea: bytes) -> dict | None:
     return C._redactar_todo(ev)  # se vuelve a filtrar, por si acaso
 
 
-def leer_eventos_cocina(nombre: str, numero: int, desde: int = 0, ultimos: int = COCINA_INICIAL) -> tuple[list[dict], int]:
-    """Eventos con n > desde (como mucho los `ultimos`) y la posición (bytes) hasta la que se ha leído."""
+def leer_eventos_cocina(nombre: str, numero: int, desde: int = 0,
+                        ultimos: int | None = COCINA_INICIAL) -> tuple[list[dict], int]:
+    """Eventos con n > desde (como mucho los `ultimos`; todos si es None) y la posición (bytes) hasta la que se ha
+    leído."""
     p = eventos_cocina_path(nombre, numero)
     try:
         datos = p.read_bytes()
@@ -508,7 +510,7 @@ def leer_eventos_cocina(nombre: str, numero: int, desde: int = 0, ultimos: int =
         return [], 0
     fin = datos.rfind(b"\n") + 1  # una línea a medio escribir se queda para la siguiente lectura
     evs = [e for e in (_evento_cocina(l) for l in datos[:fin].splitlines() if l.strip()) if e and e["n"] > desde]
-    return evs[-ultimos:], fin
+    return (evs if ultimos is None else evs[-ultimos:]), fin
 
 
 def cocina_en_curso(nombre: str, numero: int) -> bool:
@@ -532,7 +534,9 @@ def servir_cocina(h: "Manejador", nombre: str, numero: int) -> None:
     h.end_headers()
     p = eventos_cocina_path(nombre, numero)
     try:
-        evs, pos = leer_eventos_cocina(nombre, numero, desde)
+        # Al reconectar (Last-Event-ID) se envían TODOS los pendientes, sin el límite inicial: la posición avanza hasta
+        # el final del archivo y lo que se recortara aquí ya no llegaría después.
+        evs, pos = leer_eventos_cocina(nombre, numero, desde, None if desde > 0 else COCINA_INICIAL)
         h.wfile.write(b"retry: 3000\n\n")
         for e in evs:
             h.wfile.write(_sse(None, e, e["n"]))
