@@ -147,7 +147,10 @@ Para hacer una grande entera, ponle la etiqueta **`sin-dividir`**.
 **Qué hace el planificador.** Por defecto es el senior (`revision.senior`). Lee el código en modo **solo
 lectura**, en un worktree aparte que se borra al terminar, y devuelve un JSON con 2 a 6 subtareas: título, objetivo,
 archivos (siempre dentro de los permitidos de la tarea), criterios y un agente sugerido (el junior para las piezas
-sencillas). Si escribe archivos (o lo intenta) o el JSON no vale, la ronda no cuenta y se le pide otra vez. A la
+sencillas). Ninguna subtarea puede quedarse más de la mitad de los archivos de código de la madre (ni más de
+`max_archivos`): un plan que deja casi todo el código en una hija no divide nada y no vale. El texto del plan entra
+en las hijas como datos: sus encabezados se neutralizan, así que no puede añadir campos como «Comando de prueba».
+Si escribe archivos (o lo intenta) o el JSON no vale, la ronda no cuenta y se le pide otra vez. A la
 segunda, la tarjeta queda en **Bloqueo** sin subtareas: `reanudar` pide otro plan; con `sin-dividir` se hace entera.
 
 **Qué ves en el tablero.**
@@ -158,8 +161,8 @@ segunda, la tarjeta queda en **Bloqueo** sin subtareas: `reanudar` pide otro pla
 - La madre se queda en Doing con la sección «Subtareas» y un comentario con la lista. Su campo Siguiente dice
   `🧩 dividida en N subtareas · x/N hechas`, y el panel muestra `🧩 x/N subtareas` (cada hija, `↳ de #N`).
 - La madre no abre PR ni ocupa archivos en la cola de solapes: los ocupan sus subtareas.
-- **Al cerrarse la última subtarea** (o pasar a Done), el coordinador mueve la madre a **Done** y la cierra con un
-  comentario.
+- **Al cerrarse la issue de la última subtarea**, el coordinador mueve la madre a **Done** y la cierra con un
+  comentario. Una hija movida a Done con la issue aún abierta no cuenta como hecha.
 
 **Configuración** (`config.json` del proyecto):
 

@@ -55,7 +55,8 @@ def responder(texto: str) -> None:
 
 if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:
     # Planificador (#68), en solo lectura. La marca [PLAN:…] del objetivo elige el guion: escribe (escribe un archivo
-    # la primera vez), invalido (JSON roto la primera vez), escribe2 / invalido2 (siempre: Bloqueo tras la repetición),
+    # la primera vez), invalido (JSON roto la primera vez), escribe2 (escribe SIEMPRE, pero devuelve un plan válido:
+    # la escritura invalida la ronda igual y hay Bloqueo tras la repetición), invalido2 (JSON roto siempre),
     # fuera (pide un archivo fuera de los permitidos). Sin marca: una subtarea por cada dos archivos de código, en
     # orden, con el agente sugerido alternando local y claude.
     import re as _re
@@ -68,7 +69,9 @@ if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:
     marca = Path(os.environ["FAKE_GH_STATE"] + f".plan-{guion}-{issue}")
     primera = not marca.exists()
     marca.write_text("1")
-    if guion in ("escribe", "escribe2") and (primera or guion == "escribe2"):
+    if guion == "escribe2":
+        Path("escrito-por-el-planificador.txt").write_text("no debería\n")  # y sigue: devuelve un plan válido
+    elif guion == "escribe" and primera:
         Path("escrito-por-el-planificador.txt").write_text("no debería\n")
         responder("He escrito un archivo.\n```json\n{\"subtareas\": []}\n```")
         sys.exit(0)

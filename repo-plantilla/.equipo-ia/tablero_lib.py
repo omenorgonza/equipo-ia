@@ -353,8 +353,9 @@ def es_madre(it: dict) -> bool:
 
 
 def hija_hecha(it: dict) -> bool:
-    """Una subtarea cuenta como hecha cuando su issue está cerrada o su tarjeta está en Done o PRO."""
-    return not it.get("abierta", True) or it.get("estado") in (DONE, PRO)
+    """Una subtarea cuenta como hecha solo cuando su issue está cerrada: una tarjeta movida a Done o PRO con la issue
+    aún abierta no basta (la madre se cerraría antes que su última hija)."""
+    return it.get("abierta") is False
 
 
 def progreso_subtareas(madre: dict, items: list[dict]) -> dict | None:
