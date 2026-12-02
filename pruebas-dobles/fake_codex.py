@@ -59,6 +59,19 @@ if guion == "cuota":
     ev({"type": "error", "message": "You've hit your usage limit. Try again later."})
     ev({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}})
     sys.exit(1)
+if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:  # planificador (#68): solo lectura y un plan en dos mitades
+    if sandbox != "read-only":
+        print("EL PLANIFICADOR TIENE PERMISOS DE ESCRITURA:", a, file=sys.stderr)
+        sys.exit(4)
+    bloque = prompt.split("Archivos permitidos:\n", 1)[1].split("\n\n", 1)[0]
+    archivos = [l[2:].strip() for l in bloque.splitlines() if l.startswith("- ")]
+    mitad = max(1, len(archivos) // 2)
+    mensaje("Plan de codex.\n```json\n" + json.dumps({"subtareas": [
+        {"titulo": f"Mitad {k} de {issue}", "objetivo": f"Haz la mitad {k} de la tarea.", "archivos": g,
+         "criterios": [f"mitad {k} hecha"], "agente": "codex"}
+        for k, g in enumerate((archivos[:mitad], archivos[mitad:]), 1)]}, ensure_ascii=False) + "\n```")
+    ev({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20}})
+    sys.exit(0)
 if revisor:
     if a.count("--sandbox") != 1 or sandbox != "read-only" or {"--full-auto", "--yolo", "resume"} & set(a):
         print("EL REVISOR TIENE PERMISOS DE ESCRITURA:", a, file=sys.stderr)

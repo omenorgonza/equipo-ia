@@ -134,6 +134,43 @@ otra cosa en `main`, GitHub mostrará **Update branch** en las PR abiertas como 
 comportamiento anterior: coge las tarjetas de To Do sin mirar los solapes, no actualiza las PR y el campo
 Siguiente dice `⏳ en cola: la cogerá …`. Solo se aplica con la cola en el tablero (`fuente_cola: tablero`).
 
+## Tareas grandes y subtareas
+
+Una tarea con muchos archivos acaba en una PR enorme: revisiones de muchas rondas, conflictos con `main`, cuota
+agotada a mitad y nada que pueda hacer el junior. Por eso, antes de trabajarla, el equipo la **divide en subtareas
+pequeñas** (paso `planificar`).
+
+**Cuándo.** Una tarjeta de To Do con **más de 5 archivos de código** en «Archivos permitidos» (README, `docs/` y
+ensayos no cuentan) no arranca: pasa a Doing y el planificador la divide. Las pequeñas van directas, como siempre.
+Para hacer una grande entera, ponle la etiqueta **`sin-dividir`**.
+
+**Qué hace el planificador.** Por defecto es el senior (`revision.senior`). Lee el código en modo **solo
+lectura**, en un worktree aparte que se borra al terminar, y devuelve un JSON con 2 a 6 subtareas: título, objetivo,
+archivos (siempre dentro de los permitidos de la tarea), criterios y un agente sugerido (el junior para las piezas
+sencillas). Si escribe archivos (o lo intenta) o el JSON no vale, la ronda no cuenta y se le pide otra vez. A la
+segunda, la tarjeta queda en **Bloqueo** sin subtareas: `reanudar` pide otro plan; con `sin-dividir` se hace entera.
+
+**Qué ves en el tablero.**
+
+- Las subtareas aparecen en **Planning**, con la prioridad de la madre, su etiqueta de agente y la sección
+  «Tarea madre». Van **encadenadas**: cada una depende de la anterior (sección «Dependencias»), así que «¿Qué hago
+  ahora?» te propone pasarlas a To Do en orden. Revísalas antes: puedes cambiar el agente o el texto.
+- La madre se queda en Doing con la sección «Subtareas» y un comentario con la lista. Su campo Siguiente dice
+  `🧩 dividida en N subtareas · x/N hechas`, y el panel muestra `🧩 x/N subtareas` (cada hija, `↳ de #N`).
+- La madre no abre PR ni ocupa archivos en la cola de solapes: los ocupan sus subtareas.
+- **Al cerrarse la última subtarea** (o pasar a Done), el coordinador mueve la madre a **Done** y la cierra con un
+  comentario.
+
+**Configuración** (`config.json` del proyecto):
+
+```json
+"planificacion": {"activa": true, "max_archivos": 5, "max_subtareas": 6, "planificador": ""}
+```
+
+`max_archivos` es el umbral de archivos de código; `max_subtareas`, el máximo del plan (2 a 12); `planificador`, un
+agente concreto (vacío: el senior). Con `"activa": false` el equipo se comporta como antes: ninguna tarea se divide.
+Solo funciona con la cola en el tablero (`fuente_cola: tablero`), porque las subtareas van a Planning.
+
 ## Integrar varias PR seguidas
 
 Hazlo de una en una y en el orden de la cadena. Después de cada integración, el coordinador actualiza las demás

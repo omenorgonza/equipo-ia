@@ -545,6 +545,11 @@ elif a[:2] == ["issue", "edit"]:
             i["labels"].append(l)
     if opt(a, "--body-file"):
         i["body"] = body(a)
+elif a[:2] in (["issue", "close"], ["issue", "reopen"]):  # #68: la madre se cierra al cerrarse su última hija
+    i = s["issues"][clave(repo_de(a), int(a[2]))]
+    i["state"] = "CLOSED" if a[1] == "close" else "OPEN"
+    if opt(a, "--comment"):
+        i["comments"].append(opt(a, "--comment"))
 elif a[:2] == ["issue", "comment"]:
     # FAKE_GH_FALLA_COMENTARIO=<número>: GitHub rechaza el comentario en esa issue (caída de red, permisos…)
     if os.environ.get("FAKE_GH_FALLA_COMENTARIO") == a[2]:
