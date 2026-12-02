@@ -180,6 +180,33 @@
     .nodo.trabajando { background: #3a1d1b; box-shadow: 0 0 0 3px #5a2622; } .nodo.esperando { background: #3a2e14; }
     .motores .activas b { color: #f08a7e; }
   }
+  /* «Cocina abierta»: cada acción del agente según ocurre (issue-N.eventos.jsonl por SSE). */
+  .cocina { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px;
+            display: flex; flex-direction: column; gap: 10px; }
+  .cocina .cab { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .cocina .cab .hint { flex: 1; }
+  .eventos { display: flex; flex-direction: column; gap: 6px; max-height: 560px; overflow: auto; }
+  .ev { font-size: 13px; padding: 6px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line);
+        display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+  .ev .hora { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px; }
+  .ev .papel { font-size: 11.5px; padding: 0 7px; border-radius: 99px; background: var(--chip); }
+  .ev .papel.revisor { background: #e3daf6; color: #47288a; }
+  .ev .papel.planificador { background: #ccecea; color: #0f5652; }
+  .ev .que { font-weight: 600; }
+  .ev .arch { font-family: ui-monospace, monospace; font-size: 12.5px; }
+  .ev .det { width: 100%; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ev.piensa { opacity: .8; } .ev.piensa .que { font-weight: 400; font-style: italic; }
+  .ev.veredicto { border-color: var(--accent); } .ev.error, .ev.aviso { border-color: var(--warn); }
+  .ev.turno, .ev.fin { background: transparent; border-style: dashed; }
+  .ev .diff { width: 100%; margin: 2px 0 0; max-height: 260px; padding: 6px 8px; }
+  .ev .diff span { display: block; }
+  .ev .diff .q { background: #fbe1df; color: #8a1f1f; } .ev .diff .a { background: #dff3e4; color: #1d5a33; }
+  .ev .diff .h { color: var(--muted); }
+  .ev ul { margin: 2px 0 0; padding-left: 18px; width: 100%; }
+  @media (prefers-color-scheme: dark) {
+    .ev .papel.revisor { background: #372b55; color: #e3d8ff; } .ev .papel.planificador { background: #1f3f3d; color: #c2efec; }
+    .ev .diff .q { background: #3a1d1b; color: #ffd5d0; } .ev .diff .a { background: #1c2f22; color: #c8f0d4; }
+  }
 </style>
 </head>
 <body>
@@ -189,6 +216,7 @@
   <span class="sp"></span>
   <button onclick="cargar(true)">Actualizar</button>
   <button id="b-motores" onclick="alternarMotores()">Motores</button>
+  <button id="b-cocina" onclick="alternarCocina()">Cocina abierta</button>
   <button onclick="mostrar('importar')">Añadir proyecto existente</button>
   <button class="primary" onclick="mostrar('nuevo')">Nuevo proyecto</button>
 </header>
@@ -274,6 +302,21 @@
     </div>
   </section>
 
+  <section id="cocina-box" hidden>
+    <h2 id="cocina-t">Cocina abierta</h2>
+    <div class="cocina">
+      <div class="cab">
+        <label class="check">Tarea <select id="cocina-sel" onchange="elegirCocina(this.value)"></select></label>
+        <span class="hint" id="cocina-info"></span>
+        <label class="check"><input type="checkbox" id="cocina-pensar" checked onchange="repintarCocina()"> Ver cuándo piensa</label>
+        <button class="mini" onclick="cerrarCocina()">Cerrar</button>
+      </div>
+      <div class="eventos" id="cocina-eventos"><div class="vacio">Sin tarea en curso.</div></div>
+      <p class="hint">Qué archivo abre, qué cambia (diff de cada edición), qué busca, qué dice, cuándo piensa y, después,
+        cómo lo revisa el revisor. Llega en directo, sin recargar.</p>
+    </div>
+  </section>
+
   <h2>¿Qué hago ahora?</h2>
   <div class="atencion" id="siguiente"><div class="vacio">Cargando…</div></div>
 
@@ -321,6 +364,7 @@ async function cargar(forzar) {
   if (antes !== guardados) return cargar(forzar);
   datos = nuevos;
   pintar();
+  if (!document.getElementById("cocina-box").hidden) pintarSelectorCocina();
 }
 
 function pintar() {
@@ -392,6 +436,7 @@ function pintar() {
           <span class="t">${pg.url ? `<a href="${esc(pg.url)}" target="_blank" rel="noopener" title="${esc(pg.titulo)}">#${pg.numero}</a>` : `#${pg.numero}`}
             · ${esc(textoProgreso(pg))}${pg.atasco ? ` · <span class="aviso">posible atasco</span>` : ""}</span>
           <button class="mini" onclick="verProgreso('${p.nombre}', ${pg.numero})">Ver progreso</button>
+          <button class="mini" onclick="abrirCocina('${p.nombre}', ${pg.numero})">Cocina abierta</button>
           ${pg.ultima_linea ? `<span class="ult" title="${esc(pg.ultima_linea)}">${esc(pg.ultima_linea)}</span>` : ""}
         </div>`).join("")}</div>` : ""}
       ${activas.length ? `<details data-p="${esc(p.nombre)}" ${abiertos.has(p.nombre) ? "open" : ""}><summary>${activas.length} tarea(s) del tablero, con su agente (en curso, pendientes, Planning, Backlog, Done y PRO)</summary>
@@ -540,6 +585,142 @@ async function refrescarProgreso() {
 function cerrarProgreso() {
   progAbierto = null; clearInterval(progTimer); progTimer = null;
   document.getElementById("progbox").hidden = true;
+}
+
+// «Cocina abierta» (#64): cada acción del agente según ocurre. El panel la sirve por SSE desde
+// estado/agentes/issue-N.eventos.jsonl: al conectar, los últimos eventos y «listo»; después, los nuevos.
+const VERBO = {lee: "📖 abre", edita: "✏️ edita", escribe: "📝 escribe", busca: "🔎 busca", ejecuta: "▶️ ejecuta",
+  piensa: "💭 piensa", dice: "💬 dice", resultado: "🏁 termina", sesion: "🔌 sesión", veredicto: "⚖️ veredicto",
+  turno: "→ empieza", fin: "■ termina su turno", error: "⚠️ error", aviso: "⚠️ aviso", salida: "· salida",
+  herramienta: "🛠 usa"};
+const MAX_EVENTOS_COCINA = 1000;
+let cocina = null;   // {p, n, fuente, eventos, listo, en_curso}
+
+function tareasEnCurso() {
+  return (datos ? datos.proyectos : []).flatMap(p => (p.progreso || []).map(pg =>
+    ({p: p.nombre, n: pg.numero, agente: pg.agente, paso: pg.paso})));
+}
+function alternarCocina() {
+  if (!document.getElementById("cocina-box").hidden) return cerrarCocina();
+  const t = tareasEnCurso()[0];
+  if (t) abrirCocina(t.p, t.n); else abrirCocina(null, null);
+}
+function pintarSelectorCocina() {
+  const sel = document.getElementById("cocina-sel"), ts = tareasEnCurso();
+  if (cocina && cocina.p && !ts.some(t => t.p === cocina.p && t.n === cocina.n))
+    ts.push({p: cocina.p, n: cocina.n, agente: null, paso: "ya no está en curso"});
+  sel.innerHTML = `<option value="">${ts.length ? "(elige una tarea)" : "(ninguna tarea en curso)"}</option>` + ts.map(t =>
+    `<option value="${esc(t.p)}#${t.n}">${esc(t.p)} #${t.n}${t.agente ? ` · ${esc(t.agente)}` : ""} · ${esc(t.paso)}</option>`).join("");
+  sel.value = cocina && cocina.p ? `${cocina.p}#${cocina.n}` : "";
+}
+function elegirCocina(v) {
+  if (!v) return abrirCocina(null, null);
+  const i = v.lastIndexOf("#");
+  abrirCocina(v.slice(0, i), Number(v.slice(i + 1)));
+}
+function abrirCocina(p, n) {
+  if (cocina && cocina.fuente) cocina.fuente.close();
+  const actual = cocina = {p, n, fuente: null, eventos: [], listo: false, en_curso: null};
+  const box = document.getElementById("cocina-box");
+  box.hidden = false;
+  pintarSelectorCocina();
+  document.getElementById("cocina-t").textContent = p ? `Cocina abierta · ${p} · #${n}` : "Cocina abierta";
+  const lista = document.getElementById("cocina-eventos");
+  if (!p) {
+    document.getElementById("cocina-info").textContent = "";
+    lista.innerHTML = `<div class="vacio">No hay ninguna tarea en curso: ahora no hay nada que ver en la cocina.
+      Cuando un agente empiece una tarea, elígela en el desplegable.</div>`;
+    box.scrollIntoView({behavior: "smooth"});
+    return;
+  }
+  document.getElementById("cocina-info").textContent = "conectando…";
+  lista.innerHTML = `<div class="vacio">Esperando la primera acción del agente…</div>`;
+  box.scrollIntoView({behavior: "smooth"});
+  if (typeof EventSource === "undefined") {
+    document.getElementById("cocina-info").textContent = "Este navegador no admite EventSource: usa «Ver progreso».";
+    return;
+  }
+  const fuente = actual.fuente = new EventSource(`/api/proyecto/${encodeURIComponent(p)}/cocina/${n}/eventos`);
+  const json = ev => { try { return JSON.parse(ev.data); } catch (e) { return null; } };
+  fuente.onmessage = ev => {
+    const e = json(ev);
+    if (cocina !== actual || !e || typeof e.n !== "number") return;
+    const ult = actual.eventos[actual.eventos.length - 1];
+    if (ult && e.n <= ult.n) return;  // al reconectar, el panel reenvía desde Last-Event-ID: sin duplicados
+    actual.eventos.push(e);
+    if (actual.eventos.length > MAX_EVENTOS_COCINA) actual.eventos.splice(0, actual.eventos.length - MAX_EVENTOS_COCINA);
+    if (actual.listo) { anadirEventoCocina(e); infoCocina(); }
+  };
+  fuente.addEventListener("listo", ev => {
+    const d = json(ev) || {};
+    if (cocina !== actual) return;
+    actual.listo = true; actual.en_curso = !!d.en_curso;
+    repintarCocina(); infoCocina();
+  });
+  fuente.addEventListener("estado", ev => {
+    const d = json(ev) || {};
+    if (cocina !== actual) return;
+    actual.en_curso = !!d.en_curso; infoCocina();
+  });
+  fuente.onerror = () => {
+    if (cocina === actual) document.getElementById("cocina-info").textContent = "Conexión con el panel perdida; reintentando…";
+  };
+}
+function infoCocina() {
+  if (!cocina || !cocina.p) return;
+  const k = cocina.eventos.length;
+  document.getElementById("cocina-info").textContent = cocina.en_curso
+    ? `en curso · ${k} acción(es) · en directo`
+    : k ? `La tarea #${cocina.n} no está en curso: estas son sus últimas ${k} acciones.`
+        : `Sin tarea en curso para #${cocina.n}: todavía no hay acciones registradas.`;
+}
+function visibleCocina(e) { return e.tipo !== "piensa" || document.getElementById("cocina-pensar").checked; }
+function repintarCocina() {
+  if (!cocina || !cocina.p) return;
+  const lista = document.getElementById("cocina-eventos"), evs = cocina.eventos.filter(visibleCocina);
+  lista.innerHTML = evs.length ? evs.map(htmlEventoCocina).join("")
+    : `<div class="vacio">${cocina.en_curso === false ? "Sin acciones del agente en esta tarea." : "Esperando la primera acción del agente…"}</div>`;
+  lista.scrollTop = lista.scrollHeight;
+}
+function anadirEventoCocina(e) {
+  if (!visibleCocina(e)) return;
+  const lista = document.getElementById("cocina-eventos");
+  const abajo = lista.scrollTop + lista.clientHeight >= lista.scrollHeight - 30;
+  const vacio = lista.querySelector(".vacio");
+  if (vacio) vacio.remove();
+  lista.insertAdjacentHTML("beforeend", htmlEventoCocina(e));
+  while (lista.children.length > MAX_EVENTOS_COCINA) lista.firstElementChild.remove();
+  if (abajo) lista.scrollTop = lista.scrollHeight;
+}
+function cerrarCocina() {
+  if (cocina && cocina.fuente) cocina.fuente.close();
+  cocina = null;
+  document.getElementById("cocina-box").hidden = true;
+}
+function htmlEventoCocina(e) {
+  const d = e.datos || {};
+  return `<div class="ev ${esc(e.tipo)}" data-n="${esc(e.n)}"><span class="hora">${esc(e.hora)}</span>
+    <span class="papel ${esc(e.papel)}">${esc(e.papel)} · ${esc(e.agente)}</span>
+    <span class="que">${esc(VERBO[e.tipo] || e.tipo)}</span>
+    ${e.archivo ? `<span class="arch">${esc(e.archivo)}</span>` : ""}
+    ${detalleCocina(e.tipo, d)}</div>`;
+}
+function detalleCocina(tipo, d) {
+  if ((d.diff || []).length) return htmlDiff(d.diff);
+  if (tipo === "busca") return `<span class="det">${esc(d.herramienta || "")} «${esc(d.patron)}»${d.filtro ? ` en ${esc(d.filtro)}` : ""}</span>`;
+  if (tipo === "ejecuta") return `<span class="det">$ ${esc(d.comando)}${d.descripcion ? ` · ${esc(d.descripcion)}` : ""}</span>`;
+  if (tipo === "lee" && (d.offset || d.limit)) return `<span class="det">desde la línea ${esc(d.offset || 1)}${d.limit ? `, ${esc(d.limit)} líneas` : ""}</span>`;
+  if (tipo === "veredicto") return `<span class="det">Ronda ${esc(d.ronda)}${d.total ? `/${esc(d.total)}` : ""}: <b>${esc(d.veredicto)}</b></span>
+    ${(d.hallazgos || []).length ? `<ul>${d.hallazgos.map(h => `<li><b>${esc(h.gravedad)}</b> · ${esc(h.archivo)}: ${esc(h.detalle)}</li>`).join("")}</ul>` : ""}`;
+  if (tipo === "resultado") return `<span class="det">${d.ok === false ? "con error" : "ok"}${d.duracion_s != null ? ` en ${esc(d.duracion_s)} s` : ""}${d.turnos ? ` · ${esc(d.turnos)} turnos` : ""}${d.texto ? ` · ${esc(d.texto)}` : ""}</span>`;
+  if (tipo === "piensa" && !d.texto) return d.tokens ? `<span class="det">${esc(d.tokens)} tokens</span>` : "";
+  if (tipo === "fin") return `<span class="det">${d.ok === false ? "con error" : "ok"}${d.codigo != null ? ` (código ${esc(d.codigo)})` : ""}${d.texto ? ` · ${esc(d.texto)}` : ""}</span>`;
+  if (tipo === "sesion") return `<span class="det">modelo ${esc(d.modelo || "?")}</span>`;
+  if (tipo === "herramienta") return `<span class="det">${esc(d.herramienta)} ${esc(d.entrada || "")}</span>`;
+  return d.texto ? `<span class="det">${esc(d.texto)}</span>` : "";
+}
+function htmlDiff(lineas) {
+  return `<pre class="diff">${lineas.map(l => `<span class="${l.startsWith("@@") ? "h" : l[0] === "-" ? "q" : l[0] === "+" ? "a" : "c"}">${esc(l)}</span>`).join("")}</pre>`;
 }
 
 function abrirSecreto(p) {
