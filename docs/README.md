@@ -7,6 +7,7 @@ mantienen en la misma PR que cada mejora.
 
 | Página | De qué trata |
 |---|---|
+| [Visión](vision.md) | IA-Team como equipo de desarrollo para cualquier cliente: modelos de negocio A y B, prototipo, perfiles de trabajo, aislamiento y confidencialidad. |
 | [Guía de uso](guia-uso.md) | El día a día: cola y prioridades, dependencias, tareas grandes y subtareas, integrar PR, parar, bloqueos, «Cuando algo falla» (avisos, árbol de soluciones y arreglos automáticos), Done/PRO, «¿Qué hago ahora?», actualizar la instalación. |
 | [Instalación](instalacion.md) | WSL, agentes (Claude Code, OpenCode + Ollama), token y secretos, repositorio de ensayo, migrar desde la v3, pasar a otro proyecto. |
 | [Panel](panel.md) | Qué hace el panel local y cada botón: Arrancar/Parar, Reanudar, Reintentar, color, TABLERO_TOKEN, Nueva tarea, nuevo/añadir proyecto, progreso en directo. |
