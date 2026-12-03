@@ -5,6 +5,7 @@
 Guion por la marca [CODEX:…] del objetivo de la tarea:
   cuota    Codex no tiene cuota (como autor y como revisor).
   escribe  como revisor, escribe en el worktree la primera vez (la ronda no debe contar).
+  nom02    como revisor, pide cambios con un bloqueante que cita la regla NOM-02 de los estándares (`regla`).
 Variables: FAKE_CODEX_LOGIN = chatgpt (por defecto) | apikey | ninguna; FAKE_CODEX_LOG = archivo donde se anota cada
 invocación (papel y argumentos) para que el ensayo lo compruebe.
 """
@@ -85,6 +86,15 @@ if revisor:
         ev({"type": "item.completed", "item": {"id": "item_1", "type": "file_change",
                                                "changes": [{"path": "escrito-por-codex.txt", "kind": "add"}]}})
     ev({"type": "item.completed", "item": {"id": "item_2", "type": "reasoning", "text": "Reviso el diff."}})
+    if guion == "nom02":  # bloqueante que cita la regla NOM-02 de los estándares (#97)
+        mensaje("He revisado el cambio.\n```json\n" + json.dumps(
+            {"veredicto": "cambios", "hallazgos": [{
+                "gravedad": "bloqueante", "archivo": "app.py", "clase": "uso", "regla": "NOM-02",
+                "detalle": "La función nueva no sigue la convención de nombres NOM-02",
+                "como_reproducir": "Abre app.py: la función `HazAlgo` no está en snake_case"}],
+             "riesgos": []}, ensure_ascii=False) + "\n```")
+        ev({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20}})
+        sys.exit(0)
     mensaje("He revisado el cambio.\n```json\n" + json.dumps(
         {"veredicto": "aprobada", "hallazgos": [{"gravedad": "menor", "archivo": "(general)",
                                                   "detalle": f"Revisado por codex (ronda {ronda})"}],
