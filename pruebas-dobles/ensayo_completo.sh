@@ -673,6 +673,70 @@ pe = C.prompt_revisor(1, "t", {"objetivo": "", "archivos": ["a"], "criterios": "
 assert "como_reproducir" not in pe and "deja sin\nprobar lo que la tarea exige" in pe, pe
 PY
 
+ESTD="$S.estandares-revision" python3 - <<'PY' && ok "estándares en la revisión (#97): reglas en el prompt y NOM-02 menor salvo en bloquea:" || mal "estándares en la revisión"
+import copy, json, os, subprocess, sys, types
+from pathlib import Path
+import coordinador as C
+base = Path(os.environ["ESTD"])
+REGLAS = "## NOM-01\n\nNombres descriptivos.\n\n## NOM-02\n\nFunciones en snake_case.\n\nbloquea:\n"
+def proyecto(nombre, bloquea):
+    wt = base / nombre
+    (wt / ".equipo-ia" / "estandares").mkdir(parents=True)
+    (wt / ".equipo-ia" / "estandares" / "nombres.md").write_text(REGLAS + "".join(f"- {i}\n" for i in bloquea))
+    return wt
+sin_nom02, con_nom02, sin = proyecto("sin-nom02", ["NOM-01"]), proyecto("con-nom02", ["NOM-01", "NOM-02"]), base / "sin"
+sin.mkdir()
+assert C.estandares_revision(sin) is None
+assert C.estandares_revision(sin_nom02) == ({"NOM-01": "Nombres descriptivos.", "NOM-02": "Funciones en snake_case."},
+                                            {"NOM-01"}), C.estandares_revision(sin_nom02)
+datos = {"objetivo": "Revisa con estándares [CODEX:nom02]", "archivos": ["app.py"], "criterios": "- existe app.py"}
+C.secrets.token_hex = lambda k=4: "marca000"  # prompts comparables
+cfg = {"agentes": {"codex": {"proveedor": "codex"}}}
+env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "OPENAI_")) and k != "CODEX_API_KEY"}
+env["FAKE_GH_STATE"] = str(base / "estado")
+def ronda(wt, criterio="normal"):
+    """Prompt del revisor, fake_codex como revisor y clasificación del coordinador."""
+    est = C.estandares_revision(wt)
+    prompt = C.prompt_revisor(97, "t", datos, "local", 1, 2, "cambios", "", "", {}, 2, criterio, est)
+    r = subprocess.run([sys.executable, "pruebas-dobles/fake_codex.py", "exec", "--sandbox", "read-only", "--json", "-"],
+                       input=prompt, capture_output=True, text=True, cwd=os.getcwd(), env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    v = C.extraer_veredicto(C.texto_de_agente(cfg, "codex", r))
+    assert v and v["hallazgos"][0]["regla"] == "NOM-02" and v["hallazgos"][0]["gravedad"] == "bloqueante", v
+    stub = types.SimpleNamespace()
+    hs = C.Procesador._criterio(stub, wt, {}, criterio, "cambios", "sha", v["hallazgos"], 1,
+                                C.lista_criterios(datos["criterios"]), est)
+    return prompt, hs
+# 1) El prompt lleva las reglas con su ID, qué reglas bloquean y cómo citarlas en `regla`.
+p, hs = ronda(sin_nom02)
+assert "## NOM-01 (bloquea)" in p and "## NOM-02\n\nFunciones en snake_case." in p, p
+assert "Reglas que bloquean (`bloquea:`): NOM-01\n" in p and "campo `regla`" in p, p
+# 2) NOM-02 fuera de bloquea: → menor, rebajado y visible en el resumen de la ronda.
+assert hs[0]["gravedad"] == "menor" and hs[0]["rebajado"] == C.rebaja_regla("NOM-02"), hs
+texto = C.texto_ronda({"n": 1, "tipo": "cambios", "revisor": "codex", "autor": "local", "sha": "0" * 10,
+                       "hallazgos": hs}, 2)
+assert "aprobada" in texto and "1 rebajado(s)" in texto and "cuenta como menor: cita la regla NOM-02" in texto, texto
+# 3) NOM-02 en bloquea: → sigue bloqueante (también en la revisión laxa, como un criterio citado).
+p, hs = ronda(con_nom02)
+assert "Reglas que bloquean (`bloquea:`): NOM-01, NOM-02\n" in p and "## NOM-02 (bloquea)" in p, p
+assert hs[0]["gravedad"] == "bloqueante" and "rebajado" not in hs[0], hs
+assert ronda(con_nom02, "laxa")[1][0]["gravedad"] == "bloqueante"
+assert ronda(sin_nom02, "laxa")[1][0]["rebajado"] == C.rebaja_regla("NOM-02")
+# 4) Sin estándares: prompt y clasificación idénticos a los de antes (el campo `regla` se ignora).
+p0 = C.prompt_revisor(97, "t", datos, "local", 1, 2, "cambios", "", "", {}, 2)
+assert C.prompt_revisor(97, "t", datos, "local", 1, 2, "cambios", "", "", {}, 2, "normal", None) == p0
+assert "marca000 ESTÁNDARES" not in p0 and "campo `regla`" not in p0, p0
+h = [{"gravedad": "bloqueante", "archivo": "app.py", "detalle": "d", "como_reproducir": "p", "regla": "NOM-02"}]
+sin_regla = [{k: v for k, v in h[0].items() if k != "regla"}]
+assert C.aplicar_criterio(copy.deepcopy(h), "normal", "cambios", set(), 1, [], None)[0]["gravedad"] == "bloqueante"
+assert C.aplicar_criterio(copy.deepcopy(sin_regla), "normal", "cambios", set()) == sin_regla
+# Un ID mal formado no se toma como regla.
+v = C.extraer_veredicto('{"veredicto": "cambios", "hallazgos": [{"gravedad": "bloqueante", "archivo": "a", '
+                        '"detalle": "d", "regla": "nom-2"}, {"gravedad": "menor", "archivo": "a", "detalle": "e", '
+                        '"regla": " `nom-02` "}]}')
+assert "regla" not in v["hallazgos"][0] and v["hallazgos"][1]["regla"] == "NOM-02", v
+PY
+
 python3 - <<'PY' && ok "revisión que converge (#71): carreras y transitorios menores, ronda 3 solo por criterios, laxa y crecimiento" || mal "revisión que converge: reglas"
 import copy, json
 import coordinador as C

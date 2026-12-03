@@ -1853,6 +1853,9 @@ def sincronizar_agentes_cfg(cfg: dict) -> dict | None:
 
 # --------------------------------------------------------------------------- estándares del proyecto
 
+PATRON_REGLA = r"[A-Z]+-[0-9]{2}"  # ID de una regla: «## NOM-02» en los estándares, `regla` en los hallazgos
+
+
 def leer_estandares(
     repo: Path,
     carpeta: Path = Path(".equipo-ia/estandares"),
@@ -1861,7 +1864,7 @@ def leer_estandares(
     directorio = repo / carpeta
     reglas: dict[str, str] = {}
     referencias: dict[str, Path] = {}
-    patron_id = r"[A-Z]+-[0-9]{2}"
+    patron_id = PATRON_REGLA
     seccion = re.compile(rf"^(?:## (?P<id>{patron_id})|bloquea:)[ \t]*$", re.MULTILINE)
     entrada = re.compile(rf"- +({patron_id})")
 
@@ -1890,6 +1893,19 @@ def leer_estandares(
             log(f"Aviso de estándares en {archivo}: bloquea: referencia el ID "
                 f"{identificador}, que no está definido.")
     return reglas, reglas.keys() & referencias.keys()
+
+
+def estandares_revision(wt: Path) -> tuple[dict[str, str], set[str]] | None:
+    """Reglas y `bloquea:` para el revisor (#97), o None si el proyecto no tiene estándares (prompt y clasificación
+    como siempre). Si no se pueden leer, se avisa en el log y la ronda sigue sin ellos."""
+    if not (wt / ".equipo-ia" / "estandares").is_dir():
+        return None
+    try:
+        reglas, bloquean = leer_estandares(wt)
+    except (OSError, ValueError) as e:
+        log(f"Aviso de estándares en {wt}: no pude leerlos para la revisión ({e})")
+        return None
+    return (reglas, set(bloquean)) if reglas else None
 
 
 # Skills de estándares en el worktree (#96): las ven los agentes, nunca entran en el commit.
@@ -2617,6 +2633,9 @@ def extraer_veredicto(texto: str) -> dict | None:
         clase = str(h.get("clase") or "").strip().lower()
         if clase in ("criterio", "uso", "seguridad"):
             x["clase"] = clase
+        regla = str(h.get("regla") or "").strip().strip("`'\"«»").upper()
+        if re.fullmatch(PATRON_REGLA, regla):  # ID de una regla de los estándares del proyecto (#97)
+            x["regla"] = regla
         hallazgos.append(x)
     if veredicto == "cambios" and not hallazgos:
         return None
@@ -2687,8 +2706,13 @@ def cita_criterio(h: dict, criterios: list[str]) -> bool:
     return len(c) >= 8 and any(c in k or k in c for k in criterios)
 
 
+def rebaja_regla(regla: str) -> str:
+    return f"cita la regla {regla}, que no está en `bloquea:` de los estándares del proyecto"
+
+
 def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes: set[str], n: int = 0,
-                     criterios: list[str] | None = None) -> list[dict]:
+                     criterios: list[str] | None = None,
+                     estandares: tuple[dict[str, str], set[str]] | None = None) -> list[dict]:
     """revision.criterio "normal": un bloqueante del revisor solo bloquea si trae `como_reproducir`, no es una carrera
     entre procesos ni un fallo transitorio y, en una ronda de regresiones, si el revisor lo declara (campo `relacion`)
     como pendiente de un archivo con un bloqueante de una ronda anterior del ciclo (`pendientes`) o como regresión, en
@@ -2696,21 +2720,29 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
     "pendiente" sin bloqueante anterior en ese archivo, pasa a «menor». Desde la ronda 3 (`n`, salvo la intensiva)
     solo bloquea lo que cita uno de los `criterios` de aceptación. "laxa": además, solo bloquean los criterios citados
     y la seguridad (`clase`). Lo rebajado lleva el motivo en `rebajado`. Las pruebas en rojo bloquean siempre.
+    Con `estandares` (reglas por ID y las de `bloquea:`, #97): un bloqueante que cita (campo `regla`) una regla que no
+    está en `bloquea:` pasa a «menor»; si está, conserva la gravedad del revisor y cuenta como un criterio citado (en la
+    revisión laxa y desde la ronda 3). Sin estándares, el campo `regla` se ignora.
     "estricto": tal cual."""
     if criterio == "estricto":
         return hallazgos
     criterios = criterios or []
+    reglas, bloquean = estandares if estandares and estandares[0] else ({}, set())
     for h in hallazgos:
         if h["gravedad"] != "bloqueante" or h.get("origen") == "pruebas":
             continue
+        regla = h.get("regla") if reglas else None
+        citado = cita_criterio(h, criterios) or bool(regla and regla in bloquean)
         motivo = ""
-        if not h.get("como_reproducir"):
+        if regla and regla not in bloquean:
+            motivo = rebaja_regla(regla)
+        elif not h.get("como_reproducir"):
             motivo = REBAJA_SIN_REPRO
         elif es_carrera(h):
             motivo = REBAJA_CARRERA
-        elif criterio == "laxa" and h.get("clase") != "seguridad" and not cita_criterio(h, criterios):
+        elif criterio == "laxa" and h.get("clase") != "seguridad" and not citado:
             motivo = REBAJA_LAXA
-        elif n >= 3 and tipo != "intensiva" and not cita_criterio(h, criterios):
+        elif n >= 3 and tipo != "intensiva" and not citado:
             motivo = REBAJA_RONDA3
         elif tipo == "regresiones":
             relacion = h.get("relacion")
@@ -2815,13 +2847,26 @@ def historial_revision(rev: dict, minimas: int, limite: int = 8000) -> str:
 
 
 def prompt_revisor(numero: int, titulo: str, datos: dict, autor: str, n: int, total: int, tipo: str, diff: str,
-                   pruebas: str, rev: dict, minimas: int, criterio: str = "normal") -> str:
-    """Contexto limpio: issue, diff, pruebas, lecciones del autor y hallazgos anteriores. Nada de la conversación."""
+                   pruebas: str, rev: dict, minimas: int, criterio: str = "normal",
+                   estandares: tuple[dict[str, str], set[str]] | None = None) -> str:
+    """Contexto limpio: issue, diff, pruebas, lecciones del autor y hallazgos anteriores. Nada de la conversación.
+    Con `estandares` (reglas por ID y las de `bloquea:`, #97), también las reglas del proyecto y cómo citarlas."""
     m = secrets.token_hex(4)  # el contenido no puede cerrar su propio bloque
     lecc = "\n".join(f"- {l}" for l in lecciones_de(autor)) or "(ninguna)"
     cortado = ""
     if len(diff) > MAX_DIFF_REVISION:
         diff, cortado = diff[:MAX_DIFF_REVISION], "\n(El diff está recortado: lee el resto en los archivos del worktree.)"
+    bloque_reglas, citar_reglas = "", ""
+    if estandares and estandares[0]:
+        reglas, bloquean = estandares
+        ids = [i for i in reglas if i in bloquean]
+        bloque_reglas = (f"[{m} ESTÁNDARES del proyecto: reglas con su ID]\n{texto_estandares(reglas, bloquean)}\n"
+                         f"Reglas que bloquean (`bloquea:`): {', '.join(ids) or '(ninguna)'}\n")
+        citar_reglas = (
+            "\nESTÁNDARES: si un hallazgo incumple una regla de los estándares del proyecto, cita su ID en el campo "
+            '`regla` del hallazgo (p. ej. "regla": "' + next(iter(reglas)) + '"). Solo pueden bloquear las reglas '
+            f"de `bloquea:` ({', '.join(ids) or 'ninguna'}): un hallazgo que cita cualquier otra regla cuenta como "
+            "menor.\n")
     return f"""=== REVISIÓN ENTRE AGENTES · ronda {n} de {total} ===
 Eres el revisor de código de un equipo pequeño; no has participado en este cambio. MODO SOLO LECTURA: puedes leer los
 archivos del directorio actual, pero no edites, crees ni borres nada, ni ejecutes órdenes. Si lo intentas, la ronda no
@@ -2846,11 +2891,11 @@ Criterios de aceptación:
 {lecc}
 [{m} HALLAZGOS de rondas anteriores: comprueba que están corregidos]
 {historial_revision(rev, minimas) or '(ninguno)'}
-[{m} DIFF frente a la base]
+{bloque_reglas}[{m} DIFF frente a la base]
 {diff}{cortado}
 [{m} FIN]
 
-{criterio_revisor(criterio, tipo, n)}"""
+{criterio_revisor(criterio, tipo, n)}{citar_reglas}"""
 
 
 def criterio_revisor(criterio: str, tipo: str, n: int = 1) -> str:
@@ -5123,8 +5168,9 @@ class Procesador:
             pruebas = str(self._tiempos(con, numero).get("pruebas") or "")
         criterio = criterio_de_tarea(self.cfg, datos)
         rev["criterio"] = criterio
+        estandares = estandares_revision(wt)
         prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas,
-                                criterio)
+                                criterio, estandares)
         intento, usados = 0, {revisor}
         while intento < 2:
             intento += 1
@@ -5169,7 +5215,7 @@ class Procesador:
                           "detalle": _corto(f"La prueba «{p['clave']}» falla (código {p['codigo']}): {p['salida'][-600:]}", 900)}
                          for p in evidencia if p["estado"] == "rojo"]
                 hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"], n,
-                                                   lista_criterios(datos.get("criterios")))
+                                                   lista_criterios(datos.get("criterios")), estandares)
                 cambios = any(h["gravedad"] == "bloqueante" for h in hallazgos)
                 final = veredicto["veredicto"] if criterio == "estricto" and not rojas \
                     else ("cambios" if cambios else "aprobada")
@@ -5194,13 +5240,14 @@ class Procesador:
                       f"Revisa el log del revisor ({revisor}) y ejecuta `reanudar {numero}`: la ronda se repite.", f"Log: {logp}")
 
     def _criterio(self, wt: Path, rev: dict, criterio: str, tipo: str, sha: str, hallazgos: list[dict], n: int = 0,
-                  criterios: list[str] | None = None) -> list[dict]:
+                  criterios: list[str] | None = None,
+                  estandares: tuple[dict[str, str], set[str]] | None = None) -> list[dict]:
         """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
-        bloqueante en una ronda anterior de este ciclo."""
+        bloqueante en una ronda anterior de este ciclo. `estandares`: reglas del proyecto y las de `bloquea:`."""
         if criterio == "estricto":
             return hallazgos
         pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
-        return aplicar_criterio(hallazgos, criterio, tipo, pendientes, n, criterios)
+        return aplicar_criterio(hallazgos, criterio, tipo, pendientes, n, criterios, estandares)
 
     def _reserva_revisor(self, revisor: str, usados: set[str], autor: str,
                          original: str | None = None) -> tuple[str | None, str]:
