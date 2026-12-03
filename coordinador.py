@@ -1892,6 +1892,225 @@ def leer_estandares(
     return reglas, reglas.keys() & referencias.keys()
 
 
+# Skills de estándares en el worktree (#96): las ven los agentes, nunca entran en el commit.
+SKILL_ESTANDARES = "estandares-proyecto"
+SKILLS_ESTANDARES = (f".claude/skills/{SKILL_ESTANDARES}/SKILL.md", f".opencode/skills/{SKILL_ESTANDARES}/SKILL.md")
+AGENTS_INICIO = "<!-- equipo-ia:estandares:inicio (lo genera el coordinador; no entra en el commit) -->"
+AGENTS_FIN = "<!-- equipo-ia:estandares:fin -->"
+
+
+def texto_estandares(reglas: dict[str, str], bloqueantes: set[str]) -> str:
+    """Reglas en Markdown, en el orden de lectura; las bloqueantes llevan la marca «(bloquea)»."""
+    partes = ["# Estándares de desarrollo del proyecto\n",
+              _FRASE_ESTANDARES + " Las marcadas «(bloquea)» "
+              "hacen fallar la revisión si se incumplen; las demás son orientativas.\n"]
+    for identificador, cuerpo in reglas.items():
+        marca = " (bloquea)" if identificador in bloqueantes else ""
+        partes.append(f"## {identificador}{marca}\n\n{cuerpo}\n")
+    return "\n".join(partes)
+
+
+def _git_wt(cfg: dict, wt: Path, *args: str) -> subprocess.CompletedProcess:
+    return ejecutar(cfg.get("git_bin", ["git"]) + ["-c", "core.quotepath=false", *args], cwd=wt, timeout=60)
+
+
+def _rastreado(cfg: dict, wt: Path, ruta: str) -> bool:
+    r = _git_wt(cfg, wt, "ls-files", "--", ruta)
+    return r.returncode != 0 or bool((r.stdout or "").strip())  # si git falla, mejor no tocarlo
+
+
+def _registro_estandares(cfg: dict, wt: Path, nombre: str = "equipo-ia-estandares.json") -> Path | None:
+    """Archivo, en el git dir propio del worktree, con la sección exacta que el coordinador añadió a AGENTS.md.
+    Sin registro no hay nada que quitar: un AGENTS.md con marcas parecidas pero sin instalación se deja intacto.
+    Con `nombre=_REGISTRO_SKILLS`, el registro de las skills que el coordinador generó en ese worktree."""
+    r = _git_wt(cfg, wt, "rev-parse", "--git-path", nombre)
+    if r.returncode != 0 or not (r.stdout or "").strip():
+        return None
+    p = Path(r.stdout.strip())
+    return p if p.is_absolute() else wt / p
+
+
+_REGISTRO_SKILLS = "equipo-ia-skills.json"
+
+
+def skills_generadas(cfg: dict, wt: Path) -> set[str]:
+    """Rutas de skills de estándares que el coordinador ha escrito en este worktree. Solo esas se ocultan de la
+    comprobación de alcance: el mismo archivo creado por el agente en un proyecto sin estándares sí cuenta."""
+    reg = _registro_estandares(cfg, wt, _REGISTRO_SKILLS)
+    if reg is None or not reg.is_file():
+        return set()
+    try:
+        datos = json.loads(reg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {r for r in datos if r in SKILLS_ESTANDARES} if isinstance(datos, list) else set()
+
+
+def _sin_enlaces(wt: Path, ruta: str) -> Path | None:
+    """Ruta dentro del worktree sin enlaces simbólicos en el camino (ni en los directorios padre ni en el archivo).
+    Crea uno a uno los directorios que falten. None si algún componente es un enlace o no es lo que debe ser."""
+    actual = wt
+    partes = Path(ruta).parts
+    for i, parte in enumerate(partes):
+        actual = actual / parte
+        if actual.is_symlink():
+            return None
+        if i < len(partes) - 1:
+            if not actual.exists():
+                actual.mkdir()
+            elif not actual.is_dir():
+                return None
+        elif actual.exists() and not actual.is_file():
+            return None
+    try:
+        actual.resolve().relative_to(wt.resolve())
+    except (OSError, ValueError):
+        return None
+    return actual
+
+
+def _escribir_sin_enlaces(destino: Path, datos: bytes) -> None:
+    """Escribe sin seguir un enlace en el último componente (O_NOFOLLOW donde exista)."""
+    fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(datos)
+
+
+_FRASE_ESTANDARES = "Cumple estas reglas en todo el código que escribas o revises."
+
+
+def _restos_estandares(texto: str) -> int:
+    """Huellas de la sección generada (marcas y frase de cabecera) que hay en un texto."""
+    return sum(texto.count(s) for s in (AGENTS_INICIO, AGENTS_FIN, _FRASE_ESTANDARES))
+
+
+def quitar_estandares(cfg: dict, wt: Path) -> None:
+    """Quita de AGENTS.md la sección que añadió `instalar_estandares` (la registrada, byte a byte) y deja el archivo
+    como estaba (si lo creó el coordinador y no está en el repo, lo borra). Sin registro no toca nada, aunque el
+    archivo tenga marcas iguales. Si el agente ha alterado la sección y no se puede separar de su trabajo, Bloqueo:
+    las reglas generadas nunca llegan a la comprobación de alcance ni al commit. Las skills se quedan (info/exclude)."""
+    reg = _registro_estandares(cfg, wt)
+    if reg is None or not reg.is_file():
+        return
+    try:
+        datos = json.loads(reg.read_text(encoding="utf-8"))
+        seccion, huellas = datos["seccion"], datos.get("huellas", 0)
+        if not isinstance(seccion, str) or not isinstance(huellas, int) \
+                or not seccion.startswith("\n" + AGENTS_INICIO + "\n") or not seccion.endswith(AGENTS_FIN + "\n"):
+            raise ValueError("sección inválida")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Bloqueo(f"Registro de estándares ilegible en {reg} ({e})",
+                      "Quita a mano de AGENTS.md la sección «equipo-ia:estandares», borra ese registro y ejecuta "
+                      "`reanudar`.")
+    p = wt / "AGENTS.md"
+    if p.is_symlink() or not p.is_file():
+        reg.unlink(missing_ok=True)  # la sección se fue con el archivo
+        return
+    try:
+        texto = p.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Bloqueo(f"No puedo leer {p} para quitar la sección de estándares ({e})",
+                      "Quita a mano de AGENTS.md la sección «equipo-ia:estandares» y ejecuta `reanudar`.")
+    resto = None
+    i = texto.rfind(seccion)
+    if i >= 0:
+        resto = texto[:i] + texto[i + len(seccion):]
+    else:
+        # marca final borrada o retocada: quito el bloque generado y, si sigue ahí, la línea de la marca alterada
+        sin_fin = seccion[:-len(AGENTS_FIN + "\n")]
+        i = texto.rfind(sin_fin)
+        if i >= 0:
+            primera, salto, tras = texto[i + len(sin_fin):].partition("\n")
+            resto = texto[:i] + (tras if "equipo-ia:estandares" in primera else primera + salto + tras)
+    queda = texto if resto is None else resto
+    if _restos_estandares(queda) > huellas:  # más huellas que antes de instalar: quedan restos de la sección
+        raise Bloqueo(f"La sección de estándares de {p} ha cambiado y no puedo separarla del resto del archivo",
+                      "Quita a mano de AGENTS.md la sección «equipo-ia:estandares» (la genera el coordinador y no "
+                      "es trabajo de la tarea) y ejecuta `reanudar`.")
+    if resto is not None:
+        if not resto and not _rastreado(cfg, wt, "AGENTS.md"):
+            p.unlink()
+        else:
+            _escribir_sin_enlaces(p, resto.encode("utf-8"))
+    reg.unlink(missing_ok=True)
+
+
+def instalar_estandares(cfg: dict, wt: Path) -> bool:
+    """Con `.equipo-ia/estandares/` en el worktree: skill de Claude, skill de OpenCode y sección marcada al final de
+    AGENTS.md. Las skills se excluyen con info/exclude; la sección se quita con `quitar_estandares` antes de mirar
+    o confirmar cambios. Sin estándares no toca nada. Devuelve si ha instalado algo."""
+    if not (wt / ".equipo-ia" / "estandares").is_dir():
+        return False
+    reglas, bloqueantes = leer_estandares(wt)
+    if not reglas:
+        return False
+    # Con estándares, el agente nunca arranca sin ellos o con una versión antigua: cualquier fallo es Bloqueo.
+    arreglo = ("Las skills `estandares-proyecto` las genera el coordinador desde `.equipo-ia/estandares/`: no deben "
+               "estar versionadas ni pasar por enlaces simbólicos. Corrígelo en el repositorio o el worktree y "
+               "ejecuta `reanudar`.")
+    r = _git_wt(cfg, wt, "rev-parse", "--git-path", "info/exclude")
+    if r.returncode != 0 or not (r.stdout or "").strip():
+        raise Bloqueo(f"Estándares: no encuentro info/exclude en {wt}; no puedo generar las skills", arreglo)
+    exclude = Path(r.stdout.strip())
+    exclude = exclude if exclude.is_absolute() else wt / exclude
+    try:
+        previo = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        faltan = [e for e in (f"/{Path(s).parent.as_posix()}/" for s in SKILLS_ESTANDARES)
+                  if e not in previo.splitlines()]
+        if faltan:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as fh:
+                fh.write(("" if not previo or previo.endswith("\n") else "\n")
+                         + "# skills de estándares del equipo-ia (#96)\n" + "".join(f"{e}\n" for e in faltan))
+    except OSError as e:
+        raise Bloqueo(f"Estándares: no pude escribir {exclude} ({e}); no puedo generar las skills", arreglo)
+    cuerpo = texto_estandares(reglas, bloqueantes)
+    skill = (f"---\nname: {SKILL_ESTANDARES}\n"
+             "description: Estándares de desarrollo de este proyecto (reglas con ID; las marcadas «bloquea» hacen "
+             "fallar la revisión). Úsala siempre que escribas o revises código en este repositorio.\n---\n\n" + cuerpo)
+    # Una skill versionada no se sobrescribe (es del repositorio) ni se deja con reglas antiguas: Bloqueo.
+    for ruta in SKILLS_ESTANDARES:
+        if _rastreado(cfg, wt, ruta):
+            raise Bloqueo(f"Estándares: {ruta} está versionado en el repositorio; no lo sobrescribo y el agente "
+                          "recibiría reglas desactualizadas", arreglo)
+    reg_skills = _registro_estandares(cfg, wt, _REGISTRO_SKILLS)
+    if reg_skills is None:
+        raise Bloqueo(f"Estándares: sin registro en el git dir de {wt}; no puedo generar las skills", arreglo)
+    try:
+        # primero el registro: si la escritura se corta, la comprobación de alcance sabe qué es del coordinador
+        reg_skills.parent.mkdir(parents=True, exist_ok=True)
+        reg_skills.write_text(json.dumps(list(SKILLS_ESTANDARES)), encoding="utf-8")
+    except OSError as e:
+        raise Bloqueo(f"Estándares: no pude escribir {reg_skills} ({e})", arreglo)
+    for ruta in SKILLS_ESTANDARES:
+        try:
+            # nunca a través de un enlace (p. ej. `.claude/skills` versionado apuntando fuera del worktree)
+            destino = _sin_enlaces(wt, ruta)
+            if destino is None:
+                raise OSError("pasa por un enlace simbólico o no es un archivo normal")
+            _escribir_sin_enlaces(destino, skill.encode("utf-8"))
+        except OSError as e:
+            raise Bloqueo(f"Estándares: no pude escribir {ruta} ({e})", arreglo)
+    quitar_estandares(cfg, wt)  # una sola sección, siempre al día
+    reg = _registro_estandares(cfg, wt)
+    agents = wt / "AGENTS.md"
+    if reg is None:
+        log(f"Estándares: sin registro en el git dir de {wt}; no añado la sección a AGENTS.md")
+        return True
+    try:
+        if agents.is_symlink() or (agents.exists() and not agents.is_file()):
+            raise OSError("no es un archivo normal")
+        base = agents.read_bytes().decode("utf-8") if agents.exists() else ""
+        seccion = "\n" + AGENTS_INICIO + "\n" + cuerpo + AGENTS_FIN + "\n"
+        # primero el registro: si la escritura de AGENTS.md se corta, la limpieza sabe qué buscar
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        reg.write_text(json.dumps({"seccion": seccion, "huellas": _restos_estandares(base)}, ensure_ascii=False), encoding="utf-8")
+        _escribir_sin_enlaces(agents, (base + seccion).encode("utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        log(f"Estándares: no pude añadir la sección a {agents} ({e})")
+    return True
+
+
 # --------------------------------------------------------------------------- lecciones del equipo
 
 LECCIONES = LAB / "lecciones"
@@ -2226,7 +2445,19 @@ def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_promp
     """Lanza el agente sin shell. El prompt va por stdin (claude) o por archivo (opencode).
     La salida se entrega línea a línea a `al_linea` mientras se ejecuta (log en directo).
     `solo_lectura`: modo revisor, sin herramientas de edición ni permisos automáticos.
-    `cocina=(issue, papel)`: cada acción del agente va también a issue-N.eventos.jsonl («Cocina abierta»)."""
+    `cocina=(issue, papel)`: cada acción del agente va también a issue-N.eventos.jsonl («Cocina abierta»).
+    Con estándares en el proyecto, el agente los ve como skills y en AGENTS.md; al terminar se quita la sección de
+    AGENTS.md, así que el worktree queda como estaba (las fotos del revisor y del planificador no cambian)."""
+    instalar_estandares(cfg, cwd)
+    try:
+        return _invocar_con_cocina(cfg, nombre, cwd, prompt, archivo_prompt, al_linea, solo_lectura, cocina)
+    finally:
+        quitar_estandares(cfg, cwd)
+
+
+def _invocar_con_cocina(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prompt: Path,
+                        al_linea, solo_lectura: bool,
+                        cocina: tuple[int, str] | None) -> tuple[subprocess.CompletedProcess, dict]:
     if cocina is not None:
         numero_c, papel_c = cocina
         cocina_registrar(numero_c, papel_c, nombre, "turno", datos={"texto": f"empieza {nombre} ({papel_c})"})
@@ -3889,6 +4120,7 @@ class Procesador:
                 if paso_hecho(f, "worktree") and wt.exists():
                     # worktree de un intento anterior que no llegó al agente: se rehace sobre la base actual.
                     # Nunca se descarta trabajo: con cambios sin confirmar (p. ej. un agente interrumpido), Bloqueo.
+                    quitar_estandares(self.cfg, wt)  # la sección de estándares de AGENTS.md no es trabajo del agente
                     if self._sucio(wt):
                         raise Bloqueo(
                             f"{wt} tiene cambios sin confirmar de un intento anterior; no los descarto para partir "
@@ -3922,6 +4154,8 @@ class Procesador:
             t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
             t_reg.pop("tras_solape", None)  # ya consumida: el commit base real queda en el registro
             actualizar(con, self.repo, numero, rama_base=base, commit_base=commit, tiempos=json.dumps(t_reg))
+            if instalar_estandares(self.cfg, wt):  # skills y AGENTS.md, fuera del commit (#96)
+                log(f"#{numero}: estándares del proyecto instalados como skills en {wt}")
             self._marcar(con, numero, "worktree", t0)
             log(f"#{numero}: worktree {wt} rama {rama} base {commit[:10]}")
         f = obtener(con, self.repo, numero)
@@ -3987,6 +4221,7 @@ class Procesador:
         if not paso_hecho(f, "commit"):
             self._paso(numero, "verificada", lim_git if datos["prueba"] == "ci" else self.cfg["timeout_pruebas_s"])
             t0 = time.time()
+            quitar_estandares(self.cfg, wt)  # la sección de AGENTS.md nunca entra en el commit
             cambiados = self.cambios(wt, commit)
             fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])
                      and not self._solo_casilla_specs(wt, commit, datos, c)]
@@ -4418,7 +4653,11 @@ class Procesador:
         q = ("-c", "core.quotepath=false")
         nombres = set(self.git.run(*q, "diff", "--name-only", commit, cwd=wt, comprobar=False).splitlines())
         nombres |= set(self.git.run(*q, "ls-files", "--others", "--exclude-standard", cwd=wt, comprobar=False).splitlines())
-        return sorted(n.strip().strip('"') for n in nombres if n.strip())
+        # las skills de estándares (#96) que generó el coordinador no son archivos nuevos del agente; sin estándares
+        # (no las generó él) o si el proyecto las tiene en git, cuentan como cualquier otro archivo
+        generadas = skills_generadas(self.cfg, wt)
+        return sorted(n for n in (x.strip().strip('"') for x in nombres)
+                      if n and not (n in generadas and not self._git_bytes(wt, "ls-files", "--", n)))
 
     def _archivo_specs(self, wt: Path, ruta: str) -> Path | None:
         """Ruta de tasks.md dentro del worktree (None si no existe, no es un archivo o se sale por un enlace)."""
@@ -4741,6 +4980,7 @@ class Procesador:
         rev, meta = t.get("revision") or {}, t.get("revision_meta") or {}
         if publicada:
             self._publicar_rondas(con, numero, rev, meta)
+        quitar_estandares(self.cfg, wt)  # la sección de AGENTS.md no cuenta como corrección pendiente
         if rev.get("aceptar") and not rev.get("repetir") and not self._sucio(wt):
             # `reanudar N --aceptar-revision`: Óscar acepta el código tal cual, sin más rondas (#71)
             rev.pop("aceptar")
@@ -5098,6 +5338,7 @@ class Procesador:
                            meta: dict, publicada: bool) -> None:
         """Alcance, pruebas, commit y, con la PR abierta, push y CI. Idempotente: se puede reanudar a medias."""
         self._paso(numero, "verificada", self.cfg["timeout_pruebas_s"])
+        quitar_estandares(self.cfg, wt)
         if self._sucio(wt):
             cambiados = self.cambios(wt, rev.get("correccion_desde") or "HEAD")
             fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])]

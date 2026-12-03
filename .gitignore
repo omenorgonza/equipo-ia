@@ -8,6 +8,8 @@ estado/
 worktrees/
 repo/
 .opencode/
+# Skill de estándares que el coordinador genera en cada worktree (#96); también va en info/exclude
+.claude/skills/estandares-proyecto/
 __pycache__/
 *.pyc
 *.log
