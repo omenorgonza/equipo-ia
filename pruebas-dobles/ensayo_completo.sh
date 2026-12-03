@@ -4524,8 +4524,9 @@ from pathlib import Path
 
 remoto, salida = sys.argv[1:]
 estado = json.loads(Path(os.environ["FAKE_GH_STATE"]).read_text(encoding="utf-8"))
-prs = [p for p in estado["prs"] if p["repo"] == "oscar/demo-app" and p["state"] == "OPEN"
-       and p["url"] in Path(salida).read_text(encoding="utf-8")]
+# URL exacta de la línea «PR de estándares: <url>» (un «in» sobre el log confundiría …/pull/20 con …/pull/201)
+urls = set(re.findall(r"^PR de estándares: (\S+)$", Path(salida).read_text(encoding="utf-8"), re.M))
+prs = [p for p in estado["prs"] if p["repo"] == "oscar/demo-app" and p["state"] == "OPEN" and p["url"] in urls]
 assert len(prs) == 1, prs
 pr = prs[0]
 assert pr["base"] == "main" and pr["head"] != pr["base"], pr
