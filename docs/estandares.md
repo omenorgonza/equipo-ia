@@ -1,5 +1,7 @@
 # Estándares de desarrollo
 
+[← Índice de la documentación](README.md)
+
 Este documento describe cómo configurar y utilizar los estándares de desarrollo específicos por proyecto, los cuales funcionan como "skills" para todos los agentes.
 
 ## Cómo elegir un perfil y lanzar `estandares init`
