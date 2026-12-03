@@ -6,6 +6,7 @@
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
+  python3 equipo.py estandares init --perfil PERFIL [--proyecto PROYECTO]
   python3 equipo.py importar <nombre> --repo owner/repo [--repo owner/otro] [--descripcion "…"]
   python3 equipo.py nuevo <nombre> --repo nombre-repo [--repo otro] --stack python|vacio [--descripcion "…"]
   python3 equipo.py migrar                          Convierte la instalación de un proyecto (v3) en proyectos/ensayo
@@ -39,6 +40,8 @@ NOMBRE_OK = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 REPO_OK = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 NUESTROS_WORKFLOWS = ("tablero-pr.yml", "tablero-issue.yml", "mantenimiento.yml", "despliegue.yml", "aviso-critico.yml")
 STACKS = ("python", "vacio")
+PERFILES_ESTANDARES = LAB / "plantillas" / "estandares"
+DESTINO_ESTANDARES = Path(".equipo-ia/estandares")
 # Colores de proyecto para el panel (clave «color» en proyectos/<p>/config.json). panel.html define cada uno
 # con la clase .c-<nombre> en modo claro y oscuro; si añades uno aquí, añádelo también allí.
 PALETA = ("azul", "verde", "naranja", "violeta", "turquesa", "rosa", "ambar", "rojo")
@@ -523,6 +526,65 @@ def instalar_en_repo(repo: str, clon: Path, tablero: dict, checks: list[str], wo
     return url
 
 
+def iniciar_estandares(nombre: str, plantilla: Path) -> str:
+    """Propone los estándares en el repositorio principal desde su rama por defecto."""
+    repo = cfg_proyecto(nombre)["repo"]
+    titulo = f"Equipo IA: estándares de desarrollo ({plantilla.name})"
+    rama = f"equipo-ia/estandares-{plantilla.name}"
+    with tempfile.TemporaryDirectory(prefix="equipo-ia-estandares-") as temporal:
+        raiz = Path(temporal)
+        clon = raiz / "repo"
+        git("clone", f"https://github.com/{repo}.git", str(clon), cwd=raiz)
+        base = git("symbolic-ref", "--short", "HEAD", cwd=clon)
+        destino = clon / DESTINO_ESTANDARES
+        if destino.exists() or destino.is_symlink():
+            raise RuntimeError(f"{repo} ya tiene estándares en {DESTINO_ESTANDARES} ({base}).")
+        # No escribir a través de un enlace que venga del repositorio.
+        if destino.parent.is_symlink():
+            raise RuntimeError(f"{repo}: {DESTINO_ESTANDARES.parent} es un enlace simbólico.")
+        abiertas = json.loads(gh("pr", "list", "--repo", repo, "--head", rama, "--state", "open",
+                                 "--json", "url") or "[]")
+        if abiertas:
+            return abiertas[0]["url"]
+        git("switch", "-c", rama, cwd=clon)
+        shutil.copytree(plantilla, destino)
+        git("add", "--", str(DESTINO_ESTANDARES), cwd=clon)
+        git("commit", "-m", titulo, cwd=clon)
+        # Un reintento tras un fallo de gh puede reutilizar la rama si contiene el mismo árbol.
+        remota = git("rev-parse", "--verify", f"refs/remotes/origin/{rama}^{{tree}}", cwd=clon,
+                     comprobar=False)
+        if not remota or remota != git("rev-parse", "HEAD^{tree}", cwd=clon):
+            git("push", "origin", rama, cwd=clon)
+        return gh("pr", "create", "--repo", repo, "--head", rama, "--base", base, "--title", titulo,
+                  "--body-file", "-", stdin_text=f"Añade el perfil `{plantilla.name}` a `{DESTINO_ESTANDARES}`.\n",
+                  cwd=clon).strip()
+
+
+def comando_estandares(args: list[str], nombre: str | None = None) -> None:
+    import argparse
+
+    prefijo = f"{nombre} " if nombre else ""
+    ap = argparse.ArgumentParser(prog=f"equipo.py {prefijo}estandares")
+    init = ap.add_subparsers(dest="comando", required=True).add_parser("init")
+    init.add_argument("--perfil", required=True)
+    if nombre is None:
+        init.add_argument("--proyecto", help="Proyecto que recibirá los estándares")
+    x = ap.parse_args(args)
+    perfiles = {p.name: p for p in sorted(PERFILES_ESTANDARES.glob("*")) if p.is_dir()}
+    if x.perfil not in perfiles:
+        init.error(f"Perfil inexistente «{x.perfil}». Perfiles disponibles: {', '.join(perfiles) or '(ninguno)'}")
+    disponibles = proyectos()
+    nombre = nombre or x.proyecto
+    if nombre is None and len(disponibles) == 1:
+        nombre = disponibles[0]
+    if nombre not in disponibles:
+        init.error(f"Indica un proyecto existente con --proyecto. Proyectos: {', '.join(disponibles) or '(ninguno)'}")
+    try:
+        print(f"PR de estándares: {iniciar_estandares(nombre, perfiles[x.perfil])}")
+    except (RuntimeError, OSError) as e:
+        sys.exit(str(e))
+
+
 # --------------------------------------------------------------------------- alta de proyectos
 
 def crear_proyecto(nombre: str, repos: list[str], crear_repos: bool, stack: str, descripcion: str,
@@ -732,6 +794,9 @@ def main() -> None:
     if a[0] == "migrar":
         migrar(a[1] if len(a) > 1 else "ensayo")
         return
+    if a[0] == "estandares":
+        comando_estandares(a[1:])
+        return
     if a[0] == "panel":
         import panel
         puerto = int(a[a.index("--puerto") + 1]) if "--puerto" in a else 8765
@@ -757,6 +822,9 @@ def main() -> None:
             preparar_proyecto(nombre)
         except RuntimeError as e:
             sys.exit(str(e))
+        return
+    if resto[0] == "estandares":
+        comando_estandares(resto[1:], nombre)
         return
     if resto[0] in COMANDOS_TABLERO:
         sys.exit(script(nombre, "tablero.py", *resto[1:]).returncode)
