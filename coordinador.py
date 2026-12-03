@@ -1902,7 +1902,7 @@ AGENTS_FIN = "<!-- equipo-ia:estandares:fin -->"
 def texto_estandares(reglas: dict[str, str], bloqueantes: set[str]) -> str:
     """Reglas en Markdown, en el orden de lectura; las bloqueantes llevan la marca «(bloquea)»."""
     partes = ["# Estándares de desarrollo del proyecto\n",
-              "Cumple estas reglas en todo el código que escribas o revises. Las marcadas «(bloquea)» "
+              _FRASE_ESTANDARES + " Las marcadas «(bloquea)» "
               "hacen fallar la revisión si se incumplen; las demás son orientativas.\n"]
     for identificador, cuerpo in reglas.items():
         marca = " (bloquea)" if identificador in bloqueantes else ""
@@ -1919,29 +1919,103 @@ def _rastreado(cfg: dict, wt: Path, ruta: str) -> bool:
     return r.returncode != 0 or bool((r.stdout or "").strip())  # si git falla, mejor no tocarlo
 
 
-def quitar_estandares(cfg: dict, wt: Path) -> None:
-    """Quita la sección marcada de AGENTS.md y deja el archivo byte a byte como estaba (si lo creó el coordinador
-    y no está en el repo, lo borra). Sin sección, no hace nada. Las skills se quedan: info/exclude las oculta."""
-    p = wt / "AGENTS.md"
+def _registro_estandares(cfg: dict, wt: Path) -> Path | None:
+    """Archivo, en el git dir propio del worktree, con la sección exacta que el coordinador añadió a AGENTS.md.
+    Sin registro no hay nada que quitar: un AGENTS.md con marcas parecidas pero sin instalación se deja intacto."""
+    r = _git_wt(cfg, wt, "rev-parse", "--git-path", "equipo-ia-estandares.json")
+    if r.returncode != 0 or not (r.stdout or "").strip():
+        return None
+    p = Path(r.stdout.strip())
+    return p if p.is_absolute() else wt / p
+
+
+def _sin_enlaces(wt: Path, ruta: str) -> Path | None:
+    """Ruta dentro del worktree sin enlaces simbólicos en el camino (ni en los directorios padre ni en el archivo).
+    Crea uno a uno los directorios que falten. None si algún componente es un enlace o no es lo que debe ser."""
+    actual = wt
+    partes = Path(ruta).parts
+    for i, parte in enumerate(partes):
+        actual = actual / parte
+        if actual.is_symlink():
+            return None
+        if i < len(partes) - 1:
+            if not actual.exists():
+                actual.mkdir()
+            elif not actual.is_dir():
+                return None
+        elif actual.exists() and not actual.is_file():
+            return None
     try:
-        if p.is_symlink() or not p.is_file():
-            return
+        actual.resolve().relative_to(wt.resolve())
+    except (OSError, ValueError):
+        return None
+    return actual
+
+
+def _escribir_sin_enlaces(destino: Path, datos: bytes) -> None:
+    """Escribe sin seguir un enlace en el último componente (O_NOFOLLOW donde exista)."""
+    fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(datos)
+
+
+_FRASE_ESTANDARES = "Cumple estas reglas en todo el código que escribas o revises."
+
+
+def _restos_estandares(texto: str) -> int:
+    """Huellas de la sección generada (marcas y frase de cabecera) que hay en un texto."""
+    return sum(texto.count(s) for s in (AGENTS_INICIO, AGENTS_FIN, _FRASE_ESTANDARES))
+
+
+def quitar_estandares(cfg: dict, wt: Path) -> None:
+    """Quita de AGENTS.md la sección que añadió `instalar_estandares` (la registrada, byte a byte) y deja el archivo
+    como estaba (si lo creó el coordinador y no está en el repo, lo borra). Sin registro no toca nada, aunque el
+    archivo tenga marcas iguales. Si el agente ha alterado la sección y no se puede separar de su trabajo, Bloqueo:
+    las reglas generadas nunca llegan a la comprobación de alcance ni al commit. Las skills se quedan (info/exclude)."""
+    reg = _registro_estandares(cfg, wt)
+    if reg is None or not reg.is_file():
+        return
+    try:
+        datos = json.loads(reg.read_text(encoding="utf-8"))
+        seccion, huellas = datos["seccion"], datos.get("huellas", 0)
+        if not isinstance(seccion, str) or not isinstance(huellas, int) \
+                or not seccion.startswith("\n" + AGENTS_INICIO + "\n") or not seccion.endswith(AGENTS_FIN + "\n"):
+            raise ValueError("sección inválida")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Bloqueo(f"Registro de estándares ilegible en {reg} ({e})",
+                      "Quita a mano de AGENTS.md la sección «equipo-ia:estandares», borra ese registro y ejecuta "
+                      "`reanudar`.")
+    p = wt / "AGENTS.md"
+    if p.is_symlink() or not p.is_file():
+        reg.unlink(missing_ok=True)  # la sección se fue con el archivo
+        return
+    try:
         texto = p.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        return
-    i = texto.find("\n" + AGENTS_INICIO + "\n")
-    if i < 0:
-        return
-    fin = "\n" + AGENTS_FIN + "\n"
-    j = texto.find(fin, i)
-    if j < 0:
-        log(f"Aviso de estándares en {p}: la sección marcada está incompleta; no la quito")
-        return
-    resto = texto[:i] + texto[j + len(fin):]
-    if not resto and not _rastreado(cfg, wt, "AGENTS.md"):
-        p.unlink()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Bloqueo(f"No puedo leer {p} para quitar la sección de estándares ({e})",
+                      "Quita a mano de AGENTS.md la sección «equipo-ia:estandares» y ejecuta `reanudar`.")
+    resto = None
+    i = texto.rfind(seccion)
+    if i >= 0:
+        resto = texto[:i] + texto[i + len(seccion):]
     else:
-        p.write_bytes(resto.encode("utf-8"))
+        # marca final borrada o retocada: quito el bloque generado y, si sigue ahí, la línea de la marca alterada
+        sin_fin = seccion[:-len(AGENTS_FIN + "\n")]
+        i = texto.rfind(sin_fin)
+        if i >= 0:
+            primera, salto, tras = texto[i + len(sin_fin):].partition("\n")
+            resto = texto[:i] + (tras if "equipo-ia:estandares" in primera else primera + salto + tras)
+    queda = texto if resto is None else resto
+    if _restos_estandares(queda) > huellas:  # más huellas que antes de instalar: quedan restos de la sección
+        raise Bloqueo(f"La sección de estándares de {p} ha cambiado y no puedo separarla del resto del archivo",
+                      "Quita a mano de AGENTS.md la sección «equipo-ia:estandares» (la genera el coordinador y no "
+                      "es trabajo de la tarea) y ejecuta `reanudar`.")
+    if resto is not None:
+        if not resto and not _rastreado(cfg, wt, "AGENTS.md"):
+            p.unlink()
+        else:
+            _escribir_sin_enlaces(p, resto.encode("utf-8"))
+    reg.unlink(missing_ok=True)
 
 
 def instalar_estandares(cfg: dict, wt: Path) -> bool:
@@ -1979,16 +2053,30 @@ def instalar_estandares(cfg: dict, wt: Path) -> bool:
         if _rastreado(cfg, wt, ruta):
             log(f"Estándares: {ruta} está en el repositorio; no lo sobrescribo")
             continue
-        destino = wt / ruta
-        destino.parent.mkdir(parents=True, exist_ok=True)
-        destino.write_text(skill, encoding="utf-8")
+        try:
+            # nunca a través de un enlace (p. ej. `.claude/skills` versionado apuntando fuera del worktree)
+            destino = _sin_enlaces(wt, ruta)
+            if destino is None:
+                log(f"Estándares: {ruta} pasa por un enlace simbólico o no es un archivo; no lo escribo")
+                continue
+            _escribir_sin_enlaces(destino, skill.encode("utf-8"))
+        except OSError as e:
+            log(f"Estándares: no pude escribir {ruta} ({e})")
     quitar_estandares(cfg, wt)  # una sola sección, siempre al día
+    reg = _registro_estandares(cfg, wt)
     agents = wt / "AGENTS.md"
+    if reg is None:
+        log(f"Estándares: sin registro en el git dir de {wt}; no añado la sección a AGENTS.md")
+        return True
     try:
-        if agents.is_symlink():
-            raise OSError("es un enlace")
+        if agents.is_symlink() or (agents.exists() and not agents.is_file()):
+            raise OSError("no es un archivo normal")
         base = agents.read_bytes().decode("utf-8") if agents.exists() else ""
-        agents.write_bytes((base + "\n" + AGENTS_INICIO + "\n" + cuerpo + AGENTS_FIN + "\n").encode("utf-8"))
+        seccion = "\n" + AGENTS_INICIO + "\n" + cuerpo + AGENTS_FIN + "\n"
+        # primero el registro: si la escritura de AGENTS.md se corta, la limpieza sabe qué buscar
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        reg.write_text(json.dumps({"seccion": seccion, "huellas": _restos_estandares(base)}, ensure_ascii=False), encoding="utf-8")
+        _escribir_sin_enlaces(agents, (base + seccion).encode("utf-8"))
     except (OSError, UnicodeDecodeError) as e:
         log(f"Estándares: no pude añadir la sección a {agents} ({e})")
     return True
