@@ -4507,7 +4507,59 @@ assert [x.strip().strip('"') for x in lista.split(",")] == ["Testing / Review", 
 assert "LISTA.concat(Object.keys(p.tarjetas" in h and "columnas.flatMap(" in h
 PY
 
-echo "== 6. Compilación de todo el código"
+echo "== 6. Estándares de desarrollo: PR con el perfil Python"
+if python3 equipo.py estandares init --perfil inexistente --proyecto demo > "$S.perfil.log" 2>&1; then
+  mal "aceptó un perfil inexistente"
+elif grep -q "Perfil inexistente" "$S.perfil.log" && grep -q "Perfiles disponibles:.*python" "$S.perfil.log"; then
+  ok "perfil inexistente con lista de perfiles"
+else
+  cat "$S.perfil.log"; mal "diagnóstico de perfil inexistente"
+fi
+
+if python3 equipo.py estandares init --perfil python --proyecto demo > "$S.estandares.log" 2>&1; then
+  python3 - "$FAKE_GH_REMOTOS/demo-app.git" "$S.estandares.log" <<'PY' \
+    && ok "PR abierta con los archivos y reglas del perfil Python" || mal "PR de estándares incompleta"
+import json, os, re, subprocess, sys
+from pathlib import Path
+
+remoto, salida = sys.argv[1:]
+estado = json.loads(Path(os.environ["FAKE_GH_STATE"]).read_text(encoding="utf-8"))
+prs = [p for p in estado["prs"] if p["repo"] == "oscar/demo-app" and p["state"] == "OPEN"
+       and p["url"] in Path(salida).read_text(encoding="utf-8")]
+assert len(prs) == 1, prs
+pr = prs[0]
+assert pr["base"] == "main" and pr["head"] != pr["base"], pr
+ruta = ".equipo-ia/estandares"
+plantilla = Path("plantillas/estandares/python")
+esperados = {f"{ruta}/{p.relative_to(plantilla).as_posix()}": p
+             for p in plantilla.rglob("*") if p.is_file()}
+git = ["git", "-C", remoto]
+archivos = subprocess.check_output(git + ["diff", "--name-only", pr["base"], pr["head"]], text=True)
+assert set(archivos.splitlines()) == esperados.keys(), archivos
+ids = set()
+for archivo, origen in esperados.items():
+    contenido = subprocess.check_output(git + ["show", f"{pr['head']}:{archivo}"])
+    assert contenido == origen.read_bytes(), archivo
+    ids.update(re.findall(rb"^## ([A-Z]+-\d{2})$", contenido, re.M))
+assert {b"EST-01", b"NOM-01"} <= ids, ids
+PY
+  PR_ESTANDARES=$(sed -n 's|^PR de estándares: .*/pull/\([0-9][0-9]*\)$|\1|p' "$S.estandares.log")
+  if [ -n "$PR_ESTANDARES" ] && python3 pruebas-dobles/fake_gh.py pr merge "$PR_ESTANDARES" --repo oscar/demo-app; then
+    if python3 equipo.py demo estandares init --perfil python > "$S.estandares-existentes.log" 2>&1; then
+      mal "aceptó inicializar estándares ya integrados"
+    elif grep -q "ya tiene estándares" "$S.estandares-existentes.log"; then
+      ok "los estándares existentes se protegen con un aviso"
+    else
+      cat "$S.estandares-existentes.log"; mal "diagnóstico de estándares existentes"
+    fi
+  else
+    mal "integración simulada para comprobar estándares existentes"
+  fi
+else
+  cat "$S.estandares.log"; mal "apertura de la PR de estándares"
+fi
+
+echo "== 7. Compilación de todo el código"
 python3 -m compileall -q "$ORIG" -x 'proyectos|pruebas-dobles/__pycache__' > /dev/null && ok "compilación" || mal "compilación"
 
 pkill -f fake_ollama.py 2>/dev/null || true
