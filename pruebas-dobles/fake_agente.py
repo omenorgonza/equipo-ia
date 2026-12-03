@@ -41,6 +41,22 @@ if "--file" in a:
     urllib.request.urlopen(os.environ.get("FAKE_OLLAMA", "http://127.0.0.1:11999") + "/api/tags", timeout=2)
 else:
     prompt = sys.stdin.read()
+def comprobar_estandares() -> None:
+    """#96: con `.equipo-ia/estandares/*.md` en el worktree, el coordinador debe dejar al agente la skill de Claude,
+    la de OpenCode y la sección marcada de AGENTS.md. Si falta algo, el doble falla (código 5)."""
+    if not any(Path(".equipo-ia/estandares").glob("*.md")):
+        return
+    faltan = [s for s in (".claude/skills/estandares-proyecto/SKILL.md", ".opencode/skills/estandares-proyecto/SKILL.md")
+              if not Path(s).is_file() or "name: estandares-proyecto" not in Path(s).read_text(encoding="utf-8")]
+    agents = Path("AGENTS.md")
+    if not agents.is_file() or "<!-- equipo-ia:estandares:inicio" not in agents.read_text(encoding="utf-8"):
+        faltan.append("AGENTS.md (sección de estándares)")
+    if faltan:
+        print("FALTAN LAS SKILLS DE ESTÁNDARES:", faltan, file=sys.stderr)
+        sys.exit(5)
+
+
+comprobar_estandares()
 if modo == "cuota":
     print("Claude AI usage limit reached|1700000000", file=sys.stderr)
     sys.exit(1)
