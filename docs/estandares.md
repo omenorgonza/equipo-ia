@@ -2,57 +2,115 @@
 
 [← Índice de la documentación](README.md)
 
-Este documento describe cómo configurar y utilizar los estándares de desarrollo específicos por proyecto, los cuales funcionan como "skills" para todos los agentes.
+Cada proyecto puede tener sus propios estándares de desarrollo: reglas con
+un ID que los agentes reciben como skill al programar y al revisar. Viven en
+la carpeta `.equipo-ia/estandares/` del repositorio del proyecto.
 
-## Cómo elegir un perfil y lanzar `estandares init`
+**Sin esa carpeta todo funciona como antes**: el coordinador no genera
+skills ni toca `AGENTS.md`, y la revisión no cambia.
 
-Para configurar los estándares de un proyecto, primero debes elegir el perfil adecuado de la carpeta `plantillas/estandares/`.
+## Elegir un perfil y lanzar `estandares init`
 
-El comando `estandares init` no crea simplemente una carpeta local, sino que realiza las siguientes acciones:
-1. Clona el repositorio del proyecto en un directorio temporal.
-2. Crea una nueva rama llamada `equipo-ia/estandares-<perfil>`.
-3. Abre una Pull Request (PR) que añade la carpeta de estándares a la rama por defecto.
+Los perfiles disponibles son las carpetas de
+[`plantillas/estandares/`](../plantillas/estandares/) en este laboratorio
+(por ahora, `python`). Elige el que encaje con el lenguaje del proyecto y
+lanza:
 
-**Importante**:
-- El comando fallará si la carpeta de estándares ya existe en el proyecto.
-- Si hay más de un proyecto configurado, es obligatorio usar el flag `--proyecto`.
-- Puedes ejecutarlo de la siguiente forma:
-  ```bash
-  python3 equipo.py <proyecto> estandares init --perfil <perfil>
-  ```
+```bash
+python3 equipo.py estandares init --perfil python --proyecto <proyecto>
+# o, con el proyecto delante:
+python3 equipo.py <proyecto> estandares init --perfil python
+```
+
+`--proyecto` es obligatorio si hay más de un proyecto dado de alta; con uno
+solo, se usa ese. Con un perfil que no existe, el comando lista los
+disponibles.
+
+El comando no escribe nada en tu worktree. Clona el repositorio del
+proyecto en un directorio temporal, crea la rama
+`equipo-ia/estandares-<perfil>` con la carpeta `.equipo-ia/estandares/` y
+abre una PR contra la rama por defecto. **Revisa y fusiona esa PR**: hasta
+entonces, los agentes no ven los estándares. Si la carpeta ya existe en el
+proyecto, el comando falla y no la sobrescribe. Si ya hay una PR abierta
+desde esa rama, muestra su enlace en vez de abrir otra.
 
 ## Editar o añadir reglas
 
-Las reglas se definen con un ID único para poder referenciarlas y rastrearlas. Para añadir una nueva regla o editar una existente, debes incluir su ID correspondiente en el archivo de estándares del perfil.
+Las reglas se editan en los archivos `.md` de `.equipo-ia/estandares/` del
+repositorio del proyecto, con un commit o PR normal. Es lo único que lee el
+coordinador: cambiar `plantillas/estandares/` no afecta a proyectos ya
+iniciados.
+
+El formato (detallado en
+[`plantillas/estandares/python/README.md`](../plantillas/estandares/python/README.md)):
+
+- Cada regla empieza con un encabezado de nivel dos que contiene **solo**
+  su ID, por ejemplo `## NOM-02`. El texto sigue debajo, puede ocupar varios
+  párrafos y termina en la siguiente regla, en la sección `bloquea:` o al
+  final del archivo.
+- El ID es un prefijo en mayúsculas, un guion y dos dígitos
+  (`[A-Z]+-[0-9]{2}`: `NOM-02`, `SEG-10`). Debe ser único en toda la
+  carpeta; si se repite, vale la primera definición (por orden de archivo y
+  línea) y el coordinador avisa en su log.
+- Para añadir una regla, elige un prefijo que agrupe el tema y el siguiente
+  número libre. Para editarla, cambia su texto sin tocar el ID, así los
+  hallazgos antiguos siguen apuntando a la misma regla.
 
 ### Ejemplo con NOM-02
 
-En el perfil `python`, una regla puede definirse de la siguiente manera:
+Así está NOM-02 en `.equipo-ia/estandares/estilo.md` tras iniciar el
+perfil `python` (resumido a esa regla):
 
+```markdown
 ## NOM-02
-NOM-02 trata de nombrar las clases en CapWords, no de SOLID.
+
+Nombra las clases concretas en `CapWords`. Usa un nombre que exprese
+su responsabilidad, como `RepositorioTareasSQLite`.
 
 bloquea:
 - NOM-02
+```
 
-## Reglas de bloqueo (`bloquea:`)
+Para cambiar la regla, edita el párrafo bajo `## NOM-02`. Para que deje de
+bloquear, quita la línea `- NOM-02` de la lista `bloquea:` y la regla pasa
+a ser orientativa. Para que vuelva a bloquear, añade de nuevo la línea.
 
-Cada regla puede incluir una sección de bloqueo.
+## Decidir qué reglas van en `bloquea:`
 
-- Si una regla está en la sección `bloquea:`, la revisión del agente fallará si la regla no se cumple. Las demás reglas son orientativas y sirven como guía para el agente durante el desarrollo.
+`bloquea:` no va dentro de cada regla: es una sección del archivo que
+empieza con la línea literal `bloquea:` (sin `##`) y reúne, con una viñeta
+`- ID` por línea, los IDs de las reglas que bloquean. Puede citar reglas
+definidas en cualquier archivo de la carpeta. Si cita un ID que no existe,
+el coordinador avisa en su log y lo ignora. Una lista vacía deja todas las
+reglas del archivo como orientativas, salvo que otra lista las cite.
 
-Decide incluir una regla en `bloquea:` cuando se trate de una norma crítica de seguridad, arquitectura o un requisito funcional obligatorio que no puede ser ignorado.
+- **Bloqueante**: si el revisor detecta que el cambio la incumple, la
+  revisión pide cambios. No detiene al agente mientras programa.
+- **Orientativa** (fuera de `bloquea:`): el agente y el revisor la conocen,
+  pero un incumplimiento no impide aprobar.
+
+Pon una regla en `bloquea:` si incumplirla causa errores, problemas de
+seguridad o un coste alto de arreglar más tarde, y si se puede comprobar en
+el diff sin discutir gustos. Deja como orientativas las preferencias de
+estilo o las reglas que tengan excepciones razonables. En caso de duda,
+empieza por orientativa y pásala a `bloquea:` cuando veas que se incumple.
 
 ## Qué se genera en el worktree y qué ve el revisor
 
-Al lanzar `estandares init`, el sistema prepara la infraestructura de estándares a través de una PR (que debe ser fusionada).
+Si el worktree de una tarea tiene `.equipo-ia/estandares/`, el coordinador
+genera con sus reglas, en cada invocación de un agente:
 
-Durante la ejecución de una tarea:
-- Se generan en el `git worktree` las skills `estandares-proyecto` tanto para Claude como para OpenCode (excluyendo aquellas en `info/exclude`).
-- Se añade una sección especial al final de `AGENTS.md`, la cual se elimina automáticamente al terminar cada invocación.
-- **Nada** de lo anterior (ni las skills ni la sección en `AGENTS.md`) se añade al commit o a la Pull Request.
-- El revisor recibe las mismas skills que el agente cuando este es invocado, permitiéndole validar el cumplimiento de los estándares.
+- La skill `estandares-proyecto` para Claude
+  (`.claude/skills/estandares-proyecto/SKILL.md`) y para OpenCode
+  (`.opencode/skills/estandares-proyecto/SKILL.md`). Se añaden a
+  `.git/info/exclude` para que no entren en el commit.
+- Una sección marcada al final de `AGENTS.md`, que el coordinador quita al
+  terminar cada invocación.
 
-## Funcionamiento por defecto
+En ambas, cada regla aparece con su ID y las de `bloquea:` llevan la marca
+«(bloquea)». Ninguna de las dos llega al commit ni a la PR: en el diff solo
+está el trabajo de la tarea.
 
-Si no existe una carpeta de estándares en el proyecto, el equipo funcionará de la misma manera que antes, utilizando únicamente las configuraciones base y lecciones aprendidas.
+El revisor recibe las mismas skills cuando se le invoca. Así puede citar el
+ID en sus hallazgos (por ejemplo, «incumple NOM-02») y tratar como
+bloqueantes solo los de las reglas marcadas «(bloquea)».
