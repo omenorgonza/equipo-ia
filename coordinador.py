@@ -1919,14 +1919,31 @@ def _rastreado(cfg: dict, wt: Path, ruta: str) -> bool:
     return r.returncode != 0 or bool((r.stdout or "").strip())  # si git falla, mejor no tocarlo
 
 
-def _registro_estandares(cfg: dict, wt: Path) -> Path | None:
+def _registro_estandares(cfg: dict, wt: Path, nombre: str = "equipo-ia-estandares.json") -> Path | None:
     """Archivo, en el git dir propio del worktree, con la sección exacta que el coordinador añadió a AGENTS.md.
-    Sin registro no hay nada que quitar: un AGENTS.md con marcas parecidas pero sin instalación se deja intacto."""
-    r = _git_wt(cfg, wt, "rev-parse", "--git-path", "equipo-ia-estandares.json")
+    Sin registro no hay nada que quitar: un AGENTS.md con marcas parecidas pero sin instalación se deja intacto.
+    Con `nombre=_REGISTRO_SKILLS`, el registro de las skills que el coordinador generó en ese worktree."""
+    r = _git_wt(cfg, wt, "rev-parse", "--git-path", nombre)
     if r.returncode != 0 or not (r.stdout or "").strip():
         return None
     p = Path(r.stdout.strip())
     return p if p.is_absolute() else wt / p
+
+
+_REGISTRO_SKILLS = "equipo-ia-skills.json"
+
+
+def skills_generadas(cfg: dict, wt: Path) -> set[str]:
+    """Rutas de skills de estándares que el coordinador ha escrito en este worktree. Solo esas se ocultan de la
+    comprobación de alcance: el mismo archivo creado por el agente en un proyecto sin estándares sí cuenta."""
+    reg = _registro_estandares(cfg, wt, _REGISTRO_SKILLS)
+    if reg is None or not reg.is_file():
+        return set()
+    try:
+        datos = json.loads(reg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {r for r in datos if r in SKILLS_ESTANDARES} if isinstance(datos, list) else set()
 
 
 def _sin_enlaces(wt: Path, ruta: str) -> Path | None:
@@ -2027,10 +2044,13 @@ def instalar_estandares(cfg: dict, wt: Path) -> bool:
     reglas, bloqueantes = leer_estandares(wt)
     if not reglas:
         return False
+    # Con estándares, el agente nunca arranca sin ellos o con una versión antigua: cualquier fallo es Bloqueo.
+    arreglo = ("Las skills `estandares-proyecto` las genera el coordinador desde `.equipo-ia/estandares/`: no deben "
+               "estar versionadas ni pasar por enlaces simbólicos. Corrígelo en el repositorio o el worktree y "
+               "ejecuta `reanudar`.")
     r = _git_wt(cfg, wt, "rev-parse", "--git-path", "info/exclude")
     if r.returncode != 0 or not (r.stdout or "").strip():
-        log(f"Estándares: no encuentro info/exclude en {wt}; no genero las skills")
-        return False
+        raise Bloqueo(f"Estándares: no encuentro info/exclude en {wt}; no puedo generar las skills", arreglo)
     exclude = Path(r.stdout.strip())
     exclude = exclude if exclude.is_absolute() else wt / exclude
     try:
@@ -2043,25 +2063,34 @@ def instalar_estandares(cfg: dict, wt: Path) -> bool:
                 fh.write(("" if not previo or previo.endswith("\n") else "\n")
                          + "# skills de estándares del equipo-ia (#96)\n" + "".join(f"{e}\n" for e in faltan))
     except OSError as e:
-        log(f"Estándares: no pude escribir {exclude} ({e}); no genero las skills")
-        return False
+        raise Bloqueo(f"Estándares: no pude escribir {exclude} ({e}); no puedo generar las skills", arreglo)
     cuerpo = texto_estandares(reglas, bloqueantes)
     skill = (f"---\nname: {SKILL_ESTANDARES}\n"
              "description: Estándares de desarrollo de este proyecto (reglas con ID; las marcadas «bloquea» hacen "
              "fallar la revisión). Úsala siempre que escribas o revises código en este repositorio.\n---\n\n" + cuerpo)
+    # Una skill versionada no se sobrescribe (es del repositorio) ni se deja con reglas antiguas: Bloqueo.
     for ruta in SKILLS_ESTANDARES:
         if _rastreado(cfg, wt, ruta):
-            log(f"Estándares: {ruta} está en el repositorio; no lo sobrescribo")
-            continue
+            raise Bloqueo(f"Estándares: {ruta} está versionado en el repositorio; no lo sobrescribo y el agente "
+                          "recibiría reglas desactualizadas", arreglo)
+    reg_skills = _registro_estandares(cfg, wt, _REGISTRO_SKILLS)
+    if reg_skills is None:
+        raise Bloqueo(f"Estándares: sin registro en el git dir de {wt}; no puedo generar las skills", arreglo)
+    try:
+        # primero el registro: si la escritura se corta, la comprobación de alcance sabe qué es del coordinador
+        reg_skills.parent.mkdir(parents=True, exist_ok=True)
+        reg_skills.write_text(json.dumps(list(SKILLS_ESTANDARES)), encoding="utf-8")
+    except OSError as e:
+        raise Bloqueo(f"Estándares: no pude escribir {reg_skills} ({e})", arreglo)
+    for ruta in SKILLS_ESTANDARES:
         try:
             # nunca a través de un enlace (p. ej. `.claude/skills` versionado apuntando fuera del worktree)
             destino = _sin_enlaces(wt, ruta)
             if destino is None:
-                log(f"Estándares: {ruta} pasa por un enlace simbólico o no es un archivo; no lo escribo")
-                continue
+                raise OSError("pasa por un enlace simbólico o no es un archivo normal")
             _escribir_sin_enlaces(destino, skill.encode("utf-8"))
         except OSError as e:
-            log(f"Estándares: no pude escribir {ruta} ({e})")
+            raise Bloqueo(f"Estándares: no pude escribir {ruta} ({e})", arreglo)
     quitar_estandares(cfg, wt)  # una sola sección, siempre al día
     reg = _registro_estandares(cfg, wt)
     agents = wt / "AGENTS.md"
@@ -4624,9 +4653,11 @@ class Procesador:
         q = ("-c", "core.quotepath=false")
         nombres = set(self.git.run(*q, "diff", "--name-only", commit, cwd=wt, comprobar=False).splitlines())
         nombres |= set(self.git.run(*q, "ls-files", "--others", "--exclude-standard", cwd=wt, comprobar=False).splitlines())
-        # las skills de estándares (#96) no son archivos nuevos del agente (salvo que el proyecto las tenga en git)
+        # las skills de estándares (#96) que generó el coordinador no son archivos nuevos del agente; sin estándares
+        # (no las generó él) o si el proyecto las tiene en git, cuentan como cualquier otro archivo
+        generadas = skills_generadas(self.cfg, wt)
         return sorted(n for n in (x.strip().strip('"') for x in nombres)
-                      if n and not (n in SKILLS_ESTANDARES and not self._git_bytes(wt, "ls-files", "--", n)))
+                      if n and not (n in generadas and not self._git_bytes(wt, "ls-files", "--", n)))
 
     def _archivo_specs(self, wt: Path, ruta: str) -> Path | None:
         """Ruta de tasks.md dentro del worktree (None si no existe, no es un archivo o se sale por un enlace)."""
