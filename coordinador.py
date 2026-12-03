@@ -1851,6 +1851,47 @@ def sincronizar_agentes_cfg(cfg: dict) -> dict | None:
     return res
 
 
+# --------------------------------------------------------------------------- estándares del proyecto
+
+def leer_estandares(
+    repo: Path,
+    carpeta: Path = Path(".equipo-ia/estandares"),
+) -> tuple[dict[str, str], set[str]]:
+    """Devuelve los textos por ID y los IDs bloqueantes del directorio indicado."""
+    directorio = repo / carpeta
+    reglas: dict[str, str] = {}
+    referencias: dict[str, Path] = {}
+    patron_id = r"[A-Z]+-[0-9]{2}"
+    seccion = re.compile(rf"^(?:## (?P<id>{patron_id})|bloquea:)[ \t]*$", re.MULTILINE)
+    entrada = re.compile(rf"- +({patron_id})")
+
+    for archivo in sorted(directorio.glob("*.md")):
+        if not archivo.is_file():
+            continue
+        texto = archivo.read_text(encoding="utf-8")
+        marcas = list(seccion.finditer(texto))
+        for indice, marca in enumerate(marcas):
+            fin = marcas[indice + 1].start() if indice + 1 < len(marcas) else len(texto)
+            cuerpo = texto[marca.end():fin].strip()
+            identificador = marca.group("id")
+            if identificador is None:
+                for linea in cuerpo.splitlines():
+                    referencia = entrada.fullmatch(linea.strip())
+                    if referencia:
+                        referencias.setdefault(referencia.group(1), archivo)
+            elif identificador in reglas:
+                log(f"Aviso de estándares en {archivo}: ID repetido {identificador}; "
+                    "se conserva la primera definición.")
+            else:
+                reglas[identificador] = cuerpo
+
+    for identificador, archivo in referencias.items():
+        if identificador not in reglas:
+            log(f"Aviso de estándares en {archivo}: bloquea: referencia el ID "
+                f"{identificador}, que no está definido.")
+    return reglas, reglas.keys() & referencias.keys()
+
+
 # --------------------------------------------------------------------------- lecciones del equipo
 
 LECCIONES = LAB / "lecciones"
