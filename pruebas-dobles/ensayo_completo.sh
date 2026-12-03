@@ -722,6 +722,28 @@ assert "Reglas que bloquean (`bloquea:`): NOM-01, NOM-02\n" in p and "## NOM-02 
 assert hs[0]["gravedad"] == "bloqueante" and "rebajado" not in hs[0], hs
 assert ronda(con_nom02, "laxa")[1][0]["gravedad"] == "bloqueante"
 assert ronda(sin_nom02, "laxa")[1][0]["rebajado"] == C.rebaja_regla("NOM-02")
+# 3b) Estricto: NOM-02 fuera de bloquea: también se rebaja y la ronda se aprueba pese al «cambios» de Codex; dentro,
+# sigue bloqueante y se conserva el veredicto del revisor.
+p, hs = ronda(sin_nom02, "estricto")
+assert hs[0]["gravedad"] == "menor" and hs[0]["rebajado"] == C.rebaja_regla("NOM-02"), hs
+assert C.veredicto_final("cambios", "estricto", False, hs) == "aprobada"
+p, hs = ronda(con_nom02, "estricto")
+assert hs[0]["gravedad"] == "bloqueante" and C.veredicto_final("cambios", "estricto", False, hs) == "cambios", hs
+assert C.veredicto_final("cambios", "estricto", False, [{"gravedad": "menor"}]) == "cambios"  # estricto sin reglas
+# 3c) Regla de bloquea: en una ronda de regresiones (relacion "nuevo", archivo sin bloqueantes previos) y en la ronda 3
+# sin criterio citado: conserva la gravedad del revisor.
+est_con = C.estandares_revision(con_nom02)
+reg = {"gravedad": "bloqueante", "archivo": "otro.py", "detalle": "d", "como_reproducir": "p", "regla": "NOM-02",
+       "relacion": "nuevo"}
+assert C.aplicar_criterio([dict(reg)], "normal", "regresiones", set(), 2, [], est_con)[0]["gravedad"] == "bloqueante"
+assert C.aplicar_criterio([dict(reg)], "normal", "regresiones", set(), 3, [], est_con)[0]["gravedad"] == "bloqueante"
+assert C.aplicar_criterio([dict(reg)], "normal", "regresiones", set(), 2, [])[0]["rebajado"] == C.REBAJA_NUEVO
+# 3d) Un ID bien formado que no es de ninguna regla del proyecto se ignora: el fallo real sigue bloqueando.
+falso = {"gravedad": "bloqueante", "archivo": "app.py", "detalle": "incumple el criterio 1", "como_reproducir": "p",
+         "criterio": "1", "regla": "NOM-20"}
+for crit in ("normal", "estricto"):
+    r = C.aplicar_criterio([dict(falso)], crit, "cambios", set(), 1, ["existe app.py"], C.estandares_revision(sin_nom02))
+    assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], (crit, r)
 # 4) Sin estándares: prompt y clasificación idénticos a los de antes (el campo `regla` se ignora).
 p0 = C.prompt_revisor(97, "t", datos, "local", 1, 2, "cambios", "", "", {}, 2)
 assert C.prompt_revisor(97, "t", datos, "local", 1, 2, "cambios", "", "", {}, 2, "normal", None) == p0

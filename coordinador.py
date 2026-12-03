@@ -2720,29 +2720,32 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
     "pendiente" sin bloqueante anterior en ese archivo, pasa a «menor». Desde la ronda 3 (`n`, salvo la intensiva)
     solo bloquea lo que cita uno de los `criterios` de aceptación. "laxa": además, solo bloquean los criterios citados
     y la seguridad (`clase`). Lo rebajado lleva el motivo en `rebajado`. Las pruebas en rojo bloquean siempre.
-    Con `estandares` (reglas por ID y las de `bloquea:`, #97): un bloqueante que cita (campo `regla`) una regla que no
-    está en `bloquea:` pasa a «menor»; si está, conserva la gravedad del revisor y cuenta como un criterio citado (en la
-    revisión laxa y desde la ronda 3). Sin estándares, el campo `regla` se ignora.
-    "estricto": tal cual."""
-    if criterio == "estricto":
-        return hallazgos
+    Con `estandares` (reglas por ID y las de `bloquea:`, #97): un bloqueante que cita (campo `regla`) una regla del
+    proyecto que no está en `bloquea:` pasa a «menor», también en la revisión estricta; si está, conserva la gravedad
+    del revisor (solo se le pide `como_reproducir` y que no sea una carrera): no le afectan la revisión laxa, la ronda 3
+    ni el filtro de regresiones. Un ID que no es de ninguna regla del proyecto se ignora, igual que `regla` sin
+    estándares.
+    "estricto": tal cual (salvo la rebaja por `bloquea:`)."""
     criterios = criterios or []
     reglas, bloquean = estandares if estandares and estandares[0] else ({}, set())
     for h in hallazgos:
         if h["gravedad"] != "bloqueante" or h.get("origen") == "pruebas":
             continue
-        regla = h.get("regla") if reglas else None
-        citado = cita_criterio(h, criterios) or bool(regla and regla in bloquean)
+        regla = h.get("regla") if h.get("regla") in reglas else None
         motivo = ""
         if regla and regla not in bloquean:
             motivo = rebaja_regla(regla)
+        elif criterio == "estricto":
+            continue
         elif not h.get("como_reproducir"):
             motivo = REBAJA_SIN_REPRO
         elif es_carrera(h):
             motivo = REBAJA_CARRERA
-        elif criterio == "laxa" and h.get("clase") != "seguridad" and not citado:
+        elif regla:  # regla de `bloquea:`: mantiene la gravedad del revisor
+            pass
+        elif criterio == "laxa" and h.get("clase") != "seguridad" and not cita_criterio(h, criterios):
             motivo = REBAJA_LAXA
-        elif n >= 3 and tipo != "intensiva" and not citado:
+        elif n >= 3 and tipo != "intensiva" and not cita_criterio(h, criterios):
             motivo = REBAJA_RONDA3
         elif tipo == "regresiones":
             relacion = h.get("relacion")
@@ -2753,6 +2756,16 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
         if motivo:
             h["gravedad"], h["rebajado"] = "menor", motivo
     return hallazgos
+
+
+def veredicto_final(veredicto: str, criterio: str, rojas: bool, hallazgos: list[dict]) -> str:
+    """Veredicto de la ronda tras aplicar_criterio. Estricto: el del revisor tal cual, salvo con pruebas en rojo o si
+    se rebajó algún hallazgo por no estar su regla en `bloquea:` (#97); entonces, como en los demás modos, «cambios»
+    solo si queda algún bloqueante."""
+    por_regla = any(str(h.get("rebajado") or "").startswith("cita la regla ") for h in hallazgos)
+    if criterio == "estricto" and not rojas and not por_regla:
+        return veredicto
+    return "cambios" if any(h["gravedad"] == "bloqueante" for h in hallazgos) else "aprobada"
 
 
 def opciones_sin_rondas(numero: int) -> str:
@@ -5216,9 +5229,7 @@ class Procesador:
                          for p in evidencia if p["estado"] == "rojo"]
                 hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"], n,
                                                    lista_criterios(datos.get("criterios")), estandares)
-                cambios = any(h["gravedad"] == "bloqueante" for h in hallazgos)
-                final = veredicto["veredicto"] if criterio == "estricto" and not rojas \
-                    else ("cambios" if cambios else "aprobada")
+                final = veredicto_final(veredicto["veredicto"], criterio, bool(rojas), hallazgos)
                 cocina_registrar(numero, "revisor", revisor, "veredicto", datos={
                     "ronda": n, "total": total, "veredicto": final,
                     "hallazgos": [{"gravedad": h.get("gravedad"), "archivo": h.get("archivo"),
@@ -5226,8 +5237,7 @@ class Procesador:
                     "riesgos": [_texto(x, 300) for x in (veredicto.get("riesgos") or [])[:20]]})
                 return {"n": n, "tipo": tipo, "revisor": revisor, "autor": autor, "sha": sha, "cuando": ahora(),
                         "lineas": lineas_diff(diff),
-                        "veredicto": veredicto["veredicto"] if criterio == "estricto" and not rojas
-                        else ("cambios" if cambios else "aprobada"),
+                        "veredicto": final,
                         "hallazgos": hallazgos, "riesgos": veredicto["riesgos"],
                         "pruebas": [{**p, "salida": p["salida"][-600:]} for p in evidencia], "publicada": False}
             motivo = motivo or "el veredicto no es un JSON válido"
@@ -5244,7 +5254,7 @@ class Procesador:
                   estandares: tuple[dict[str, str], set[str]] | None = None) -> list[dict]:
         """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
         bloqueante en una ronda anterior de este ciclo. `estandares`: reglas del proyecto y las de `bloquea:`."""
-        if criterio == "estricto":
+        if criterio == "estricto" and not (estandares and estandares[0]):
             return hallazgos
         pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
         return aplicar_criterio(hallazgos, criterio, tipo, pendientes, n, criterios, estandares)
