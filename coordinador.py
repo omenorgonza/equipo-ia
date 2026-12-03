@@ -389,10 +389,11 @@ def ejecutar(cmd: list[str], cwd: Path | None = None, timeout: int | None = None
 
 def ejecutar_en_directo(cmd: list[str], cwd: Path | None = None, timeout: int | None = None,
                         stdin_text: str | None = None, env: dict | None = None,
-                        resumir=None, al_linea=None) -> subprocess.CompletedProcess:
+                        resumir=None, al_linea=None, al_crudo=None) -> subprocess.CompletedProcess:
     """Como `ejecutar`, pero entrega cada línea de salida según llega (para el log en directo y la última
     actividad). `resumir(linea)` convierte una línea de stdout en texto legible (None = sin texto);
-    `al_linea(texto)` recibe el texto ya filtrado de secretos (o None si la línea no tenía resumen)."""
+    `al_linea(texto)` recibe el texto ya filtrado de secretos (o None si la línea no tenía resumen);
+    `al_crudo(flujo, linea)` recibe la línea tal cual («out» o «err»), para la «Cocina abierta», que filtra al escribir."""
     cmd = resolver_bin(cmd)
     kwargs = dict(cwd=str(cwd) if cwd else None, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                   stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
@@ -414,6 +415,11 @@ def ejecutar_en_directo(cmd: list[str], cwd: Path | None = None, timeout: int | 
                 l = linea.rstrip("\r\n")
                 if not l.strip():
                     continue
+                if al_crudo:
+                    try:
+                        al_crudo(clave, l)
+                    except Exception:  # noqa: BLE001 — la cocina nunca para al agente
+                        pass
                 if clave == "err":
                     texto = "[stderr] " + l
                 else:
@@ -581,6 +587,7 @@ def progreso_iniciar(numero: int, agente: str, worktree: Path) -> None:
             lineas = p.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
             p.write_text("\n".join(lineas) + "\n", encoding="utf-8")
         _escribir_log_agente(numero, f"=== #{numero} · {agente} · inicio de la tarea ===")
+        cocina_preparar(numero)
         t = time.time()
         _progreso[str(numero)] = {
             "issue": numero, "agente": agente, "pid": os.getpid(), "worktree": str(worktree),
@@ -731,6 +738,239 @@ def resumir_evento_claude(linea: str) -> str | None:
         elif c.get("type") == "tool_result" and c.get("is_error"):
             partes.append("la herramienta devolvió un error: " + _corto(c.get("content"), 120))
     return " · ".join(partes) or None
+
+
+# --------------------------------------------------------------------------- «Cocina abierta» (#64)
+# Cada acción del agente (abre un archivo, edita con su diff, busca, ejecuta, piensa, dice, termina) es un evento JSON
+# en estado/agentes/issue-N.eventos.jsonl, con su papel (autor, revisor, planificador) y su agente. Todo el texto pasa
+# por `redactar` antes de escribirse. El panel lo sirve en directo por SSE (/api/proyecto/<p>/cocina/<n>/eventos).
+
+MAX_EVENTOS = 2_000_000          # bytes; al pasar de aquí se conservan las últimas EVENTOS_CONSERVAR líneas
+EVENTOS_CONSERVAR = 2000
+MAX_LINEAS_DIFF = 400
+SIN_SALTO_FINAL = "\\ Sin salto de línea al final"
+_cocina_lock = threading.Lock()
+_cocina_seq: dict[str, int] = {}          # último número de evento escrito por tarea (sigue al del archivo)
+_cocina_pensando: dict[str, bool] = {}    # tarea → en una racha de `thinking_tokens` (una racha = un evento)
+
+
+def eventos_path(numero: int) -> Path:
+    return AGENTES_LOGS / f"issue-{numero}.eventos.jsonl"
+
+
+def _redactar_todo(v):
+    """`redactar` sobre cada texto de una estructura (dict, lista o texto)."""
+    if isinstance(v, str):
+        return redactar(v)
+    if isinstance(v, dict):
+        return {k: _redactar_todo(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_redactar_todo(x) for x in v]
+    return v
+
+
+def _texto(v, n: int) -> str:
+    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) if v is not None else ""
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def diff_lineas(antes: str, despues: str) -> list[str]:
+    """Diff unificado (sin las dos cabeceras ---/+++) de un Edit: líneas «-» quitadas, «+» añadidas, « » contexto y
+    «@@». Las cabeceras se quitan por posición, no por contenido: una línea «++ x» añadida es «+++ x» y se conserva.
+    Se comparan las líneas con su final: si un lado acaba en salto de línea y el otro no, ese cambio sale en el diff y
+    la línea sin salto lleva detrás SIN_SALTO_FINAL (como el «\\ No newline at end of file» de git)."""
+    import difflib
+    antes, despues = str(antes or ""), str(despues or "")
+    acaba = lambda s: not s or s.endswith(("\n", "\r"))  # noqa: E731
+    marcar = acaba(antes) != acaba(despues)
+    lineas = []
+    for l in list(difflib.unified_diff(antes.splitlines(keepends=True), despues.splitlines(keepends=True),
+                                       lineterm="", n=2))[2:]:
+        if l.startswith("@@"):
+            lineas.append(l)
+            continue
+        limpia = l.rstrip("\r\n")
+        lineas.append(limpia)
+        if marcar and limpia == l:
+            lineas.append(SIN_SALTO_FINAL)
+    if len(lineas) > MAX_LINEAS_DIFF:
+        lineas = lineas[:MAX_LINEAS_DIFF] + [f"… ({len(lineas) - MAX_LINEAS_DIFF} líneas más)"]
+    return [_texto(l, 500) for l in lineas]
+
+
+def _evento_herramienta(nombre: str, inp: dict) -> dict:
+    inp = inp if isinstance(inp, dict) else {}
+    archivo = inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or None
+    if nombre == "Read":
+        return {"tipo": "lee", "archivo": archivo,
+                "datos": {k: inp[k] for k in ("offset", "limit") if isinstance(inp.get(k), int)}}
+    if nombre == "Edit":
+        return {"tipo": "edita", "archivo": archivo,
+                "datos": {"diff": diff_lineas(inp.get("old_string"), inp.get("new_string")),
+                          "todas": bool(inp.get("replace_all"))}}
+    if nombre == "MultiEdit":
+        diff: list[str] = []
+        for e in inp.get("edits") or []:
+            if isinstance(e, dict):
+                diff += diff_lineas(e.get("old_string"), e.get("new_string"))
+        return {"tipo": "edita", "archivo": archivo, "datos": {"diff": diff[:MAX_LINEAS_DIFF]}}
+    if nombre == "Write":
+        return {"tipo": "escribe", "archivo": archivo, "datos": {"diff": diff_lineas("", inp.get("content"))}}
+    if nombre == "NotebookEdit":
+        return {"tipo": "edita", "archivo": archivo, "datos": {"diff": diff_lineas("", inp.get("new_source"))}}
+    if nombre in ("Grep", "Glob"):
+        return {"tipo": "busca", "archivo": archivo,
+                "datos": {"herramienta": nombre, "patron": _texto(inp.get("pattern"), 300),
+                          **({"filtro": _texto(inp.get("glob"), 200)} if inp.get("glob") else {})}}
+    if nombre == "Bash":
+        return {"tipo": "ejecuta", "datos": {"comando": _texto(inp.get("command"), 1000),
+                                              "descripcion": _texto(inp.get("description"), 200)}}
+    if nombre in ("WebFetch", "WebSearch"):
+        return {"tipo": "busca", "datos": {"herramienta": nombre, "patron": _texto(inp.get("query") or inp.get("url"), 300)}}
+    return {"tipo": "herramienta", "archivo": archivo, "datos": {"herramienta": nombre, "entrada": _texto(inp, 400)}}
+
+
+def eventos_de_linea(linea: str) -> list[dict]:
+    """Eventos de la cocina en una línea de stdout del agente: stream-json de claude, `--json` de codex u otra salida
+    (opencode) como «salida». Cada uno: {tipo, archivo?, datos}."""
+    try:
+        ev = json.loads(linea)
+    except ValueError:
+        ev = None
+    if not isinstance(ev, dict):
+        return [{"tipo": "salida", "datos": {"texto": _texto(linea, 2000)}}]
+    tipo = ev.get("type")
+    if tipo == "system":
+        sub = ev.get("subtype")
+        if sub == "init":
+            return [{"tipo": "sesion", "datos": {"modelo": ev.get("model")}}]
+        if sub == "thinking_tokens":
+            return [{"tipo": "piensa", "datos": {"tokens": ev.get("tokens")}, "_racha": True}]
+        return []
+    if tipo == "result":
+        dur = ev.get("duration_ms")
+        return [{"tipo": "resultado", "datos": {
+            "ok": not ev.get("is_error"), "subtipo": ev.get("subtype"), "texto": _texto(ev.get("result"), 4000),
+            "duracion_s": round(dur / 1000) if isinstance(dur, (int, float)) else None, "turnos": ev.get("num_turns")}}]
+    # codex exec --json
+    item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+    if tipo == "thread.started":
+        return [{"tipo": "sesion", "datos": {"modelo": "codex"}}]
+    if tipo == "turn.completed":
+        return [{"tipo": "resultado", "datos": {"ok": True, "salida_tokens": (ev.get("usage") or {}).get("output_tokens")}}]
+    if tipo in ("turn.failed", "error"):
+        err = ev.get("error") if isinstance(ev.get("error"), dict) else {}
+        return [{"tipo": "error", "datos": {"texto": _texto(err.get("message") or ev.get("message"), 1000)}}]
+    if tipo == "item.started" and item.get("type") == "command_execution":
+        return [{"tipo": "ejecuta", "datos": {"comando": _texto(item.get("command"), 1000)}}]
+    if tipo == "item.completed":
+        it = item.get("type")
+        if it == "agent_message":
+            return [{"tipo": "dice", "datos": {"texto": _texto(item.get("text"), 4000)}}]
+        if it == "reasoning":
+            return [{"tipo": "piensa", "datos": {"texto": _texto(item.get("text"), 2000)}}]
+        if it == "file_change":
+            return [{"tipo": "edita", "archivo": c.get("path"), "datos": {"cambio": c.get("kind")}}
+                    for c in item.get("changes") or [] if isinstance(c, dict)]
+        return []
+    # claude: mensajes del asistente (herramientas, texto, pensar) y resultados de herramienta con error
+    contenido = ((ev.get("message") or {}).get("content")) if isinstance(ev.get("message"), dict) else None
+    if isinstance(contenido, str):
+        contenido = [{"type": "text", "text": contenido}]
+    salida = []
+    for c in contenido if isinstance(contenido, list) else []:
+        if not isinstance(c, dict):
+            continue
+        if c.get("type") == "tool_use":
+            salida.append(_evento_herramienta(str(c.get("name") or "?"), c.get("input") or {}))
+        elif c.get("type") == "text" and tipo == "assistant" and (c.get("text") or "").strip():
+            salida.append({"tipo": "dice", "datos": {"texto": _texto(c["text"], 4000)}})
+        elif c.get("type") == "thinking" and (c.get("thinking") or "").strip():
+            salida.append({"tipo": "piensa", "datos": {"texto": _texto(c["thinking"], 2000)}})
+        elif c.get("type") == "tool_result" and c.get("is_error"):
+            salida.append({"tipo": "error", "datos": {"texto": _texto(c.get("content"), 1000)}})
+    return salida
+
+
+def _ultimo_n(p: Path) -> int:
+    """Número del último evento del archivo (0 si no hay): sigue la cuenta aunque el coordinador se reinicie.
+    Lee desde el final en ventanas que se duplican hasta encontrar una línea completa y válida, por larga que sea (un
+    Edit con diff grande puede pasar de 64 KiB); la primera línea de una ventana que no empieza en 0 puede estar
+    cortada y no se usa."""
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            tam = fh.tell()
+            ventana = 65536
+            while True:
+                inicio = max(0, tam - ventana)
+                fh.seek(inicio)
+                lineas = fh.read(tam - inicio).splitlines()
+                if inicio > 0:
+                    lineas = lineas[1:]
+                for l in reversed(lineas):
+                    try:
+                        n = json.loads(l)["n"]
+                        if isinstance(n, int):
+                            return n
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                if inicio == 0:
+                    break
+                ventana *= 2
+    except OSError:
+        pass
+    return 0
+
+
+def cocina_registrar(numero: int, papel: str, agente: str, tipo: str, archivo: str | None = None,
+                     datos: dict | None = None) -> None:
+    """Añade un evento a issue-N.eventos.jsonl, ya filtrado de secretos. Nunca para la tarea."""
+    clave = str(numero)
+    try:
+        with _cocina_lock:
+            p = eventos_path(numero)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if clave not in _cocina_seq:
+                _cocina_seq[clave] = _ultimo_n(p)
+            _cocina_seq[clave] += 1
+            t = time.time()
+            ev = {"n": _cocina_seq[clave], "ts": round(t, 3), "hora": dt.datetime.fromtimestamp(t).strftime("%H:%M:%S"),
+                  "issue": numero, "papel": papel, "agente": agente, "tipo": tipo}
+            if archivo:
+                ev["archivo"] = str(archivo)
+            ev["datos"] = {k: v for k, v in (datos or {}).items() if v is not None}
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(_redactar_todo(ev), ensure_ascii=False) + "\n")
+    except Exception as e:  # noqa: BLE001 — la cocina es informativa
+        log(f"No se pudo escribir el evento de #{numero}: {e}")
+
+
+def cocina_linea(numero: int, papel: str, agente: str, flujo: str, linea: str) -> None:
+    """Una línea de salida del agente → eventos. Una racha de `thinking_tokens` es un solo evento «piensa»."""
+    if flujo == "err":
+        eventos = [{"tipo": "aviso", "datos": {"texto": _texto(linea, 1000)}}]
+    else:
+        eventos = eventos_de_linea(linea)
+    for e in eventos:
+        racha = e.pop("_racha", False)
+        clave = f"{numero}:{papel}:{agente}"
+        if racha and _cocina_pensando.get(clave):
+            continue
+        _cocina_pensando[clave] = racha
+        cocina_registrar(numero, papel, agente, e["tipo"], e.get("archivo"), e.get("datos"))
+
+
+def cocina_preparar(numero: int) -> None:
+    """Al empezar una tarea: recorta issue-N.eventos.jsonl si ha crecido demasiado (se conservan las últimas líneas)."""
+    p = eventos_path(numero)
+    try:
+        with _cocina_lock:
+            if p.exists() and p.stat().st_size > MAX_EVENTOS:
+                lineas = p.read_text(encoding="utf-8", errors="replace").splitlines()[-EVENTOS_CONSERVAR:]
+                p.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    except OSError as e:
+        log(f"No se pudo recortar {p.name}: {e}")
 
 
 def resultado_claude(stdout: str) -> dict:
@@ -1940,10 +2180,29 @@ def construir_prompt(numero: int, titulo: str, datos: dict, agente: str = "") ->
 
 
 def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prompt: Path,
-                   al_linea=None, solo_lectura: bool = False) -> tuple[subprocess.CompletedProcess, dict]:
+                   al_linea=None, solo_lectura: bool = False,
+                   cocina: tuple[int, str] | None = None) -> tuple[subprocess.CompletedProcess, dict]:
     """Lanza el agente sin shell. El prompt va por stdin (claude) o por archivo (opencode).
     La salida se entrega línea a línea a `al_linea` mientras se ejecuta (log en directo).
-    `solo_lectura`: modo revisor, sin herramientas de edición ni permisos automáticos."""
+    `solo_lectura`: modo revisor, sin herramientas de edición ni permisos automáticos.
+    `cocina=(issue, papel)`: cada acción del agente va también a issue-N.eventos.jsonl («Cocina abierta»)."""
+    if cocina is not None:
+        numero_c, papel_c = cocina
+        cocina_registrar(numero_c, papel_c, nombre, "turno", datos={"texto": f"empieza {nombre} ({papel_c})"})
+        try:
+            r, evidencia = _invocar_agente(cfg, nombre, cwd, prompt, archivo_prompt, al_linea, solo_lectura,
+                                           lambda flujo, l: cocina_linea(numero_c, papel_c, nombre, flujo, l))
+        except Exception as b:  # noqa: BLE001 — se anota y sigue su curso
+            cocina_registrar(numero_c, papel_c, nombre, "fin",
+                             datos={"ok": False, "texto": _texto(getattr(b, "causa", None) or str(b), 500)})
+            raise
+        cocina_registrar(numero_c, papel_c, nombre, "fin", datos={"ok": r.returncode == 0, "codigo": r.returncode})
+        return r, evidencia
+    return _invocar_agente(cfg, nombre, cwd, prompt, archivo_prompt, al_linea, solo_lectura, None)
+
+
+def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prompt: Path,
+                    al_linea=None, solo_lectura: bool = False, al_crudo=None) -> tuple[subprocess.CompletedProcess, dict]:
     ag = cfg["agentes"][nombre]
     archivo_prompt.parent.mkdir(parents=True, exist_ok=True)
     archivo_prompt.write_text(prompt, encoding="utf-8")
@@ -1963,7 +2222,7 @@ def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_promp
             (args_opencode_solo_lectura(extra) if solo_lectura else extra) + \
             ["--file", str(archivo_prompt), "Sigue exactamente las instrucciones del archivo adjunto."]
         r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], env=entorno_limpio(),
-                                al_linea=al_linea)
+                                al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
         ok2, detalle2 = ollama_disponible(cfg)
         if not ok2:
@@ -1973,13 +2232,15 @@ def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_promp
         args = ag.get("args", [])
         cmd = ag["bin"] + args_claude_en_directo(args_claude_solo_lectura(args) if solo_lectura else args)
         r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], stdin_text=prompt,
-                                env=entorno_limpio(), resumir=resumir_evento_claude, al_linea=al_linea)
+                                env=entorno_limpio(), resumir=resumir_evento_claude, al_linea=al_linea,
+                                al_crudo=al_crudo)
     elif ag["proveedor"] == "codex":
         # Codex CLI con la sesión de `codex login` (cuenta ChatGPT): entorno_limpio quita OPENAI_*/CODEX_API_KEY, así
         # que nunca pasa a la API de pago. Autor: sandbox de escritura en el worktree; revisor: solo lectura.
         cmd = ag["bin"] + args_codex(ag.get("args") or ["exec", "--sandbox", "workspace-write"], solo_lectura)
         r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], stdin_text=prompt,
-                                env=entorno_limpio(), resumir=resumir_evento_codex, al_linea=al_linea)
+                                env=entorno_limpio(), resumir=resumir_evento_codex, al_linea=al_linea,
+                                al_crudo=al_crudo)
     else:
         raise Bloqueo(f"Proveedor desconocido {ag['proveedor']}", "Revisa config.json.")
     return r, evidencia
@@ -3656,7 +3917,8 @@ class Procesador:
                                        agente == self.cfg["revision"].get("senior"))
             with self.turno(numero, agente):
                 r, evid = invocar_agente(self.cfg, agente, wt, prompt, PROMPTS / f"issue-{numero}.md",
-                                         al_linea=lambda texto: progreso_actividad(numero, texto))
+                                         al_linea=lambda texto: progreso_actividad(numero, texto),
+                                         cocina=(numero, "autor"))
             logp = self._log_archivo(numero, f"agente-{agente}", redactar(
                 f"CMD: {r.args}\nCODIGO: {r.returncode}\nEVIDENCIA: {json.dumps(evid)}\n"
                 f"--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))
@@ -3868,7 +4130,7 @@ class Procesador:
                     r, _evid = invocar_agente(self.cfg, planificador, wt, prompt, PROMPTS / f"issue-{numero}-plan.md",
                                               al_linea=lambda texto: progreso_actividad(
                                                   numero, texto and f"[planificador] {texto}"),
-                                              solo_lectura=True)
+                                              solo_lectura=True, cocina=(numero, "planificador"))
                 logp = self._log_archivo(numero, f"plan-{intento}-{planificador}", redactar(
                     f"CMD: {r.args}\nCODIGO: {r.returncode}\n--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))
                 escritura = intento_de_escritura(r.stdout)
@@ -4590,7 +4852,7 @@ class Procesador:
             with self.turno(numero, revisor, "revisor"):
                 r, _evid = invocar_agente(self.cfg, revisor, wt, prompt, PROMPTS / f"issue-{numero}-revision-{n}.md",
                                           al_linea=lambda texto: progreso_actividad(numero, texto and f"[revisor] {texto}"),
-                                          solo_lectura=True)
+                                          solo_lectura=True, cocina=(numero, "revisor"))
             logp = self._log_archivo(numero, f"revision-{n}-{intento}-{revisor}", redactar(
                 f"CMD: {r.args}\nCODIGO: {r.returncode}\n--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))
             motivo = ""
@@ -4628,6 +4890,13 @@ class Procesador:
                 hallazgos = rojas + self._criterio(wt, rev, criterio, tipo, sha, veredicto["hallazgos"], n,
                                                    lista_criterios(datos.get("criterios")))
                 cambios = any(h["gravedad"] == "bloqueante" for h in hallazgos)
+                final = veredicto["veredicto"] if criterio == "estricto" and not rojas \
+                    else ("cambios" if cambios else "aprobada")
+                cocina_registrar(numero, "revisor", revisor, "veredicto", datos={
+                    "ronda": n, "total": total, "veredicto": final,
+                    "hallazgos": [{"gravedad": h.get("gravedad"), "archivo": h.get("archivo"),
+                                   "detalle": _texto(h.get("detalle"), 400)} for h in hallazgos[:50]],
+                    "riesgos": [_texto(x, 300) for x in (veredicto.get("riesgos") or [])[:20]]})
                 return {"n": n, "tipo": tipo, "revisor": revisor, "autor": autor, "sha": sha, "cuando": ahora(),
                         "lineas": lineas_diff(diff),
                         "veredicto": veredicto["veredicto"] if criterio == "estricto" and not rojas
@@ -4770,7 +5039,8 @@ class Procesador:
             prompt_correccion(rev, meta, agente, self.cfg["revision"]["rondas_minimas"])
         with self.turno(numero, agente):
             r, evid = invocar_agente(self.cfg, agente, wt, prompt, PROMPTS / f"issue-{numero}-correccion-{n}.md",
-                                     al_linea=lambda texto: progreso_actividad(numero, texto))
+                                     al_linea=lambda texto: progreso_actividad(numero, texto),
+                                     cocina=(numero, "autor"))
         logp = self._log_archivo(numero, f"correccion-{n}-{agente}", redactar(
             f"CMD: {r.args}\nCODIGO: {r.returncode}\nEVIDENCIA: {json.dumps(evid)}\n"
             f"--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))

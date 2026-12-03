@@ -126,6 +126,34 @@ atención». **Ver progreso** muestra las últimas 60 líneas de `estado/agentes
 - Los tokens (`sk-ant-…`, `ghp_…`, `github_pat_…`, `Bearer …`) se filtran antes de escribir el log, igual que en
   el resto de logs del coordinador.
 
+## Cocina abierta
+
+«Ver progreso» enseña líneas de log cada 5 s; **Cocina abierta** enseña el trabajo mismo, en directo, como en una
+cocina abierta: qué archivo abre el agente, qué cambia (el diff de cada edición, con las líneas quitadas en rojo y
+las añadidas en verde), qué busca, qué orden ejecuta, qué dice, cuándo piensa y, después, cómo lo revisa el revisor
+(qué lee y su veredicto por ronda, con los hallazgos). Se abre con el botón **Cocina abierta** de la cabecera (elige
+la primera tarea en curso; el desplegable cambia de tarea) o con el de cada tarea en curso, junto a «Ver progreso».
+La casilla «Ver cuándo piensa» oculta o muestra los momentos en que piensa. Sin tarea en curso, la vista lo dice
+(«No hay ninguna tarea en curso…»); con una tarea que ya salió de curso, enseña sus últimas acciones y lo indica.
+
+- **Eventos.** El coordinador escribe cada acción en `estado/agentes/issue-N.eventos.jsonl`, una línea JSON por
+  acción: `n` (número creciente, sigue aunque el coordinador se reinicie), `ts` y `hora`, `issue`, `papel`
+  (`autor`, `revisor` o `planificador`), `agente`, `tipo`, `archivo` (si lo hay) y `datos`. Tipos: `turno` y `fin`
+  (empieza y termina cada invocación del agente), `sesion`, `lee`, `edita` y `escribe` (con `datos.diff`: líneas
+  `-` quitadas, `+` añadidas, contexto y `@@`; si un Edit añade o quita el salto de línea final, la línea sin salto
+  va seguida de `\ Sin salto de línea al final`, como en git), `busca` (`patron`, `filtro`), `ejecuta` (`comando`), `piensa`,
+  `dice` (`texto`), `resultado`, `veredicto` (del revisor: `ronda`, `veredicto`, `hallazgos`, `riesgos`), `error`,
+  `aviso` (una línea de stderr) y `salida` (texto suelto, p. ej. de OpenCode).
+- **Un evento por acción.** Una racha de eventos `thinking_tokens` de Claude (uno por segundo) es un solo
+  «piensa». De Codex se recogen órdenes, mensajes, razonamiento y archivos cambiados; de OpenCode, cada línea.
+- **Sin secretos.** Todo el texto pasa por el mismo filtro de tokens que los logs antes de escribirse, y el panel
+  lo vuelve a filtrar al servirlo. El archivo se recorta (últimas 2000 líneas) al empezar la tarea si pasa de 2 MB.
+- **En directo, sin recargar.** `GET /api/proyecto/<nombre>/cocina/<N>/eventos` es un flujo SSE
+  (`text/event-stream`): al conectar envía los últimos 200 eventos (o, si el navegador reconecta con
+  `Last-Event-ID`, todos los posteriores, sin ese límite, para no perder ninguno) y `event: listo` con `{issue, en_curso, eventos}`; después, cada evento
+  nuevo según se escribe (`id:` = `n`), `event: estado` cuando la tarea entra o sale de curso y un latido cada
+  15 s. Cada conexión dura como mucho una hora; el navegador reconecta solo y no repite eventos.
+
 ## Vista Motores
 
 El botón **Motores** de la cabecera abre el diagrama del equipo, de izquierda a derecha como el

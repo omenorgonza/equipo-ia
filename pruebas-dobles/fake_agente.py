@@ -112,6 +112,9 @@ if "=== REVISIÓN ENTRE AGENTES" in prompt:
         marca.write_text("1")
         print("Error: usage limit reached for this model", file=sys.stderr)
         sys.exit(1)
+    if "PASO-A-PASO" in prompt:  # «Cocina abierta» (#64): el revisor también abre el archivo antes de opinar
+        evento({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": ruta}}]}}, f"Read {ruta}")
     if guion in ("edita", "intenta", "ilegible") and primera:
         marca.write_text("1")
         if guion == "ilegible":
@@ -189,9 +192,25 @@ if "PASO-A-PASO" in prompt:
     Path(ruta).parent.mkdir(parents=True, exist_ok=True)
     Path(ruta).write_text("# Progreso en directo\n")
     evento({"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Write", "input": {"file_path": ruta}}]}}, f"Write {ruta}")
+        {"type": "tool_use", "name": "Write", "input": {"file_path": ruta, "content": "# Progreso en directo\n"}}]}},
+        f"Write {ruta}")
     # Un token en la salida: el log en directo debe filtrarlo.
     print("[stderr-fake] usando ghp_" + "Q7" * 18 + " para nada", file=sys.stderr, flush=True)
+    _time.sleep(paso)
+    # «Cocina abierta» (#64): busca, edita de verdad (el Edit lleva old_string/new_string para el diff) y ejecuta
+    # una orden con el token falso, que no debe llegar a issue-N.eventos.jsonl.
+    evento({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Grep", "input": {"pattern": "Progreso", "path": "docs", "glob": "*.md"}}]}},
+        "Grep Progreso")
+    _time.sleep(paso)
+    viejo, nuevo = "# Progreso en directo", "# Progreso en vivo\n\nPaso a paso, en la cocina."
+    Path(ruta).write_text(Path(ruta).read_text().replace(viejo, nuevo))
+    evento({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Edit", "input": {"file_path": ruta, "old_string": viejo, "new_string": nuevo}}]}},
+        f"Edit {ruta}")
+    evento({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "git ls-remote https://x:ghp_" + "Q7" * 18 + "@example.invalid/r",
+                                                        "description": "comprueba el remoto"}}]}}, "Bash git ls-remote")
     _time.sleep(paso)
     evento({"type": "assistant", "message": {"content": [{"type": "text", "text": "Archivo escrito; repaso."}]}},
            "Archivo escrito; repaso.")

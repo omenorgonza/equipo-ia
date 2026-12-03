@@ -3041,6 +3041,46 @@ def check(cond, msg, detalle=""):
     global fallos
     print(("OK    " if cond else "FALLO ") + msg + ("" if cond else f" — {detalle}"))
     fallos += 0 if cond else 1
+# «Cocina abierta» (#64): un cliente HTTP del SSE se conecta cuando ya hay eventos (el agente está pensando) y sigue
+# leyendo sin reconectar: lo de antes de `event: listo` es el arranque; lo de después, lo nuevo según ocurre.
+import http.client, threading
+sse = {"inicial": [], "nuevos": [], "listo": None, "error": None, "tipo": None}
+def cliente_sse():
+    try:
+        evp = os.path.join("proyectos", "demo", "estado", "agentes", f"issue-{n}.eventos.jsonl")
+        fin = time.time() + 60
+        while time.time() < fin and not (os.path.exists(evp) and '"piensa"' in open(evp, encoding="utf-8").read()):
+            time.sleep(0.2)
+        c = http.client.HTTPConnection("127.0.0.1", int(os.environ["PUERTO"]), timeout=90)
+        c.request("GET", f"/api/proyecto/demo/cocina/{n}/eventos")
+        r = c.getresponse()
+        sse["tipo"] = r.getheader("Content-Type")
+        bloque, fin = {}, time.time() + 90
+        while time.time() < fin:
+            l = r.readline()
+            if not l:
+                break
+            l = l.decode("utf-8").rstrip("\r\n")
+            if l.startswith(":"):
+                continue
+            if l:
+                k, _, v = l.partition(":")
+                bloque[k] = v[1:] if v.startswith(" ") else v
+                continue
+            if "data" in bloque:
+                d = json.loads(bloque["data"])
+                if bloque.get("event") == "listo":
+                    sse["listo"] = d
+                elif "event" not in bloque:
+                    (sse["nuevos"] if sse["listo"] else sse["inicial"]).append(d)
+            bloque = {}
+            if any(e["tipo"] == "resultado" and e["papel"] == "autor" for e in sse["nuevos"]):
+                break
+        c.close()
+    except Exception as e:  # noqa: BLE001
+        sse["error"] = repr(e)
+hilo_sse = threading.Thread(target=cliente_sse, daemon=True)
+hilo_sse.start()
 pg = esperar(lambda: (lambda x: x if x and x["paso"] == "agente" else None)(prog(demo())))
 check(pg is not None, "/api/estado devuelve el progreso de la tarea en curso (paso agente)")
 if pg is None:
@@ -3111,6 +3151,22 @@ def atasco():
 r = esperar(atasco, 15)
 check(bool(r) and "posible atasco" in r[0]["texto"] and r[0]["nivel"] == "alta" and r[0].get("progreso"),
       "sin actividad > umbral: posible atasco en «Requiere tu atención»", r)
+hilo_sse.join(90)
+ini, nuevos = sse["inicial"], sse["nuevos"]
+tipos_ini, tipos_nuevos = [e["tipo"] for e in ini], [e["tipo"] for e in nuevos]
+check(not sse["error"] and (sse["tipo"] or "").startswith("text/event-stream") and sse["listo"]
+      and sse["listo"]["en_curso"] is True and sse["listo"]["eventos"] == len(ini),
+      "Cocina abierta: el SSE responde text/event-stream y marca el arranque con `event: listo` (tarea en curso)", sse)
+check("piensa" in tipos_ini and "turno" in tipos_ini and "edita" not in tipos_ini,
+      "Cocina abierta: al conectar, el SSE envía los últimos eventos (ya estaba pensando)", tipos_ini)
+check({"lee", "escribe", "busca", "edita", "ejecuta", "dice", "resultado"} <= set(tipos_nuevos),
+      "Cocina abierta: después llegan los eventos nuevos por la misma conexión, sin recargar", tipos_nuevos)
+ns = [e["n"] for e in ini + nuevos]
+check(ns == sorted(set(ns)), "Cocina abierta: eventos numerados, sin huecos de orden ni repetidos en el SSE", ns)
+ed = [e for e in nuevos if e["tipo"] == "edita"]
+check(ed and ed[0]["archivo"] == "docs/progreso.md" and "-# Progreso en directo" in ed[0]["datos"]["diff"]
+      and "+# Progreso en vivo" in ed[0]["datos"]["diff"] and "+Paso a paso, en la cocina." in ed[0]["datos"]["diff"],
+      "Cocina abierta: el Edit llega por el SSE con su diff (líneas quitadas y añadidas)", ed)
 sys.exit(fallos)
 PY
 wait "$UNAVEZ" || true
@@ -3136,6 +3192,150 @@ token_filtrado() {
 for _ in $(seq 1 20); do token_filtrado && break; sleep 0.5; done
 token_filtrado && ok "el token de la salida del agente se filtra en los logs" \
   || { grep -n "stderr" "$LOGP" | tail -5 || true; mal "token sin filtrar en los logs"; }
+
+# «Cocina abierta» (#64): issue-N.eventos.jsonl, una línea por acción, con archivo y datos, sin tokens; la revisión,
+# con papel «revisor» y su agente; y el SSE de una tarea que no está en curso lo dice sin errores.
+NP="$NP" PUERTO="$PUERTO" TOKF="$TOKF" python3 - <<'PY' || FALLOS=$((FALLOS + 1))
+import json, os, http.client
+n = int(os.environ["NP"]); fallos = 0
+def check(cond, msg, detalle=""):
+    global fallos
+    print(("OK    " if cond else "FALLO ") + msg + ("" if cond else f" — {str(detalle)[:1500]}"))
+    fallos += 0 if cond else 1
+ruta = os.path.join("proyectos", "demo", "estado", "agentes", f"issue-{n}.eventos.jsonl")
+crudo = open(ruta, encoding="utf-8").read() if os.path.exists(ruta) else ""
+evs = [json.loads(l) for l in crudo.splitlines() if l.strip()]
+check(evs and all({"n", "ts", "hora", "issue", "papel", "agente", "tipo", "datos"} <= set(e) and e["issue"] == n
+                  for e in evs) and [e["n"] for e in evs] == list(range(1, len(evs) + 1)),
+      "Cocina abierta: issue-N.eventos.jsonl con un evento JSON por línea (número, hora, papel, agente, tipo, datos)", evs[:3])
+autor = [e for e in evs if e["papel"] == "autor"]
+def de(tipo, lista=autor):
+    return [e for e in lista if e["tipo"] == tipo]
+check(len(de("piensa")) == 1 and len(de("lee")) == 1 and len(de("escribe")) == 1 and len(de("busca")) == 1
+      and len(de("edita")) == 1 and len(de("ejecuta")) == 1 and len(de("dice")) == 1 and len(de("resultado")) == 1
+      and all(e["agente"] == "claude" for e in autor),
+      "Cocina abierta: un evento por acción del autor (30 thinking_tokens = un solo «piensa»)", [e["tipo"] for e in autor])
+lee, esc, bus, edi = (de("lee") or [{}])[0], (de("escribe") or [{}])[0], (de("busca") or [{}])[0], (de("edita") or [{}])[0]
+check(lee.get("archivo") == "README.md" and esc.get("archivo") == "docs/progreso.md"
+      and esc.get("datos", {}).get("diff") == ["@@ -0,0 +1 @@", "+# Progreso en directo"]
+      and bus.get("archivo") == "docs" and bus.get("datos", {}).get("patron") == "Progreso"
+      and bus["datos"].get("filtro") == "*.md" and (de("dice") or [{}])[0].get("datos", {}).get("texto") == "Archivo escrito; repaso."
+      and (de("resultado") or [{}])[0].get("datos", {}).get("ok") is True,
+      "Cocina abierta: cada evento lleva su archivo y sus datos (lee, escribe, busca, dice, resultado)",
+      [lee, esc, bus])
+check(edi.get("archivo") == "docs/progreso.md"
+      and edi.get("datos", {}).get("diff") == ["@@ -1 +1,3 @@", "-# Progreso en directo", "+# Progreso en vivo", "+",
+                                               "+Paso a paso, en la cocina."],
+      "Cocina abierta: el Edit guarda el diff con la línea quitada y las añadidas", edi)
+tok = os.environ["TOKF"]
+check(tok not in crudo and "ghp_Q7…" in (de("ejecuta") or [{}])[0].get("datos", {}).get("comando", "")
+      and any("ghp_Q7…" in e["datos"].get("texto", "") for e in de("aviso")),
+      "Cocina abierta: sin tokens en los eventos (el token falso de la orden y de stderr sale filtrado)",
+      [e for e in evs if e["tipo"] in ("ejecuta", "aviso")])
+cfg = json.load(open("proyectos/demo/config.json"))
+esperado = ((cfg.get("revision") or {}).get("revisores") or {}).get("claude", "claude")
+rev = [e for e in evs if e["papel"] == "revisor"]
+ver = de("veredicto", rev)
+check(rev and all(e["agente"] == esperado for e in rev) and de("lee", rev) and de("resultado", rev) and ver
+      and all(v["datos"]["veredicto"] in ("aprobada", "cambios") and isinstance(v["datos"]["hallazgos"], list)
+              and v["datos"]["ronda"] >= 1 for v in ver)
+      and min(e["n"] for e in rev) > max(e["n"] for e in de("resultado")),
+      f"Cocina abierta: la revisión aparece después, con papel «revisor», su agente ({esperado}) y su veredicto",
+      [(e["papel"], e["agente"], e["tipo"]) for e in evs])
+# SSE de una tarea sin curso ni eventos: 200, `event: listo` con en_curso false y ningún evento, sin errores.
+c = http.client.HTTPConnection("127.0.0.1", int(os.environ["PUERTO"]), timeout=20)
+c.request("GET", "/api/proyecto/demo/cocina/987654/eventos")
+r = c.getresponse()
+lineas = []
+while True:
+    l = r.readline().decode("utf-8").rstrip("\r\n")
+    lineas.append(l)
+    if l.startswith("data:") and len(lineas) > 1 and lineas[-2] == "event: listo":
+        break
+c.close()
+listo = json.loads(lineas[-1][5:])
+check(r.status == 200 and listo == {"issue": 987654, "en_curso": False, "eventos": 0}
+      and not [l for l in lineas if l.startswith("id:")],
+      "Cocina abierta: sin tarea en curso, el SSE responde sin errores y lo dice (en_curso false, 0 eventos)", lineas)
+# La tarea ya terminada: el SSE devuelve sus últimos eventos y dice que no está en curso.
+c = http.client.HTTPConnection("127.0.0.1", int(os.environ["PUERTO"]), timeout=20)
+c.request("GET", f"/api/proyecto/demo/cocina/{n}/eventos", headers={"Last-Event-ID": str(len(evs) - 3)})
+r = c.getresponse()
+lineas = []
+while not (len(lineas) > 1 and lineas[-2] == "event: listo"):
+    lineas.append(r.readline().decode("utf-8").rstrip("\r\n"))
+c.close()
+check(json.loads(lineas[-1][5:])["en_curso"] is False
+      and [int(l[3:]) for l in lineas if l.startswith("id:")] == [len(evs) - 2, len(evs) - 1, len(evs)],
+      "Cocina abierta: al reconectar con Last-Event-ID solo llegan los eventos posteriores", lineas)
+c = http.client.HTTPConnection("127.0.0.1", int(os.environ["PUERTO"]), timeout=20)
+c.request("GET", "/api/proyecto/no-existe/cocina/1/eventos")
+check(c.getresponse().status == 404, "Cocina abierta: proyecto desconocido → 404")
+c.close()
+# Las funciones del coordinador, directamente: rachas de pensar, diff con líneas «++ »/«-- » de contenido, Codex,
+# OpenCode, stderr filtrado y numeración que sigue la del archivo aunque el coordinador se reinicie.
+import tempfile
+from pathlib import Path
+import coordinador as C
+d = Path(tempfile.mkdtemp())
+C.ESTADO, C.PROGRESO_PATH, C.AGENTES_LOGS = d, d / "progreso.json", d / "agentes"
+pensar = lambda k: [json.dumps({"type": "system", "subtype": "thinking_tokens", "tokens": i}) for i in range(k)]
+for l in [json.dumps({"type": "system", "subtype": "init", "model": "m"}), *pensar(5),
+          json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {
+              "file_path": "a.py", "old_string": "x = 1\n-- y\n", "new_string": "x = 2\n++ y\n"}}]}}), *pensar(3),
+          json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "uso " + tok}]}}),
+          json.dumps({"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "b.py", "kind": "update"}]}}),
+          "texto suelto de opencode"]:
+    C.cocina_linea(5, "autor", "claude", "out", l)
+C.cocina_linea(5, "autor", "claude", "err", "error con " + tok)
+C._cocina_seq.clear()  # como un coordinador recién arrancado
+C.cocina_registrar(5, "revisor", "codex", "veredicto", datos={"veredicto": "aprobada"})
+crudo = C.eventos_path(5).read_text(encoding="utf-8")
+evs = [json.loads(l) for l in crudo.splitlines()]
+check([e["tipo"] for e in evs] == ["sesion", "piensa", "edita", "piensa", "dice", "edita", "salida", "aviso", "veredicto"]
+      and evs[2]["datos"]["diff"] == ["@@ -1,2 +1,2 @@", "-x = 1", "--- y", "+x = 2", "+++ y"]
+      and evs[5]["archivo"] == "b.py" and evs[8]["papel"] == "revisor" and evs[8]["agente"] == "codex"
+      and [e["n"] for e in evs] == list(range(1, 10)) and tok not in crudo,
+      "Cocina abierta: eventos del coordinador (rachas de pensar, diff con «++ »/«-- », codex, opencode, stderr, numeración)",
+      evs)
+# Un Edit que solo añade (o quita) el salto de línea final también tiene diff.
+check(C.diff_lineas("contenido", "contenido\n") == ["@@ -1 +1 @@", "-contenido", C.SIN_SALTO_FINAL, "+contenido"]
+      and C.diff_lineas("contenido\n", "contenido") == ["@@ -1 +1 @@", "-contenido", "+contenido", C.SIN_SALTO_FINAL]
+      and C.diff_lineas("a", "b") == ["@@ -1 +1 @@", "-a", "+b"],
+      "Cocina abierta: un Edit que añade o quita el salto de línea final muestra el cambio",
+      [C.diff_lineas("contenido", "contenido\n"), C.diff_lineas("contenido\n", "contenido")])
+# La numeración sigue tras reiniciar aunque el último evento ocupe más de 64 KiB.
+grande = "x" * 1000
+C.cocina_registrar(6, "autor", "claude", "edita", "g.py", {"diff": ["+" + grande] * 150})
+check(C.eventos_path(6).stat().st_size > 65536, "Cocina abierta: el evento grande pasa de 64 KiB",
+      C.eventos_path(6).stat().st_size)
+C._cocina_seq.clear()
+C.cocina_registrar(6, "autor", "claude", "dice", datos={"texto": "sigo"})
+ns6 = [json.loads(l)["n"] for l in C.eventos_path(6).read_text(encoding="utf-8").splitlines()]
+check(ns6 == [1, 2], "Cocina abierta: tras reiniciar, la numeración sigue aunque el último evento pase de 64 KiB", ns6)
+# Reconexión con Last-Event-ID y más de 200 eventos pendientes: llegan todos, desde el siguiente al último recibido.
+import panel as P
+P.E.PROYECTOS = d / "proyectos"
+rp = P.eventos_cocina_path("x", 7)
+rp.parent.mkdir(parents=True)
+rp.write_text("".join(json.dumps({"n": i, "tipo": "dice", "datos": {}}) + "\n" for i in range(1, 251)), encoding="utf-8")
+class H:
+    headers = {"Last-Event-ID": "1"}
+    def __init__(self):
+        import io; self.wfile = io.BytesIO()
+    def send_response(self, *a): pass
+    def send_header(self, *a): pass
+    def end_headers(self): pass
+P.COCINA_MAX_S, P.cocina_en_curso = 0, lambda *a: False
+h = H(); P.servir_cocina(h, "x", 7)
+ids = [int(l[3:]) for l in h.wfile.getvalue().decode().splitlines() if l.startswith("id:")]
+check(ids == list(range(2, 251)), "Cocina abierta: al reconectar con Last-Event-ID llegan TODOS los pendientes (>200)",
+      ids[:5])
+h = H(); h.headers = {}; P.servir_cocina(h, "x", 7)
+ids = [int(l[3:]) for l in h.wfile.getvalue().decode().splitlines() if l.startswith("id:")]
+check(ids == list(range(51, 251)), "Cocina abierta: sin Last-Event-ID, al conectar solo los últimos 200", ids[:5])
+import sys; sys.exit(fallos)
+PY
 
 echo "== 5a bis. Vista «Motores»: quién trabaja, en qué papel y con qué carga (GET /api/motores)"
 cp proyectos/demo/config.json "$S.demo-config-motores-vista.bak"
@@ -3339,7 +3539,7 @@ h.join(10)
 assert vistos and vistos[0]["motor"] == "codex" and not vistos[0]["esperando_turno"], vistos
 e = leer(); assert e["motor"] is None and e["papel"] is None and not e["esperando_turno"], e
 PY
-python3 - <<'PY' && ok "HTML de la vista Motores bien anidado (nodos y diagrama con todos los campos pintados)" || mal "HTML de la vista Motores mal anidado"
+python3 - <<'PY' && ok "HTML de las vistas Motores y Cocina abierta bien anidado (nodos, diagrama y eventos con todos los campos pintados)" || mal "HTML de las vistas Motores o Cocina abierta mal anidado"
 import re
 from html.parser import HTMLParser
 VACIOS = {"br", "img", "input", "meta", "hr"}
@@ -3399,6 +3599,41 @@ assert not p.pila, p.pila
 assert len(p.nodos) == 4 and all(x == ["div"] for x in p.nodos), p.nodos  # cada nodo, hijo directo de su columna
 assert {"columna", "flechas", "vacio", "nodo"} <= p.clases, p.clases
 for x in ("trabajando", "esperando", ".flechas path.activa", 'id="motores-box"', "/api/motores", "alternarMotores()"):
+    assert x in h, x
+# «Cocina abierta» (#64): la fila de cada evento con cada uno de sus detalles pintado (diff, búsqueda, veredicto con
+# hallazgos…), todo bien anidado y el detalle como hijo directo de div.ev; y la sección fija, también.
+def plantillas(fn):
+    """Todas las plantillas que devuelve la función (una por cada `return …\``)."""
+    cuerpo = re.search(r"function " + fn + r"\([^)]*\) \{(.*?)\n\}", h, re.S).group(1)
+    salida, i = [], 0
+    while (i := cuerpo.find("return ", i)) >= 0:
+        fin_linea = cuerpo.find("\n", i)
+        j = cuerpo.find("`", i)
+        if 0 <= j < (fin_linea if fin_linea >= 0 else len(cuerpo)):
+            salida.append(leer_plantilla(cuerpo, j)[0])
+        i += 7
+    return salida
+class Q(P):
+    def __init__(s): super().__init__(); s.det = []
+    def handle_starttag(s, t, a):
+        if t not in VACIOS and (dict(a).get("class") or "").split()[:1] in (["det"], ["diff"]) or t == "ul":
+            s.det.append([x for x, _ in s.pila])
+        super().handle_starttag(t, a)
+diff = plantillas("htmlDiff")
+detalles = plantillas("detalleCocina")
+fila = plantillas("htmlEventoCocina")
+assert len(diff) == 1 and len(fila) == 1 and len(detalles) >= 9, (len(diff), len(fila), len(detalles))
+assert "${detalleCocina(e.tipo, d)}" in fila[0], fila
+for det in detalles + diff:
+    p = Q(); p.feed(con_todo(fila[0], {"detalleCocina(": det})); p.close()
+    assert not p.pila, (p.pila, det)
+    assert p.det and all(x == ["div"] for x in p.det), (p.det, det)  # cada detalle, hijo directo de div.ev
+    assert {"ev", "hora", "papel", "que", "arch"} <= p.clases, p.clases
+seccion = re.search(r'<section id="cocina-box" hidden>.*?\n  </section>', h, re.S).group(0)
+p = P(); p.feed(seccion); p.close()
+assert not p.pila and {"cocina", "cab", "eventos", "vacio", "hint"} <= p.clases, (p.pila, p.clases)
+for x in ('id="cocina-sel"', 'id="cocina-eventos"', "alternarCocina()", "new EventSource(", "/cocina/${n}/eventos",
+          '"listo"', '"estado"', "No hay ninguna tarea en curso", "abrirCocina('${p.nombre}', ${pg.numero})"):
     assert x in h, x
 PY
 kill $PANEL 2>/dev/null || true

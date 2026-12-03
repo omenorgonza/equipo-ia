@@ -475,6 +475,110 @@ def log_progreso(nombre: str, numero: int) -> dict:
     return {"numero": numero, "log": texto, "progreso": prog, "en_curso": prog is not None, "linea_viva": viva}
 
 
+# --------------------------------------------------------------------------- «Cocina abierta» (#64)
+# estado/agentes/issue-N.eventos.jsonl (lo escribe el coordinador, una línea por acción del agente) servido por SSE:
+# al conectar, los últimos COCINA_INICIAL eventos (o TODOS los posteriores a Last-Event-ID) y `event: listo`; después, cada
+# evento nuevo según se escribe, `event: estado` cuando la tarea entra o sale de curso y un latido cada 15 s.
+
+COCINA_INICIAL = 200
+COCINA_SONDEO_S = 0.4
+COCINA_MAX_S = 3600       # una conexión dura como mucho esto; el navegador reconecta solo (Last-Event-ID)
+
+
+def eventos_cocina_path(nombre: str, numero: int) -> Path:
+    return E.PROYECTOS / nombre / "estado" / "agentes" / f"issue-{numero}.eventos.jsonl"
+
+
+def _evento_cocina(linea: bytes) -> dict | None:
+    try:
+        ev = json.loads(linea.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    if not isinstance(ev, dict) or not isinstance(ev.get("n"), int):
+        return None
+    return C._redactar_todo(ev)  # se vuelve a filtrar, por si acaso
+
+
+def leer_eventos_cocina(nombre: str, numero: int, desde: int = 0,
+                        ultimos: int | None = COCINA_INICIAL) -> tuple[list[dict], int]:
+    """Eventos con n > desde (como mucho los `ultimos`; todos si es None) y la posición (bytes) hasta la que se ha
+    leído."""
+    p = eventos_cocina_path(nombre, numero)
+    try:
+        datos = p.read_bytes()
+    except OSError:
+        return [], 0
+    fin = datos.rfind(b"\n") + 1  # una línea a medio escribir se queda para la siguiente lectura
+    evs = [e for e in (_evento_cocina(l) for l in datos[:fin].splitlines() if l.strip()) if e and e["n"] > desde]
+    return (evs if ultimos is None else evs[-ultimos:]), fin
+
+
+def cocina_en_curso(nombre: str, numero: int) -> bool:
+    return str(numero) in leer_progreso(nombre)
+
+
+def _sse(evento: str | None, datos, ident: int | None = None) -> bytes:
+    cab = (f"id: {ident}\n" if ident is not None else "") + (f"event: {evento}\n" if evento else "")
+    return (cab + "data: " + json.dumps(datos, ensure_ascii=False) + "\n\n").encode("utf-8")
+
+
+def servir_cocina(h: "Manejador", nombre: str, numero: int) -> None:
+    try:
+        desde = int(h.headers.get("Last-Event-ID") or 0)
+    except ValueError:
+        desde = 0
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream; charset=utf-8")
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("X-Accel-Buffering", "no")
+    h.end_headers()
+    p = eventos_cocina_path(nombre, numero)
+    try:
+        # Al reconectar (Last-Event-ID) se envían TODOS los pendientes, sin el límite inicial: la posición avanza hasta
+        # el final del archivo y lo que se recortara aquí ya no llegaría después.
+        evs, pos = leer_eventos_cocina(nombre, numero, desde, None if desde > 0 else COCINA_INICIAL)
+        h.wfile.write(b"retry: 3000\n\n")
+        for e in evs:
+            h.wfile.write(_sse(None, e, e["n"]))
+        ultimo = evs[-1]["n"] if evs else desde
+        en_curso = cocina_en_curso(nombre, numero)
+        h.wfile.write(_sse("listo", {"issue": numero, "en_curso": en_curso, "eventos": len(evs)}))
+        h.wfile.flush()
+        inicio = latido = comprobado = time.time()
+        while time.time() - inicio < COCINA_MAX_S:
+            time.sleep(COCINA_SONDEO_S)
+            try:
+                tam = p.stat().st_size
+            except OSError:
+                tam = 0
+            if tam < pos:  # el coordinador recortó el archivo: se relee y se sigue por el número de evento
+                pos = 0
+            if tam > pos:
+                with open(p, "rb") as fh:
+                    fh.seek(pos)
+                    trozo = fh.read(tam - pos)
+                fin = trozo.rfind(b"\n") + 1
+                pos += fin
+                for l in trozo[:fin].splitlines():
+                    e = _evento_cocina(l) if l.strip() else None
+                    if e and e["n"] > ultimo:
+                        ultimo = e["n"]
+                        h.wfile.write(_sse(None, e, e["n"]))
+            ahora = time.time()
+            if ahora - comprobado >= 2:
+                comprobado = ahora
+                ahora_curso = cocina_en_curso(nombre, numero)
+                if ahora_curso != en_curso:
+                    en_curso = ahora_curso
+                    h.wfile.write(_sse("estado", {"issue": numero, "en_curso": en_curso}))
+            if ahora - latido >= 15:
+                latido = ahora
+                h.wfile.write(b": latido\n\n")
+            h.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass  # el navegador cerró la vista
+
+
 def siguiente_json(rec: dict) -> dict:
     """Recomendación de T.recomendar → JSON para el banner «¿Qué hago ahora?» (sin las claves tupla)."""
     if not rec:
@@ -1021,6 +1125,9 @@ class Manejador(BaseHTTPRequestHandler):
         m = re.match(r"^/api/proyecto/([a-z0-9-]+)/progreso/(\d{1,9})$", ruta)
         if m and m.group(1) in E.proyectos():
             return self._json(log_progreso(m.group(1), int(m.group(2))))
+        m = re.match(r"^/api/proyecto/([a-z0-9-]+)/cocina/(\d{1,9})/eventos$", ruta)
+        if m and m.group(1) in E.proyectos():
+            return servir_cocina(self, m.group(1), int(m.group(2)))
         self._json({"error": "no encontrado"}, 404)
 
     def do_POST(self):
