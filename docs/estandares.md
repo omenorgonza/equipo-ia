@@ -6,42 +6,52 @@ Este documento describe cómo configurar y utilizar los estándares de desarroll
 
 ## Cómo elegir un perfil y lanzar `estandares init`
 
-Para configurar los estándares de un proyecto, primero debes elegir el perfil adecuado utilizando el flag `--perfil` (por ejemplo, `python`). Una vez elegido el perfil, ejecuta el siguiente comando en tu `git worktree`:
+Para configurar los estándares de un proyecto, primero debes elegir el perfil adecuado de la carpeta `plantillas/estandares/`.
 
-```bash
-python3 equipo.py estandares init --perfil python
-```
+El comando `estandares init` no crea simplemente una carpeta local, sino que realiza las siguientes acciones:
+1. Clona el repositorio del proyecto en un directorio temporal.
+2. Crea una nueva rama llamada `equipo-ia/estandares-<perfil>`.
+3. Abre una Pull Request (PR) que añade la carpeta de estándares a la rama por defecto.
 
-Este comando inicializará la configuración de estándares basada en el perfil seleccionado.
+**Importante**:
+- El comando fallará si la carpeta de estándares ya existe en el proyecto.
+- Si hay más de un proyecto configurado, es obligatorio usar el flag `--proyecto`.
+- Puedes ejecutarlo de la siguiente forma:
+  ```bash
+  python3 equipo.py <proyecto> estandares init --perfil <perfil>
+  ```
 
 ## Editar o añadir reglas
 
-Las reglas se definen con un ID único para poder referenciarlas y rastrearlas. Para añadir una nueva regla o editar una existente, debes incluir su ID correspondiente en la configuración.
+Las reglas se definen con un ID único para poder referenciarlas y rastrearlas. Para añadir una nueva regla o editar una existente, debes incluir su ID correspondiente en el archivo de estándares del perfil.
 
 ### Ejemplo con NOM-02
 
-Una regla de estándar puede verse así:
+En el perfil `python`, una regla puede definirse de la siguiente manera:
 
-```yaml
-NOM-02:
-  description: "Asegurar que el código sigue los principios SOLID."
-  bloquea: true
-```
+## NOM-02
+NOM-02 trata de nombrar las clases en CapWords, no de SOLID.
+
+bloquea:
+- NOM-02
 
 ## Reglas de bloqueo (`bloquea:`)
 
-Cada regla puede tener un campo opcional llamado `bloquea:`. 
+Cada regla puede incluir una sección de bloqueo.
 
-- Si `bloquea: true`, el agente se detendrá y no podrá continuar con la tarea si la regla no se cumple.
-- Si `bloquea: false` (o si no está presente), el agente podrá informar sobre la infracción pero continuará con su trabajo.
+- Si una regla está en la sección `bloquea:`, la revisión del agente fallará si la regla no se cumple. Las demás reglas son orientativas y sirven como guía para el agente durante el desarrollo.
 
 Decide incluir una regla en `bloquea:` cuando se trate de una norma crítica de seguridad, arquitectura o un requisito funcional obligatorio que no puede ser ignorado.
 
 ## Qué se genera en el worktree y qué ve el revisor
 
-Al ejecutar `estandares init`, se genera una carpeta de estándares en el `git worktree` actual (en `.equipo-ia/estandares/`). Esta carpeta contiene todas las reglas y perfiles configurados.
+Al lanzar `estandares init`, el sistema prepara la infraestructura de estándares a través de una PR (que debe ser fusionada).
 
-Cuando un agente trabaja en una tarea, lee estas reglas para guiar su desarrollo. El revisor podrá ver estos estándares en la Pull Request, lo que permite validar que el desarrollo cumple con las normativas acordadas para el proyecto.
+Durante la ejecución de una tarea:
+- Se generan en el `git worktree` las skills `estandares-proyecto` tanto para Claude como para OpenCode (excluyendo aquellas en `info/exclude`).
+- Se añade una sección especial al final de `AGENTS.md`, la cual se elimina automáticamente al terminar cada invocación.
+- **Nada** de lo anterior (ni las skills ni la sección en `AGENTS.md`) se añade al commit o a la Pull Request.
+- El revisor recibe las mismas skills que el agente cuando este es invocado, permitiéndole validar el cumplimiento de los estándares.
 
 ## Funcionamiento por defecto
 
