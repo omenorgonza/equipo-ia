@@ -47,6 +47,7 @@ Toda la documentación vive en [`docs/`](docs/README.md):
 - [Mantenimiento](docs/mantenimiento.md): workflows de Actions, versiones, seguridad, normativa, deuda, despliegue y PRO.
 - [Agentes y lecciones](docs/agentes-y-lecciones.md): perfiles, revisión entre agentes, escalado, motores del
   equipo, lecciones y skills.
+- [Estándares](docs/estandares.md): perfiles de proyecto, reglas y bloqueos.
 - [Arquitectura](docs/arquitectura.md): piezas, pasos del coordinador y diagrama del flujo Backlog → PRO.
 - [Limitaciones](docs/limitaciones.md): limitaciones conocidas y problemas resueltos.
 
