@@ -1432,7 +1432,8 @@ def actualizar_siguiente(cfg: dict) -> dict | None:
         log(f"Siguiente paso: no pude actualizarlo ({str(e)[:200]})")
         return None
     if rec.get("error_prs"):
-        log(f"Siguiente paso: sin las PR abiertas solo escribo el distintivo de To Do ({rec['error_prs'][:200]})")
+        hecho = "solo escribo el distintivo de To Do" if rec.get("escritas") is not None else "no escribo Siguiente"
+        log(f"Siguiente paso: sin las PR abiertas {hecho} ({rec['error_prs'][:200]})")
     texto = rec["resumen"] + (f" · {rec['escritas']} tarjeta(s) actualizada(s)" if rec.get("escritas") else "")
     if rec.get("escritas") or _ultimo_siguiente.get(cfg["repo"]) != rec["resumen"]:
         log(texto)
@@ -3365,12 +3366,18 @@ class Procesador:
                 continue
             try:
                 pr = json.loads(self.gh.run("pr", "view", str(f["pr_numero"]), "--repo", self.repo,
-                                            "--json", "state,mergedAt") or "{}")
+                                            "--json", "state,mergedAt,files,url") or "{}")
             except RuntimeError as e:
                 log(f"#{f['issue']}: no pude ver la PR #{f['pr_numero']} ({_corto(str(e), 160)})")
                 continue
             if pr.get("state") == "OPEN":
-                continue  # la lista de PR abiertas no la trajo (límite, retraso de GitHub): se mira en otra vuelta
+                # La lista de PR abiertas no la trajo (límite, retraso de GitHub), pero sigue abierta: ocupa sus
+                # archivos igual, para que una tarjeta que los comparte no salga de la cola antes de integrarla.
+                prs[(self.repo.lower(), f["issue"])] = {
+                    "pr": f["pr_numero"], "url": pr.get("url"), "ci": "pendiente", "borrador": False,
+                    "conflicto": False, "omitida": True,
+                    "archivos": [a["path"] for a in pr.get("files") or [] if a and a.get("path")]}
+                continue
             t["integrada"] = bool(pr.get("mergedAt")) or pr.get("state") == "MERGED"
             t["pr_cerrada"] = True
             if t["integrada"]:
@@ -3444,6 +3451,9 @@ class Procesador:
             al_dia = ejecutar(self.cfg["git_bin"] + ["merge-base", "--is-ancestor", f"origin/{base}", f"origin/{rama}"],
                               cwd=self.git.clon, timeout=120)
             if al_dia.returncode == 0:
+                if previo.get("solicitado"):  # la solicitud aceptada en una vuelta anterior ya se ha aplicado
+                    log(f"#{n}: la PR #{pr} ya contiene {base}: «Update branch» aplicado")
+                    resumen.setdefault("prs_actualizadas", []).append(n)
                 pendiente(n, None)
                 continue
             r = ejecutar(self.cfg["git_bin"] + ["-c", "core.quotepath=false", "merge-tree", "--write-tree",
@@ -3452,20 +3462,24 @@ class Procesador:
             archivos = [l.strip() for l in (r.stdout or "").splitlines()[1:] if l.strip()] if r.returncode == 1 else []
             if r.returncode != 1:
                 intentos = int(previo.get("intentos") or 0) + 1
+                if previo.get("solicitado") and intentos > MAX_INTENTOS_AL_DIA:
+                    # La última solicitud aceptada tampoco se aplicó (lo acaba de comprobar `merge-base` tras el
+                    # fetch): se deja de insistir y se avisa a Óscar.
+                    log(f"#{n}: la PR #{pr} sigue sin {base} tras {intentos - 1} solicitudes aceptadas; "
+                        "pulsa «Update branch» en la PR")
+                    resumen.setdefault("prs_sin_actualizar", []).append(n)
+                    pendiente(n, None)
+                    continue
                 try:
                     self.gh.run("api", "-X", "PUT", f"repos/{self.repo}/pulls/{pr}/update-branch")
                     # GitHub solo acepta la solicitud (202): la actualización es asíncrona y puede no aplicarse.
                     # El reintento se conserva hasta que la próxima vuelta vea la base dentro de la rama (arriba,
-                    # `merge-base --is-ancestor` tras el fetch); si nunca entra, se avisa tras MAX_INTENTOS_AL_DIA.
+                    # `merge-base --is-ancestor` tras el fetch): solo entonces cuenta en `prs_actualizadas`. También
+                    # la última solicitud se comprueba antes de olvidarla (y de avisar si no se aplicó).
                     log(f"#{n}: pedido «Update branch» de la PR #{pr} con {base} tras integrar {tras}; "
                         "compruebo en la próxima vuelta que se ha aplicado (la CI vuelve a correr)")
-                    resumen.setdefault("prs_actualizadas", []).append(n)
-                    if intentos >= MAX_INTENTOS_AL_DIA:
-                        log(f"#{n}: la PR #{pr} sigue sin {base} tras {intentos} solicitudes; si no se actualiza, "
-                            "pulsa «Update branch» en la PR")
-                        pendiente(n, None)
-                    else:
-                        pendiente(n, {"tras": previo.get("tras") or tras, "intentos": intentos, "solicitado": True})
+                    resumen.setdefault("prs_actualizacion_pedida", []).append(n)
+                    pendiente(n, {"tras": previo.get("tras") or tras, "intentos": intentos, "solicitado": True})
                     continue
                 except (RuntimeError, Transitorio) as e:
                     if "conflict" not in str(e).lower():  # red, permisos, rama protegida…: aviso, sin bloquear la tarea
@@ -4209,13 +4223,20 @@ class Procesador:
                                 raise
                 else:
                     self.git.run("worktree", "add", "-b", rama, str(wt), commit)
+            # Una sola escritura: commit base, paso completado y `tras_solape` consumida. Si se retirara la marca
+            # antes de registrar el paso, una caída entre ambas dejaría un worktree válido que la recuperación
+            # rechazaría por falta de un registro coherente (o lo rehará desde la base vieja).
             t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
             t_reg.pop("tras_solape", None)  # ya consumida: el commit base real queda en el registro
-            actualizar(con, self.repo, numero, rama_base=base, commit_base=commit, tiempos=json.dumps(t_reg))
+            t_reg["worktree"] = round(time.time() - t0, 1)
+            actualizar(con, self.repo, numero, rama_base=base, commit_base=commit, paso="worktree",
+                       tiempos=json.dumps(t_reg))
+            # (invocar_agente vuelve a instalarlos antes de cada ejecución, así que una caída aquí no los pierde)
             if instalar_estandares(self.cfg, wt):  # skills y AGENTS.md, fuera del commit (#96)
                 log(f"#{numero}: estándares del proyecto instalados como skills en {wt}")
-            self._marcar(con, numero, "worktree", t0)
             log(f"#{numero}: worktree {wt} rama {rama} base {commit[:10]}")
+            if self.detener_tras == "worktree":
+                raise DetenerTrasPaso("worktree")
         f = obtener(con, self.repo, numero)
         base, commit = f["rama_base"], f["commit_base"]
 
@@ -5694,7 +5715,9 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     if respetar:
         prs = proc.prs_abiertas()
         if prs is not None and proc.al_integrar(con, prs, resumen):
-            prs = proc.prs_abiertas()  # las PR bloqueadas por conflictos siguen abiertas: cuentan igual
+            nuevas = proc.prs_abiertas()  # las PR bloqueadas por conflictos siguen abiertas: cuentan igual
+            # las que el listado omitió y `pr view` confirmó abiertas siguen ocupando sus archivos
+            prs = None if nuevas is None else {**{k: v for k, v in prs.items() if v.get("omitida")}, **nuevas}
 
     # a) tareas huérfanas del registro (caída tras reservar) y reanudaciones pedidas a mano
     for f in con.execute("SELECT * FROM tareas WHERE repo=? AND estado IN ('en_curso','pendiente')", (cfg["repo"],)):
