@@ -2,8 +2,10 @@
 
 ## TS-01
 
-Mantén `"strict": true` en `tsconfig.json`. El proyecto debe compilar
-con `tsc --noEmit --strict` sin errores.
+Mantén `"strict": true` en `tsconfig.json` y no desactives ninguna opción
+estricta (`noImplicitAny`, `strictNullChecks`…). El proyecto debe compilar
+sin errores con el comprobador `tipos` (`tsc --noEmit --strict` más cada
+opción estricta explícita).
 
 ## TS-02
 

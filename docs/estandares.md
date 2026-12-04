@@ -86,7 +86,7 @@ una sección «Comprobadores sugeridos (no activados)» con las claves de
 | `symfony-hexagonal` | `deptrac` | `vendor/bin/deptrac analyse --no-progress` |
 | `symfony-hexagonal` | `psr4` | `composer dump-autoload --optimize --strict-psr` |
 | `react-ts` | `eslint` | `node_modules/.bin/eslint src` |
-| `react-ts` | `tipos` | `node_modules/.bin/tsc --noEmit --strict` (fuerza `strict` aunque `tsconfig.json` lo desactive: `TS-01`) |
+| `react-ts` | `tipos` | `node_modules/.bin/tsc --noEmit --strict --noImplicitAny --noImplicitThis --strictNullChecks --strictFunctionTypes --strictBindCallApply --strictPropertyInitialization --useUnknownInCatchVariables --alwaysStrict` (fuerza cada opción estricta aunque `tsconfig.json` la desactive: `TS-01`) |
 
 Para activarlos:
 
@@ -100,8 +100,14 @@ Para activarlos:
    [CI y pruebas](ci-y-pruebas.md)) o, en proyectos con CI propia, como
    pasos del workflow del proyecto, para que la CI las ejecute en cada PR.
 
-En proyectos Vite con `tsconfig` por referencias, ajusta `tipos` a
-`["node_modules/.bin/tsc", "-p", "tsconfig.app.json", "--noEmit", "--strict"]`.
+`--strict` solo fija el valor por defecto de las opciones estrictas: un
+`"noImplicitAny": false` en `tsconfig.json` seguiría ganando. Por eso el
+comando repite cada opción (`--noImplicitAny`, `--strictNullChecks`…), que
+en la línea de comandos sí prevalece sobre `tsconfig.json`.
+
+En proyectos Vite con `tsconfig` por referencias, añade `"-p",
+"tsconfig.app.json"` tras `node_modules/.bin/tsc` en `tipos`, conservando
+todas las opciones estrictas del perfil.
 
 ### Crear un perfil con opciones o comprobadores
 

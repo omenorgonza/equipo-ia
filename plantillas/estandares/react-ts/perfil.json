@@ -2,7 +2,9 @@
   "descripcion": "React con TypeScript en capas (domain, application, infrastructure, ui, app)",
   "pruebas": {
     "eslint": ["node_modules/.bin/eslint", "src"],
-    "tipos": ["node_modules/.bin/tsc", "--noEmit", "--strict"]
+    "tipos": ["node_modules/.bin/tsc", "--noEmit", "--strict", "--noImplicitAny", "--noImplicitThis",
+              "--strictNullChecks", "--strictFunctionTypes", "--strictBindCallApply",
+              "--strictPropertyInitialization", "--useUnknownInCatchVariables", "--alwaysStrict"]
   },
   "equivalentes": {
     "eslint.config.mjs": ["eslint.config.js", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts",

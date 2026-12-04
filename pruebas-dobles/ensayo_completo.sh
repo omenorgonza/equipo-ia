@@ -4719,7 +4719,12 @@ else:
         assert f'"{regla}"' in eslint, regla
     for nombre in ("fetch", "localStorage"):
         assert f'"{nombre}"' in eslint, nombre
-    assert sugeridas["tipos"][-1] == "--strict", sugeridas
+    # --strict solo fija valores por defecto: cada opción estricta va explícita para que un
+    # "noImplicitAny": false (u otra) en tsconfig.json no la desactive.
+    for opcion in ("--strict", "--noImplicitAny", "--noImplicitThis", "--strictNullChecks",
+                   "--strictFunctionTypes", "--strictBindCallApply", "--strictPropertyInitialization",
+                   "--useUnknownInCatchVariables", "--alwaysStrict"):
+        assert opcion in sugeridas["tipos"], (opcion, sugeridas)
 PY
   else
     cat "$S.estandares-$perfil-$modo.log"; mal "apertura de la PR del perfil $perfil ($modo)"

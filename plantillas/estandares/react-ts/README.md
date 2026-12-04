@@ -20,9 +20,12 @@ reúne los IDs cuya infracción bloquea la revisión.
 - `eslint.config.mjs` (raíz del repositorio): capas con
   `eslint-plugin-boundaries` (ARQ-01, ARQ-02, ARQ-04), `any` prohibido
   (TS-02) y reglas de hooks (REA-02).
-- `tsc --noEmit --strict`: tipos con `strict` (TS-01). La opción
-  `--strict` de la línea de comandos prevalece sobre `tsconfig.json`,
-  así que el comprobador falla aunque alguien desactive `strict`.
+- `tsc --noEmit --strict --noImplicitAny …`: tipos con `strict` (TS-01).
+  `--strict` solo fija el valor por defecto de las opciones estrictas, así
+  que el comando repite cada una (`--noImplicitAny`, `--strictNullChecks`,
+  `--strictFunctionTypes`…). En la línea de comandos prevalecen sobre
+  `tsconfig.json`: el comprobador falla aunque alguien desactive `strict`
+  o una opción concreta como `noImplicitAny`.
 
 Se activan al añadir sus claves a `pruebas` del `config.json` del
 equipo; esta carpeta no los ejecuta por sí sola.
