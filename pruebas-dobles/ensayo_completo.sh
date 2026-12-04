@@ -4602,6 +4602,97 @@ else
   cat "$S.perfil.log"; mal "diagnóstico de perfil inexistente"
 fi
 
+# #74: opciones de perfil validadas antes de clonar (valor no permitido, clave inexistente, perfil sin opciones).
+for caso in "symfony-hexagonal caso_uso=Servicio Valores:.*Handler" "symfony-hexagonal nivel=9 Opciones:.*caso_uso" \
+            "python idioma=es Opciones:.*(ninguna)"; do
+  read -r o_perfil o_opcion o_patron <<< "$caso"
+  if python3 equipo.py estandares init --perfil "$o_perfil" --opcion "$o_opcion" --proyecto demo > "$S.opcion.log" 2>&1; then
+    mal "aceptó la opción inválida $o_opcion en $o_perfil"
+  elif grep -q -- "$o_patron" "$S.opcion.log" && ! grep -q "PR de estándares" "$S.opcion.log"; then
+    ok "opción inválida $o_opcion en $o_perfil rechazada sin abrir PR"
+  else
+    cat "$S.opcion.log"; mal "diagnóstico de la opción $o_opcion en $o_perfil"
+  fi
+done
+
+# #74: react-ts con un eslint.config.js previo en main: ni se toca ni se añade el del perfil, que va aparte.
+TMP_ESLINT=$(mktemp -d)
+git clone -q "$FAKE_GH_REMOTOS/demo-app.git" "$TMP_ESLINT/r" \
+  && printf 'export default [];\n' > "$TMP_ESLINT/r/eslint.config.js" \
+  && git -C "$TMP_ESLINT/r" add eslint.config.js && git -C "$TMP_ESLINT/r" commit -qm "eslint propio" \
+  && git -C "$TMP_ESLINT/r" push -q origin HEAD || mal "preparar un eslint.config.js propio en demo-app"
+rm -rf "$TMP_ESLINT"
+
+for perfil in symfony-hexagonal react-ts; do
+  if [ "$perfil" = symfony-hexagonal ]; then
+    opciones=(--opcion idioma=es --opcion caso_uso=Handler)
+  else
+    opciones=()
+  fi
+  if python3 equipo.py estandares init --perfil "$perfil" ${opciones[@]+"${opciones[@]}"} --proyecto demo > "$S.estandares-$perfil.log" 2>&1; then
+    python3 - "$FAKE_GH_REMOTOS/demo-app.git" "$S.estandares-$perfil.log" "$perfil" <<'PY' \
+      && ok "PR del perfil $perfil: reglas con ID, opciones, comprobadores y pruebas sugeridas" \
+      || mal "PR del perfil $perfil incompleta"
+import json, os, re, subprocess, sys
+from pathlib import Path
+
+remoto, salida, perfil = sys.argv[1:]
+estado = json.loads(Path(os.environ["FAKE_GH_STATE"]).read_text(encoding="utf-8"))
+urls = set(re.findall(r"^PR de estándares: (\S+)$", Path(salida).read_text(encoding="utf-8"), re.M))
+prs = [p for p in estado["prs"] if p["repo"] == "oscar/demo-app" and p["state"] == "OPEN" and p["url"] in urls]
+assert len(prs) == 1, prs
+pr = prs[0]
+assert pr["head"] == f"equipo-ia/estandares-{perfil}", pr
+git = ["git", "-C", remoto]
+archivos = set(subprocess.check_output(git + ["diff", "--name-only", pr["base"], pr["head"]], text=True).split())
+ver = lambda a: subprocess.check_output(git + ["show", f"{pr['head']}:{a}"], text=True)
+meta = json.loads(Path(f"plantillas/estandares/{perfil}/perfil.json").read_text(encoding="utf-8"))
+reglas = {a for a in archivos if a.startswith(".equipo-ia/estandares/") and a.endswith(".md")}
+assert ".equipo-ia/estandares/perfil.json" not in archivos and not any("/raiz/" in a for a in archivos), archivos
+ids, bloquea = set(), set()
+for a in reglas:
+    texto = ver(a)
+    assert "{{" not in texto, (a, texto)  # todas las opciones aplicadas
+    ids.update(re.findall(r"^## ([A-Z]+-\d{2})$", texto, re.M))
+    if "\nbloquea:\n" in texto:
+        bloquea.update(re.findall(r"^- ([A-Z]+-\d{2})$", texto.split("\nbloquea:\n", 1)[1], re.M))
+assert {"ARQ-01", "SOL-03"} <= ids and bloquea and bloquea <= ids, (ids, bloquea)
+cuerpo = pr["body"]
+# Las claves de `pruebas` se sugieren en la PR, sin activarse: config.json del laboratorio no las tiene.
+sugeridas = json.loads(re.search(r"```json\n(.*?)\n```", cuerpo, re.S).group(1))["pruebas"]
+assert sugeridas == meta["pruebas"] and "no activa" in cuerpo, cuerpo
+for ruta in (Path("config.json"), Path("proyectos/demo/config.json")):
+    config = json.loads(ruta.read_text(encoding="utf-8")) if ruta.is_file() else {}
+    assert not set(meta["pruebas"]) & set(config.get("pruebas") or {}), (ruta, config.get("pruebas"))
+if perfil == "symfony-hexagonal":
+    estilo = ver(".equipo-ia/estandares/estilo.md")
+    assert "`CrearPedidoHandler` y `CrearPedidoCommand`" in estilo and "en español" in estilo, estilo
+    assert "`idioma=es`" in cuerpo and "`caso_uso=Handler`" in cuerpo, cuerpo
+    assert {"deptrac.yaml", "phpstan.dist.neon"} <= archivos, archivos
+    deptrac = ver("deptrac.yaml")
+    capas = re.findall(r"^    - name: (\w+)$", deptrac, re.M)
+    assert capas == ["Domain", "Application", "Infrastructure", "Framework"], capas
+    reglas_dep = deptrac.split("  ruleset:\n", 1)[1]
+    assert re.search(r"^    Domain: ~$", reglas_dep, re.M), reglas_dep
+    permitidas = {c: re.findall(r"^      - (\w+)$", b, re.M)
+                  for c, b in re.findall(r"^    (\w+):\n((?:      - \w+\n)+)", reglas_dep, re.M)}
+    assert permitidas == {"Application": ["Domain"], "Infrastructure": ["Domain", "Application", "Framework"]}, permitidas
+    assert "Handler" in deptrac and "{{" not in deptrac, deptrac
+else:
+    # main ya tiene un eslint.config.js (variante equivalente): ni se toca ni se añade el .mjs, que ESLint
+    # preferiría; la versión del perfil queda aparte, con sus capas.
+    assert not {"eslint.config.js", "eslint.config.mjs"} & archivos, archivos
+    eslint = ver(".equipo-ia/estandares/comprobadores/eslint.config.mjs")
+    for capa in ("domain", "application", "infrastructure", "ui", "app"):
+        assert re.search(rf"^  {capa}: \[", eslint, re.M), capa
+    assert "boundaries/element-types" in eslint and "boundaries/external" in eslint, eslint
+    assert "- `eslint.config.mjs`" in cuerpo and "no se han tocado" in cuerpo, cuerpo
+PY
+  else
+    cat "$S.estandares-$perfil.log"; mal "apertura de la PR del perfil $perfil"
+  fi
+done
+
 if python3 equipo.py estandares init --perfil python --proyecto demo > "$S.estandares.log" 2>&1; then
   python3 - "$FAKE_GH_REMOTOS/demo-app.git" "$S.estandares.log" <<'PY' \
     && ok "PR abierta con los archivos y reglas del perfil Python" || mal "PR de estándares incompleta"

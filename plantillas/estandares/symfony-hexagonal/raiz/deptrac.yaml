@@ -1,0 +1,31 @@
+# Capas de la arquitectura hexagonal (reglas ARQ-01 y ARQ-02 de .equipo-ia/estandares/).
+# Casos de uso: <Acción>{{caso_uso}} en Application, con entrada <Acción>{{entrada}}.
+# Ejecución: vendor/bin/deptrac analyse --no-progress
+deptrac:
+  paths:
+    - ./src
+  layers:
+    - name: Domain
+      collectors:
+        - type: directory
+          value: src/(.+/)?Domain/.*
+    - name: Application
+      collectors:
+        - type: directory
+          value: src/(.+/)?Application/.*
+    - name: Infrastructure
+      collectors:
+        - type: directory
+          value: src/(.+/)?Infrastructure/.*
+    - name: Framework
+      collectors:
+        - type: classNameRegex
+          value: '#^(Symfony|Doctrine)\\#'
+  ruleset:
+    Domain: ~
+    Application:
+      - Domain
+    Infrastructure:
+      - Domain
+      - Application
+      - Framework

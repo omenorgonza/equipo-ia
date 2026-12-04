@@ -1,0 +1,7 @@
+# Análisis estático (regla EST-03 de .equipo-ia/estandares/).
+# Ejecución: vendor/bin/phpstan analyse --no-progress
+# Añade `- tests` a paths cuando el proyecto tenga pruebas.
+parameters:
+    level: 8
+    paths:
+        - src

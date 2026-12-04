@@ -1,0 +1,13 @@
+{
+  "descripcion": "React con TypeScript en capas (domain, application, infrastructure, ui, app)",
+  "pruebas": {
+    "eslint": ["node_modules/.bin/eslint", "src"],
+    "tipos": ["node_modules/.bin/tsc", "--noEmit"]
+  },
+  "equivalentes": {
+    "eslint.config.mjs": ["eslint.config.js", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts",
+                          "eslint.config.cts", ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json",
+                          ".eslintrc.yaml", ".eslintrc.yml"]
+  },
+  "dependencias": "npm install --save-dev eslint @eslint/js typescript-eslint eslint-plugin-react-hooks eslint-plugin-boundaries eslint-import-resolver-typescript"
+}

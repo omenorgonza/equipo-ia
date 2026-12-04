@@ -6,7 +6,7 @@
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
-  python3 equipo.py estandares init --perfil PERFIL [--proyecto PROYECTO]
+  python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
   python3 equipo.py importar <nombre> --repo owner/repo [--repo owner/otro] [--descripcion "…"]
   python3 equipo.py nuevo <nombre> --repo nombre-repo [--repo otro] --stack python|vacio [--descripcion "…"]
   python3 equipo.py migrar                          Convierte la instalación de un proyecto (v3) en proyectos/ensayo
@@ -526,8 +526,107 @@ def instalar_en_repo(repo: str, clon: Path, tablero: dict, checks: list[str], wo
     return url
 
 
-def iniciar_estandares(nombre: str, plantilla: Path) -> str:
+PERFIL_META = "perfil.json"   # opciones, pruebas sugeridas y dependencias del perfil (no se copia)
+PERFIL_RAIZ = "raiz"          # configuración de los comprobadores, que va a la raíz del repositorio
+COMPROBADORES_APARTE = DESTINO_ESTANDARES / "comprobadores"  # copia si la raíz ya tiene ese archivo
+MARCA_OPCION = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+
+def cargar_perfil(plantilla: Path, pares: list[str]) -> tuple[dict, dict[str, str], dict[str, str]]:
+    """Lee `perfil.json` y resuelve las `--opcion clave=valor`.
+
+    Devuelve (metadatos, opciones elegidas, variables para las plantillas). Lanza ValueError con un
+    mensaje para Óscar si una opción no existe, un valor no está permitido o el perfil está mal formado."""
+    ruta = plantilla / PERFIL_META
+    meta: dict = {}
+    if ruta.is_file():
+        try:
+            meta = json.loads(ruta.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{ruta}: JSON inválido ({e})") from e
+        if not isinstance(meta, dict):
+            raise ValueError(f"{ruta}: se esperaba un objeto JSON")
+    definidas = meta.get("opciones") or {}
+    pedidas: dict[str, str] = {}
+    for par in pares:
+        clave, igual, valor = par.partition("=")
+        clave, valor = clave.strip(), valor.strip()
+        if not igual or not clave or not valor:
+            raise ValueError(f"Opción mal escrita «{par}»: usa --opcion clave=valor")
+        if clave not in definidas:
+            raise ValueError(f"El perfil «{plantilla.name}» no tiene la opción «{clave}». "
+                             f"Opciones: {', '.join(definidas) or '(ninguna)'}")
+        if clave in pedidas and pedidas[clave] != valor:
+            raise ValueError(f"Opción «{clave}» repetida con valores distintos")
+        pedidas[clave] = valor
+    elegidas: dict[str, str] = {}
+    variables: dict[str, str] = {}
+    for clave, definicion in definidas.items():
+        valores = definicion.get("valores") or {}
+        valor = pedidas.get(clave, definicion.get("defecto"))
+        if valor not in valores:
+            raise ValueError(f"Valor «{valor}» no permitido para «{clave}» en «{plantilla.name}». "
+                             f"Valores: {', '.join(valores)}")
+        elegidas[clave] = valor
+        variables[clave] = valor
+        variables.update({k: str(v) for k, v in (valores[valor] or {}).items()})
+    return meta, elegidas, variables
+
+
+def archivos_perfil(plantilla: Path, variables: dict[str, str]) -> tuple[dict[Path, bytes], dict[Path, bytes]]:
+    """Archivos del perfil ya con las opciones aplicadas: (estándares relativos a su carpeta, archivos de raíz)."""
+    con_meta = (plantilla / PERFIL_META).is_file()
+    estandares: dict[Path, bytes] = {}
+    raiz: dict[Path, bytes] = {}
+    for origen in sorted(plantilla.rglob("*")):
+        if not origen.is_file():
+            continue
+        rel = origen.relative_to(plantilla)
+        if rel == Path(PERFIL_META):
+            continue
+        datos = origen.read_bytes()
+        if con_meta:  # los perfiles sin perfil.json (python) se copian byte a byte, como antes
+            texto = datos.decode("utf-8")
+            faltan = sorted({m.group(1) for m in MARCA_OPCION.finditer(texto)} - variables.keys())
+            if faltan:
+                raise ValueError(f"{origen}: la plantilla usa {', '.join(faltan)}, que no es ninguna opción")
+            datos = MARCA_OPCION.sub(lambda m: variables[m.group(1)], texto).encode("utf-8")
+        if rel.parts[0] == PERFIL_RAIZ and len(rel.parts) > 1:
+            raiz[Path(*rel.parts[1:])] = datos
+        else:
+            estandares[rel] = datos
+    return estandares, raiz
+
+
+def cuerpo_pr_estandares(perfil: str, meta: dict, elegidas: dict[str, str], en_raiz: list[str],
+                         aparte: list[str]) -> str:
+    """Texto de la PR: opciones aplicadas y comprobadores sugeridos (las claves de `pruebas` no se activan solas)."""
+    lineas = [f"Añade el perfil `{perfil}` a `{DESTINO_ESTANDARES}`.", ""]
+    if elegidas:
+        lineas += ["Opciones aplicadas:", ""] + [f"- `{k}={v}`" for k, v in elegidas.items()] + [""]
+    if en_raiz:
+        lineas += ["Configuración de los comprobadores en la raíz:", ""] + [f"- `{r}`" for r in en_raiz] + [""]
+    if aparte:
+        lineas += ["La raíz ya tenía estos archivos (o una variante que la herramienta leería en su lugar) y "
+                   "**no se han tocado**; la versión del perfil está "
+                   f"en `{COMPROBADORES_APARTE}/` para que la compares y la integres a mano:", ""]
+        lineas += [f"- `{r}`" for r in aparte] + [""]
+    pruebas = meta.get("pruebas") or {}
+    if pruebas:
+        lineas += ["## Comprobadores sugeridos (no activados)", "",
+                   "Esta PR **no activa** ninguna comprobación. Cuando quieras que el equipo las ejecute, "
+                   "añade estas claves a `pruebas` en el `config.json` del laboratorio y úsalas como "
+                   "«Comando de prueba» de las tareas, o lánzalas desde la CI del proyecto:", "",
+                   "```json", json.dumps({"pruebas": pruebas}, ensure_ascii=False, indent=2), "```", ""]
+    if meta.get("dependencias"):
+        lineas += ["Antes, instala las herramientas en el proyecto:", "", "```bash", meta["dependencias"], "```", ""]
+    return "\n".join(lineas)
+
+
+def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None = None) -> str:
     """Propone los estándares en el repositorio principal desde su rama por defecto."""
+    meta, elegidas, variables = cargar_perfil(plantilla, opciones or [])
+    estandares, raiz_perfil = archivos_perfil(plantilla, variables)
     repo = cfg_proyecto(nombre)["repo"]
     titulo = f"Equipo IA: estándares de desarrollo ({plantilla.name})"
     rama = f"equipo-ia/estandares-{plantilla.name}"
@@ -547,8 +646,25 @@ def iniciar_estandares(nombre: str, plantilla: Path) -> str:
         if abiertas:
             return abiertas[0]["url"]
         git("switch", "-c", rama, cwd=clon)
-        shutil.copytree(plantilla, destino)
-        git("add", "--", str(DESTINO_ESTANDARES), cwd=clon)
+        for rel, datos in estandares.items():
+            (destino / rel).parent.mkdir(parents=True, exist_ok=True)
+            (destino / rel).write_bytes(datos)
+        en_raiz, aparte = [], []
+        equivalentes = meta.get("equivalentes") or {}
+        for rel, datos in raiz_perfil.items():
+            objetivo = clon / rel
+            # Nunca sobrescribir la configuración del proyecto (ni otra variante que la herramienta leería en su
+            # lugar, como phpstan.neon frente a phpstan.dist.neon) ni escribir a través de enlaces.
+            ocupados = [objetivo] + [objetivo.with_name(n) for n in equivalentes.get(rel.as_posix(), [])]
+            if any(o.exists() or o.is_symlink() for o in ocupados) or any(
+                    p.is_symlink() for p in objetivo.parents if clon in p.parents):
+                objetivo = clon / COMPROBADORES_APARTE / rel
+                aparte.append(rel.as_posix())
+            else:
+                en_raiz.append(rel.as_posix())
+            objetivo.parent.mkdir(parents=True, exist_ok=True)
+            objetivo.write_bytes(datos)
+        git("add", "--", str(DESTINO_ESTANDARES), *en_raiz, cwd=clon)
         git("commit", "-m", titulo, cwd=clon)
         # Un reintento tras un fallo de gh puede reutilizar la rama si contiene el mismo árbol.
         remota = git("rev-parse", "--verify", f"refs/remotes/origin/{rama}^{{tree}}", cwd=clon,
@@ -556,7 +672,8 @@ def iniciar_estandares(nombre: str, plantilla: Path) -> str:
         if not remota or remota != git("rev-parse", "HEAD^{tree}", cwd=clon):
             git("push", "origin", rama, cwd=clon)
         return gh("pr", "create", "--repo", repo, "--head", rama, "--base", base, "--title", titulo,
-                  "--body-file", "-", stdin_text=f"Añade el perfil `{plantilla.name}` a `{DESTINO_ESTANDARES}`.\n",
+                  "--body-file", "-",
+                  stdin_text=cuerpo_pr_estandares(plantilla.name, meta, elegidas, en_raiz, aparte),
                   cwd=clon).strip()
 
 
@@ -567,12 +684,18 @@ def comando_estandares(args: list[str], nombre: str | None = None) -> None:
     ap = argparse.ArgumentParser(prog=f"equipo.py {prefijo}estandares")
     init = ap.add_subparsers(dest="comando", required=True).add_parser("init")
     init.add_argument("--perfil", required=True)
+    init.add_argument("--opcion", action="append", default=[], metavar="CLAVE=VALOR",
+                      help="Opción del perfil (repetible), p. ej. --opcion caso_uso=Handler")
     if nombre is None:
         init.add_argument("--proyecto", help="Proyecto que recibirá los estándares")
     x = ap.parse_args(args)
     perfiles = {p.name: p for p in sorted(PERFILES_ESTANDARES.glob("*")) if p.is_dir()}
     if x.perfil not in perfiles:
         init.error(f"Perfil inexistente «{x.perfil}». Perfiles disponibles: {', '.join(perfiles) or '(ninguno)'}")
+    try:  # validar las opciones antes de clonar nada
+        archivos_perfil(perfiles[x.perfil], cargar_perfil(perfiles[x.perfil], x.opcion)[2])
+    except (ValueError, UnicodeDecodeError) as e:
+        init.error(str(e))
     disponibles = proyectos()
     nombre = nombre or x.proyecto
     if nombre is None and len(disponibles) == 1:
@@ -580,8 +703,8 @@ def comando_estandares(args: list[str], nombre: str | None = None) -> None:
     if nombre not in disponibles:
         init.error(f"Indica un proyecto existente con --proyecto. Proyectos: {', '.join(disponibles) or '(ninguno)'}")
     try:
-        print(f"PR de estándares: {iniciar_estandares(nombre, perfiles[x.perfil])}")
-    except (RuntimeError, OSError) as e:
+        print(f"PR de estándares: {iniciar_estandares(nombre, perfiles[x.perfil], x.opcion)}")
+    except (RuntimeError, OSError, ValueError) as e:
         sys.exit(str(e))
 
 
