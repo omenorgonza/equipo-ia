@@ -1661,19 +1661,35 @@ def aplicar_agente(t: T.Tablero, it: dict, nuevo: str, agentes: dict, gh_bin: li
                 despues = None
         actual = {**it, **{k: despues[k] for k in ("etiquetas", "cuerpo", "agente_campo", "item_id")
                            if despues and k in despues}}
+        def recuperar_pendiente() -> None:
+            if isinstance(pendiente_previo, dict) and isinstance(pendiente_previo.get("texto"), str):
+                _comentario_pendiente(recuerdo, it, pendiente_previo.get("agente") or "", pendiente_previo["texto"],
+                                      tipo=pendiente_previo.get("tipo") or "cambio")
+            else:
+                _quitar_comentario(recuerdo, clave)
+
         try:  # deshacer: etiqueta, cuerpo y campo como estaban
             _restaurar_agente(t, actual, previo, etiqueta_de, gh_bin)
         except Exception as e:  # noqa: BLE001
-            # Sin restauración confirmada, el comentario del cambio se queda pendiente: la sincronización solo lo
-            # publica si el cambio acabó entero (etiqueta, cuerpo y campo) y, si no, lo descarta.
+            # Sin restauración confirmada, el registro pendiente se decide con una relectura (no con la copia
+            # local): si GitHub muestra el cambio entero (etiqueta, cuerpo y campo con `nuevo`), se conserva su
+            # comentario para que la sincronización lo publique; si está a medias (o no se puede releer), no se
+            # anuncia nada y se recupera el comentario que hubiera pendiente de antes.
+            try:
+                tras = t.item_de_issue(repo, n)
+            except Exception:  # noqa: BLE001
+                tras = None
+            if tras:
+                actual.update({k: tras[k] for k in ("etiquetas", "cuerpo", "agente_campo") if k in tras})
             it.update({k: actual[k] for k in ("etiquetas", "cuerpo", "agente_campo") if k in actual})
+            entero = bool(tras) and T.agente_por_etiquetas(tras.get("etiquetas"), etiqueta_de) == nuevo \
+                and _cuerpo_dice_agente(tras.get("cuerpo") or "", nuevo) \
+                and (T.CAMPO_AGENTE not in t.campos or (tras.get("agente_campo") or "") == nuevo)
+            if not entero:
+                recuperar_pendiente()
             raise CambioAgenteNoPermitido(f"#{n} {motivo} y no pude deshacer el cambio ({str(e)[:200]})") from e
         it.update({k: actual[k] for k in ("etiquetas", "cuerpo", "agente_campo") if k in actual})
-        if isinstance(pendiente_previo, dict) and isinstance(pendiente_previo.get("texto"), str):
-            _comentario_pendiente(recuerdo, it, pendiente_previo.get("agente") or "", pendiente_previo["texto"],
-                                  tipo=pendiente_previo.get("tipo") or "cambio")
-        else:
-            _quitar_comentario(recuerdo, clave)
+        recuperar_pendiente()
         raise CambioAgenteNoPermitido(f"#{n} {motivo}: cambio deshecho") from fallo
     if T.agente_por_etiquetas(despues.get("etiquetas"), etiqueta_de) != nuevo:
         # Alguien ha vuelto a cambiar la etiqueta justo después de escribirla: gana la suya y este comentario sobra.
