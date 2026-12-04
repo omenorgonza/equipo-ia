@@ -1,0 +1,45 @@
+{
+  "descripcion": "PHP 8.x con Symfony y arquitectura hexagonal (Domain, Application, Infrastructure)",
+  "opciones": {
+    "idioma": {
+      "descripcion": "Idioma de los nombres del dominio: clases, métodos y variables",
+      "defecto": "es",
+      "valores": {
+        "es": {
+          "idioma_texto": "español",
+          "ejemplo_entidad": "Pedido",
+          "ejemplo_accion": "CrearPedido",
+          "ejemplo_puerto": "RepositorioPedidos",
+          "ejemplo_excepcion": "PedidoNoEncontradoException",
+          "ejemplo_valor": "ImportePedido"
+        },
+        "en": {
+          "idioma_texto": "inglés",
+          "ejemplo_entidad": "Order",
+          "ejemplo_accion": "CreateOrder",
+          "ejemplo_puerto": "OrderRepository",
+          "ejemplo_excepcion": "OrderNotFoundException",
+          "ejemplo_valor": "OrderAmount"
+        }
+      }
+    },
+    "caso_uso": {
+      "descripcion": "Sufijo de las clases de caso de uso de Application y de su objeto de entrada",
+      "defecto": "Handler",
+      "valores": {
+        "Handler": {"entrada": "Command"},
+        "UseCase": {"entrada": "Request"}
+      }
+    }
+  },
+  "pruebas": {
+    "phpstan": ["vendor/bin/phpstan", "analyse", "--no-progress"],
+    "deptrac": ["vendor/bin/deptrac", "analyse", "--no-progress"],
+    "psr4": ["composer", "dump-autoload", "--optimize", "--strict-psr"]
+  },
+  "equivalentes": {
+    "deptrac.yaml": ["deptrac.yml", "depfile.yaml", "depfile.yml"],
+    "phpstan.dist.neon": ["phpstan.neon", "phpstan.neon.dist"]
+  },
+  "dependencias": "composer require --dev phpstan/phpstan deptrac/deptrac"
+}

@@ -1,0 +1,45 @@
+# Capas de la arquitectura hexagonal (reglas ARQ-01 y ARQ-02 de .equipo-ia/estandares/).
+# Casos de uso: <Acción>{{caso_uso}} en Application, con entrada <Acción>{{entrada}}.
+# Ejecución: vendor/bin/deptrac analyse --no-progress
+deptrac:
+  paths:
+    - ./src
+  layers:
+    - name: Domain
+      collectors:
+        - type: directory
+          value: src/(.+/)?Domain/.*
+    - name: Application
+      collectors:
+        - type: directory
+          value: src/(.+/)?Application/.*
+    - name: Infrastructure
+      collectors:
+        - type: directory
+          value: src/(.+/)?Infrastructure/.*
+    - name: Framework
+      collectors:
+        - type: classNameRegex
+          value: '#^(Symfony|Doctrine)\\#'
+    # Clases de src/ fuera de las tres capas (src/Service/, src/Controller/…). Ninguna capa puede depender de
+    # ellas y ellas solo del framework (src/Kernel.php), así que una dependencia hacia o desde esa zona
+    # es una infracción de ARQ-01 en vez de una dependencia sin capa que Deptrac pasaría por alto.
+    - name: SinCapa
+      collectors:
+        - type: bool
+          must:
+            - type: directory
+              value: src/.*
+          must_not:
+            - type: directory
+              value: src/(.+/)?(Domain|Application|Infrastructure)/.*
+  ruleset:
+    Domain: ~
+    Application:
+      - Domain
+    Infrastructure:
+      - Domain
+      - Application
+      - Framework
+    SinCapa:
+      - Framework
