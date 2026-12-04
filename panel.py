@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -239,8 +240,31 @@ def progreso_tareas(nombre: str, cfg: dict) -> dict[int, dict]:
 # `motor`, `papel` y `esperando_turno` en Procesador.turno) y, donde se puede medir, con porcentajes reales: VRAM y
 # % en GPU del modelo cargado en Ollama (api/ps) y % de uso de la GPU (nvidia-smi). Claude y Codex no dan cuota.
 
-NVIDIA_SMI = "nvidia-smi"
+# EQUIPO_IA_NVIDIA_SMI permite apuntar a otro ejecutable (el ensayo arranca un panel sin nvidia-smi o con uno simulado).
+NVIDIA_SMI = os.environ.get("EQUIPO_IA_NVIDIA_SMI") or "nvidia-smi"
 SIN_CUOTA = "el CLI no da el porcentaje de cuota"
+
+
+def ollama_local(url: str) -> bool:
+    """¿Ollama corre en la máquina del panel? Solo entonces nvidia-smi (que mide la GPU del panel) habla de su GPU."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(url if "://" in url else f"http://{url}").hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_unspecified
+    except ValueError:
+        pass
+    try:
+        return host == socket.gethostname().strip().lower()
+    except OSError:
+        return False
 
 
 def motor_de(e: dict) -> dict:
@@ -304,6 +328,10 @@ def metricas_agente(ag: dict, ollama_url: str, gpu: dict) -> dict:
     modelo = nombre_modelo_ollama(ag.get("modelo"))
     salida = {"tipo": "ollama", "modelo": modelo, "cargado": False, "vram_mb": None, "gpu_pct": None,
               "uso_gpu_pct": gpu.get("uso_pct"), "uso_gpu_motivo": gpu.get("motivo"), "error": None}
+    if not ollama_local(ollama_url):
+        # nvidia-smi mide la GPU del panel, no la del servidor de Ollama: mezclarla con la VRAM remota engañaría.
+        salida["uso_gpu_pct"] = None
+        salida["uso_gpu_motivo"] = "Ollama en otra máquina: nvidia-smi solo mide la GPU del panel"
     ps = cacheado(f"ollama-ps:{ollama_url}", 5, lambda: ollama_ps(ollama_url))
     if ps.get("error"):
         salida["error"] = ps["error"]
@@ -369,11 +397,16 @@ def estado_motores(solo: str | None = None) -> dict:
                  "ultima_linea": C.redactar(str(e.get("ultima_linea") or ""))[:200], **m}
             tareas.append(t)
     tareas.sort(key=lambda t: (t["proyecto"], t["numero"]))
-    # Un motor que trabaja sin estar activo en la configuración (p. ej. desactivado a mitad de tarea) también sale.
+    # Un agente con una tarea en curso sin estar activo en la configuración (p. ej. desactivado a mitad de tarea)
+    # también sale: el motor que trabaja y el autor de la tarea. Sin el nodo del autor, la revisión que otro agente
+    # hace de su tarea se quedaría sin flecha y el revisor podría faltar en la columna Revisores.
     for t in tareas:
-        if t["motor"] and (t["proyecto"], t["motor"]) not in vistos and t["proyecto"] in cfgs:
-            a = cfgs[t["proyecto"]]["agentes"].get(t["motor"])
-            vistos[(t["proyecto"], t["motor"])] = {"cfg": a if isinstance(a, dict) else {}, "url": cfgs[t["proyecto"]]["url"]}
+        if t["proyecto"] not in cfgs:
+            continue
+        for alias in (t["motor"], t["autor"]):
+            if isinstance(alias, str) and alias and (t["proyecto"], alias) not in vistos:
+                a = cfgs[t["proyecto"]]["agentes"].get(alias)
+                vistos[(t["proyecto"], alias)] = {"cfg": a if isinstance(a, dict) else {}, "url": cfgs[t["proyecto"]]["url"]}
 
     def firma(v: dict) -> tuple:
         a = v["cfg"]

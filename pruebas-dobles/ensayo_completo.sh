@@ -3545,6 +3545,68 @@ mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/otro:1b"}, c["o
 check(not mt["cargado"] and mt["vram_mb"] is None and not mt["error"], "modelo no cargado: sin VRAM y sin error", mt)
 mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/qwen-sim:7b"}, "http://127.0.0.1:9", g)
 check(mt["error"] and not mt["cargado"], "Ollama parado: aviso en la métrica, sin romper la vista", mt)
+# Ollama en otra máquina: nvidia-smi mide la GPU del panel, así que el uso de GPU sale «—» con el motivo (la VRAM
+# sí es la del servidor remoto). En la misma máquina, el porcentaje de nvidia-smi.
+check(all(P.ollama_local(u) for u in ("http://127.0.0.1:11434", "http://localhost:11434", "http://[::1]:11434"))
+      and not any(P.ollama_local(u) for u in ("http://192.168.1.20:11434", "http://gpu-remota.lan:11434")),
+      "Ollama local o remoto según la URL")
+ps_real = P.ollama_ps
+P.ollama_ps = lambda url: {"modelos": [{"name": "qwen-sim:7b", "size": 10 * GIB, "size_vram": 8 * GIB}]}
+try:
+    mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/qwen-sim:7b"}, "http://gpu-remota.lan:11434", g)
+finally:
+    P.ollama_ps = ps_real
+check(mt["cargado"] and mt["vram_mb"] == 8192 and mt["uso_gpu_pct"] is None and "otra máquina" in mt["uso_gpu_motivo"],
+      "Ollama remoto: VRAM del servidor y uso de GPU «—» (nvidia-smi solo ve la GPU del panel)", mt)
+mt = P.metricas_agente({"proveedor": "ollama", "modelo": "ollama/qwen-sim:7b"}, c["ollama_url"], g)
+check(mt["uso_gpu_pct"] == 37 and mt["uso_gpu_motivo"] is None, "Ollama local: uso de GPU de nvidia-smi", mt)
+# El panel real (otro proceso, como lo abre Óscar) y el nodo pintado con las funciones de panel.html: sin nvidia-smi
+# se ve «uso GPU —» con su motivo; con el nvidia-smi simulado, «uso GPU 37%».
+import re, socket, subprocess
+progreso([{"issue": 3, "agente": "local", "paso": "agente", "motor": "local", "papel": "autor", "esperando_turno": False}])
+def panel_con(nvidia):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); puerto = s.getsockname()[1]
+    pr = subprocess.Popen([sys.executable, "equipo.py", "panel", "--puerto", str(puerto), "--no-abrir"],
+                          env=dict(os.environ, EQUIPO_IA_NVIDIA_SMI=nvidia),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            try:
+                return json.load(urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/motores?proyecto=demo", timeout=60))
+            except OSError:
+                time.sleep(0.5)
+        return {}
+    finally:
+        pr.terminate(); pr.wait(10)
+h = open("panel.html", encoding="utf-8").read()
+fn = lambda n: re.search(r"function " + n + r"\(.*?\n\}", h, re.S).group(0)
+js_nodo = os.environ["S"] + ".nodo-motores.js"
+open(js_nodo, "w").write("\n".join([
+    re.search(r"function esc\(s\).*", h).group(0), re.search(r"const ESTADO_MOTOR = .*", h).group(0),
+    re.search(r"function gb\(mb\).*", h).group(0), fn("textoMetricas"), fn("htmlNodo"), fn("nodoAgente"),
+    'const m = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));',
+    'process.stdout.write(nodoAgente(m.agentes.find(a => a.nombre === "local"), "autor"));']))
+import shutil
+node = shutil.which("node")
+for nvidia, esperado_json, esperado_html in (
+        ("nvidia-smi-que-no-existe", (None, "sin nvidia-smi: no se puede medir el uso de la GPU"),
+         "uso GPU — (sin nvidia-smi: no se puede medir el uso de la GPU)"),
+        (falso, (37, None), "uso GPU 37%")):
+    m = panel_con(nvidia)
+    ml = next((a["metricas"] for a in m.get("agentes", []) if a["nombre"] == "local"), {})
+    check((ml.get("uso_gpu_pct"), ml.get("uso_gpu_motivo")) == esperado_json and ml.get("cargado"),
+          f"panel en otro proceso ({os.path.basename(nvidia)}): /api/motores con el uso de GPU esperado", ml)
+    if not node:
+        print("AVISO sin node: no se comprueba el nodo pintado por panel.html")
+        continue
+    datos = os.environ["S"] + ".motores-panel.json"
+    json.dump(m, open(datos, "w"))
+    r = subprocess.run([node, js_nodo, datos], capture_output=True, text=True)
+    check(r.returncode == 0 and esperado_html in r.stdout and 'data-nodo="autor:local"' in r.stdout
+          and "VRAM 8.0 GB" in r.stdout,
+          f"panel.html pinta en el nodo de local «{esperado_html}»", r.stdout + r.stderr)
+progreso([])
 # Entrada de un coordinador anterior (sin «motor»): en el paso agente trabaja el autor de la tarea.
 check(P.motor_de({"agente": "claude", "paso": "agente"}) == {"motor": "claude", "papel": "autor", "esperando_turno": False}
       and P.motor_de({"agente": "claude", "paso": "ci"})["motor"] is None, "progreso antiguo sin motor: compatible")
@@ -3568,6 +3630,22 @@ try:
     check(("claude", "local") in fl and fl[("claude", "local")]["activa"] and fl[("claude", "local")]["tareas"] == ["demo#5"]
           and "local" in m["revisores"] and not fl[("claude", "codex")]["activa"],
           "revisor sustituto (local revisa a claude): flecha activa y nodo en Revisores", m["flechas"])
+    # Autor desactivado a mitad de tarea: «local» revisa #6 de claude, que ya no está activo. Claude conserva su nodo
+    # de autor y local sale en Revisores (ningún autor activo lo tiene de revisor) con la flecha claude → local activa.
+    c4 = json.loads(json.dumps(c)); c4["agentes"]["claude"]["activo"] = False
+    json.dump(c4, open(ruta, "w"), indent=2)
+    try:
+        progreso([{"issue": 6, "agente": "claude", "paso": "revision-agentes", "motor": "local", "papel": "revisor",
+                   "esperando_turno": False}])
+        m = P.estado_motores("demo")
+    finally:
+        json.dump(c, open(ruta, "w"), indent=2)
+    fl = {(f["de"], f["a"]): f for f in m["flechas"]}
+    check("claude" in m["autores"] and "local" in m["revisores"]
+          and fl.get(("claude", "local"), {}).get("activa") and fl[("claude", "local")]["tareas"] == ["demo#6"]
+          and [t["numero"] for t in next(a for a in m["agentes"] if a["id"] == "local")["tareas"]] == [6],
+          "autor desactivado durante su tarea: conserva su nodo y el revisor, su flecha activa y su nodo en Revisores",
+          {"autores": m["autores"], "revisores": m["revisores"], "flechas": m["flechas"]})
     # Vista global: «local» con modelos distintos en dos proyectos → un nodo por modelo; la tarea del segundo va con
     # el modelo y las métricas del segundo.
     os.makedirs(otro + "/estado", exist_ok=True)
@@ -3771,6 +3849,14 @@ assert(r.includes("coordinador hace sus pasos en demo#9"), r);
 r = resumenMotores({flechas: [{de: "claude", a: "codex", de_nombre: "claude", a_nombre: "codex", tipo: "revisa", activa: true, tareas: ["demo#2"]}],
   coordinador: {tareas: []}, tareas: [{proyecto: "demo", numero: 2, motor: "codex", papel: "revisor"}]});
 assert(r.includes("claude → codex (revisor)") && !r.includes("coordinador"), r);
+// Dos tareas comparten la flecha activa y una espera turno: bajo la flecha solo la que trabaja; la otra, una sola vez,
+// en «esperan turno».
+r = resumenMotores({flechas: [{de: "coordinador", a: "claude", de_nombre: "coordinador", a_nombre: "claude", tipo: "reparte",
+    activa: true, tareas: ["demo#1", "demo#3"]}], coordinador: {tareas: []},
+  tareas: [{proyecto: "demo", numero: 1, motor: "claude", papel: "autor", esperando_turno: false},
+           {proyecto: "demo", numero: 3, motor: "claude", papel: "autor", esperando_turno: true}]});
+assert(r.includes("coordinador → claude</b> demo#1 · ") && r.split("demo#3").length === 2
+       && r.includes("esperan turno: claude (autor) demo#3"), r);
 """)
 PY
 node "$S.resumen-motores.js" && ok "Motores: el resumen solo nombra al coordinador si tiene pasos en curso (esperas de turno aparte)" \
