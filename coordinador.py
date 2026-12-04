@@ -1647,19 +1647,49 @@ def aplicar_agente(t: T.Tablero, it: dict, nuevo: str, agentes: dict, gh_bin: li
         fallo = fallo or e
     movida = fallo is None and (not despues or not despues["abierta"] or despues["estado"] not in T.AGENTE_EDITABLE)
     if fallo is not None or movida:
-        if isinstance(pendiente_previo, dict) and isinstance(pendiente_previo.get("texto"), str):
-            _comentario_pendiente(recuerdo, it, pendiente_previo.get("agente") or "", pendiente_previo["texto"],
-                                  tipo=pendiente_previo.get("tipo") or "cambio")
-        else:
-            _quitar_comentario(recuerdo, clave)
         if movida:
             motivo = f"pasó a {(despues or {}).get('estado') or 'fuera del tablero'} mientras cambiaba su agente"
         else:
             motivo = f"falló un paso del cambio de agente ({str(fallo)[:200]})"
+        # Qué deshacer se calcula con lo que dice GitHub, no con la copia local: una escritura que GitHub aplicó
+        # antes de devolver un error no consta en `it`. Sin relectura posible, se vuelve a intentar leer y, si
+        # tampoco, se usa la copia local (lo que se sabe escrito).
+        if despues is None:
+            try:
+                despues = t.item_de_issue(repo, n)
+            except Exception:  # noqa: BLE001
+                despues = None
+        actual = {**it, **{k: despues[k] for k in ("etiquetas", "cuerpo", "agente_campo", "item_id")
+                           if despues and k in despues}}
+        def recuperar_pendiente() -> None:
+            if isinstance(pendiente_previo, dict) and isinstance(pendiente_previo.get("texto"), str):
+                _comentario_pendiente(recuerdo, it, pendiente_previo.get("agente") or "", pendiente_previo["texto"],
+                                      tipo=pendiente_previo.get("tipo") or "cambio")
+            else:
+                _quitar_comentario(recuerdo, clave)
+
         try:  # deshacer: etiqueta, cuerpo y campo como estaban
-            _restaurar_agente(t, it, previo, etiqueta_de, gh_bin)
+            _restaurar_agente(t, actual, previo, etiqueta_de, gh_bin)
         except Exception as e:  # noqa: BLE001
+            # Sin restauración confirmada, el registro pendiente se decide con una relectura (no con la copia
+            # local): si GitHub muestra el cambio entero (etiqueta, cuerpo y campo con `nuevo`), se conserva su
+            # comentario para que la sincronización lo publique; si está a medias (o no se puede releer), no se
+            # anuncia nada y se recupera el comentario que hubiera pendiente de antes.
+            try:
+                tras = t.item_de_issue(repo, n)
+            except Exception:  # noqa: BLE001
+                tras = None
+            if tras:
+                actual.update({k: tras[k] for k in ("etiquetas", "cuerpo", "agente_campo") if k in tras})
+            it.update({k: actual[k] for k in ("etiquetas", "cuerpo", "agente_campo") if k in actual})
+            entero = bool(tras) and T.agente_por_etiquetas(tras.get("etiquetas"), etiqueta_de) == nuevo \
+                and _cuerpo_dice_agente(tras.get("cuerpo") or "", nuevo) \
+                and (T.CAMPO_AGENTE not in t.campos or (tras.get("agente_campo") or "") == nuevo)
+            if not entero:
+                recuperar_pendiente()
             raise CambioAgenteNoPermitido(f"#{n} {motivo} y no pude deshacer el cambio ({str(e)[:200]})") from e
+        it.update({k: actual[k] for k in ("etiquetas", "cuerpo", "agente_campo") if k in actual})
+        recuperar_pendiente()
         raise CambioAgenteNoPermitido(f"#{n} {motivo}: cambio deshecho") from fallo
     if T.agente_por_etiquetas(despues.get("etiquetas"), etiqueta_de) != nuevo:
         # Alguien ha vuelto a cambiar la etiqueta justo después de escribirla: gana la suya y este comentario sobra.
@@ -1719,13 +1749,24 @@ def _restaurar_agente(t: T.Tablero, it: dict, previo: dict, etiqueta_de: dict, g
         it["agente_campo"] = previo["agente_campo"]
 
 
+def _cuerpo_dice_agente(cuerpo: str, agente: str) -> bool:
+    """True si el campo «### Agente» del cuerpo dice `agente` o si el cuerpo no tiene ese campo (no hay nada que
+    poner al día). Un campo presente pero vacío NO cuenta: el cambio de agente lo habría rellenado."""
+    if not PATRON_CAMPO_AGENTE.search((cuerpo or "").replace("\r\n", "\n")):
+        return True
+    return parsear_issue(cuerpo or "")["agente"] == agente
+
+
 def _reintentar_comentarios(items: list[dict], etiqueta_de: dict, gh_bin: list[str], recuerdo: Path,
-                            saltar: set[str], res: dict, avisar) -> None:
+                            saltar: set[str], res: dict, avisar, con_campo: bool = False) -> None:
     """Publica los comentarios de cambio de agente que quedaron pendientes. Si la etiqueta ya no dice el agente del
     comentario (alguien lo volvió a cambiar o el cambio no llegó a aplicarse) o la tarjeta ya no está en el tablero,
     el comentario sobra y se descarta. El de un cambio («ya están al día la etiqueta y el campo Agente») solo se
-    publica si el campo «### Agente» del cuerpo también dice ese agente: con el cambio a medias no se anuncia nada (en
-    Backlog, Planning o To Do la sincronización completa antes el cuerpo; fuera de ellas, el comentario se descarta)."""
+    publica con el cambio entero: el campo «### Agente» del cuerpo dice ese agente (un campo vacío no vale; sin el
+    campo en el cuerpo no hay nada que poner al día) y, si el tablero tiene el campo Agente (`con_campo`), este
+    también. Con el cambio a medias no se anuncia nada: si falta el cuerpo y la tarjeta ya no está en Backlog,
+    Planning o To Do (nadie lo completará), el comentario se descarta; si solo falta el campo del tablero, se espera
+    a que la sincronización lo rellene."""
     pendientes = _leer_json_dict(recuerdo.with_name(COMENTARIOS_AGENTES))
     por_clave = {T.clave_tarjeta(it): it for it in items}
     for clave, c in pendientes.items():
@@ -1736,10 +1777,14 @@ def _reintentar_comentarios(items: list[dict], etiqueta_de: dict, gh_bin: list[s
                 or (T.agente_por_etiquetas(it.get("etiquetas"), etiqueta_de) or "") != c.get("agente"):
             _quitar_comentario(recuerdo, clave)
             continue
-        if c.get("tipo") == "cambio" and parsear_issue(it.get("cuerpo") or "")["agente"] not in ("", c.get("agente")):
-            if not it.get("abierta", True) or it.get("estado") not in T.AGENTE_EDITABLE:
-                _quitar_comentario(recuerdo, clave)
-            continue
+        if c.get("tipo") == "cambio":
+            agente = c.get("agente") or ""
+            if not agente or not _cuerpo_dice_agente(it.get("cuerpo") or "", agente):
+                if not it.get("abierta", True) or it.get("estado") not in T.AGENTE_EDITABLE:
+                    _quitar_comentario(recuerdo, clave)
+                continue
+            if con_campo and (it.get("agente_campo") or "") != agente:
+                continue
         try:
             _publicar_comentario(gh_bin, recuerdo, it, c["texto"])
             avisar(f"#{it['numero']}: publicado el comentario pendiente del cambio de agente")
@@ -1767,7 +1812,8 @@ def sincronizar_agentes(t: T.Tablero, items: list[dict], agentes: dict, gh_bin: 
         res["errores"].append(f"campo {T.CAMPO_AGENTE}: {str(e)[:200]}")
     # Pase lo que pase con el campo, los comentarios de cambio de agente que quedaron sin publicar se publican: un
     # cambio ya aplicado (etiqueta, cuerpo y campo al día) nunca se queda sin su comentario.
-    _reintentar_comentarios(propios, etiqueta_de, gh_bin, recuerdo, fallidas, res, avisar)
+    _reintentar_comentarios(propios, etiqueta_de, gh_bin, recuerdo, fallidas, res, avisar,
+                            con_campo=T.CAMPO_AGENTE in t.campos)
     return res
 
 
@@ -1788,14 +1834,26 @@ def _sincronizar_campo(t: T.Tablero, propios: list[dict], agentes: dict, activos
         # Cambiar las opciones puede vaciar el campo en GitHub. El plan se hace con la lectura anterior (así se
         # revierte con comentario lo que alguien eligiera), pero lo que se escribe se compara con el valor real.
         frescos = {T.clave_tarjeta(x): x.get("agente_campo") or "" for x in t.items()}
+    # Cambios de agente anotados y aún sin anunciar: si el campo «### Agente» del cuerpo quedó vacío, se rellena
+    # para que el cambio quede entero y su comentario se pueda publicar.
+    pendientes = _leer_json_dict(recuerdo.with_name(COMENTARIOS_AGENTES))
     cambios: dict[str, str] = {}
     for ac in T.plan_agentes(propios, etiqueta_de, activos, _leer_recuerdo(recuerdo)):
         it, clave = ac["it"], T.clave_tarjeta(ac["it"])
-        if frescos is not None and ac["tipo"] == "al_dia" and frescos.get(clave, ac["agente"]) != ac["agente"]:
-            ac = {**ac, "tipo": "rellenar"}
+        if frescos is not None:
+            leido, fresco = it.get("agente_campo") or "", frescos.get(clave, it.get("agente_campo") or "")
+            if fresco and fresco != leido:
+                # Alguien eligió otro valor mientras se ajustaban las opciones: el plan (hecho con la primera
+                # lectura) no lo conoce. No se toca la tarjeta ni su recuerdo: la sincronización siguiente lo
+                # decide con la lectura nueva (y su comentario pendiente, si lo hay, espera a esa lectura).
+                fallidas.add(clave)
+                continue
+            if ac["tipo"] == "al_dia" and fresco != ac["agente"]:
+                ac = {**ac, "tipo": "rellenar"}
         try:
             if ac["tipo"] == "aplicar":
-                # Lo elegido en el campo debe seguir ahí al escribir (si cambiar las opciones lo vació, vale el vacío).
+                # Lo elegido en el campo debe seguir ahí al escribir (si cambiar las opciones lo vació, vale el vacío;
+                # otro agente ya se descartó arriba).
                 aplicar_agente(t, it, ac["agente"], agentes, gh_bin, "el campo Agente del tablero", recuerdo,
                                campo_decidido=frescos.get(clave, ac["pedido"]) if frescos is not None else ac["pedido"])
                 res["aplicadas"].append(it["numero"])
@@ -1806,7 +1864,11 @@ def _sincronizar_campo(t: T.Tablero, propios: list[dict], agentes: dict, activos
                     # Gana la etiqueta: si el campo «### Agente» del cuerpo dice otro agente (Bloqueo por desajuste
                     # al llegar a To Do), se pone al día. En Doing o después no se toca: lo lleva el coordinador.
                     cuerpo = it.get("cuerpo") or ""
-                    if parsear_issue(cuerpo)["agente"] not in ("", ac["agente"]):
+                    pend = pendientes.get(clave)
+                    vacio_valido = not (isinstance(pend, dict) and pend.get("tipo") == "cambio"
+                                        and pend.get("agente") == ac["agente"])
+                    if parsear_issue(cuerpo)["agente"] not in (("", ac["agente"]) if vacio_valido else (ac["agente"],)) \
+                            and cambiar_campo_agente(cuerpo, ac["agente"]) != cuerpo:
                         nuevo = cambiar_campo_agente(cuerpo, ac["agente"])
                         _gh_issue(gh_bin, "issue", "edit", str(it["numero"]), "--repo", it["repo"], "--body-file", "-",
                                   stdin_text=nuevo)
@@ -2312,13 +2374,16 @@ def validar_issue(cfg: dict, issue: dict, escalado_a: str | None = None) -> tupl
     return agente, datos
 
 
+# Sección «### Agente» del cuerpo de una issue (cabecera y contenido hasta la sección siguiente).
+PATRON_CAMPO_AGENTE = re.compile(r"^(#{2,4}[ \t]+Agente[ \t]*\n)(.*?)(?=^#{2,4}[ \t]|\Z)", re.M | re.S | re.I)
+
+
 def cambiar_campo_agente(cuerpo: str, agente: str) -> str:
     """Cuerpo de la issue con la sección «### Agente» apuntando a `agente` (sin la sección, se deja igual)."""
     texto = (cuerpo or "").replace("\r\n", "\n")
-    patron = re.compile(r"^(#{2,4}[ \t]+Agente[ \t]*\n)(.*?)(?=^#{2,4}[ \t]|\Z)", re.M | re.S | re.I)
-    if not patron.search(texto):
+    if not PATRON_CAMPO_AGENTE.search(texto):
         return cuerpo
-    return patron.sub(lambda m: f"{m.group(1)}\n{agente}\n\n", texto, count=1)
+    return PATRON_CAMPO_AGENTE.sub(lambda m: f"{m.group(1)}\n{agente}\n\n", texto, count=1)
 
 
 def lineas_intentos(intentos: list[dict]) -> str:
