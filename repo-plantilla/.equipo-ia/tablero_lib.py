@@ -446,13 +446,14 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
             texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con su PR #{o['pr']} (arranca al integrarla)"
         else:
             texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con esa tarea en curso"
-        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "texto": texto}
+        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "texto": texto,
+                "donde": "pr" if o["donde"] == "pr" else "doing"}
     for o in por_delante:
         if o["repo"].lower() != repo or o["numero"] == numero:
             continue
         c = archivos_compartidos(archivos, o["archivos"])
         if c:
-            return {"tras": o["numero"], "pr": None, "archivos": c,
+            return {"tras": o["numero"], "pr": None, "archivos": c, "donde": "todo",
                     "texto": f"🟡 en cola tras #{o['numero']}: comparte {', '.join(c[:3])} y va antes en To Do"}
     return None
 
@@ -623,7 +624,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 espera dependencia #{bloquean[0][0]}",
                                            "motivo": motivo, "tras": bloquean[0][0]}
                 en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": bloquean[0][0],
-                                "url": it.get("url")})
+                                "causa": "dependencia", "url": it.get("url")})
                 continue
             archivos = datos[_clave(it)]["archivos"]
             if orden_libre(it["etiquetas"]):
@@ -641,7 +642,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 distintivos[_clave(it)] = {"tipo": "en_cola", "texto": "🟡 en cola: sin comprobar solapes",
                                            "motivo": motivo, "tras": None}
                 en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": None,
-                                "url": it.get("url")})
+                                "causa": "sin_prs", "url": it.get("url")})
                 continue
             m = motivo_cola(it["repo"], it["numero"], archivos, ocupado, por_delante)
             por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
@@ -649,8 +650,9 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 textos[_clave(it)] = m["texto"]
                 distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 en cola tras #{m['tras']}",
                                            "motivo": m["texto"], "tras": m["tras"]}
+                causa = {"pr": "pr", "doing": "en_curso", "todo": "por_delante"}[m["donde"]]
                 en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": m["texto"], "tras": m["tras"],
-                                "url": it.get("url")})
+                                "causa": causa, "url": it.get("url")})
             else:
                 textos[_clave(it)] = f"🟢 independiente: la cogerá {quien}{nota}"
                 distintivos[_clave(it)] = {"tipo": "independiente", "texto": "🟢 independiente",
@@ -700,7 +702,16 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         resumen = "Nada que hacer ahora: el equipo está trabajando"
     elif en_cola and all(_clave(it) in distintivos and distintivos[_clave(it)]["tipo"] == "en_cola"
                          for it in activas if it["estado"] == TODO and not it["bloqueo"]):
-        resumen = "Nada que hacer ahora: las tareas de To Do esperan en cola a que se integre la PR con la que chocan"
+        # El resumen nombra lo que esperan de verdad (los motivos de sus tarjetas), no siempre una PR por integrar.
+        motivos = {"pr": "a que se integre la PR con la que chocan",
+                   "en_curso": "a que termine la tarea en curso con la que chocan",
+                   "por_delante": "a otra tarjeta de To Do que va antes y toca lo mismo",
+                   "dependencia": "a que avance una dependencia que aún no está en Review",
+                   "sin_prs": "a poder leer las PR abiertas para comprobar solapes"}
+        causas = {e.get("causa") for e in en_cola}
+        partes = [t for c, t in motivos.items() if c in causas]
+        resumen = ("Nada que hacer ahora: las tareas de To Do esperan en cola " + "; otras, ".join(partes)
+                   if partes else "Nada que hacer ahora: las tareas de To Do esperan en cola (mira el motivo de cada tarjeta)")
     elif any(it["estado"] == TODO for it in activas):
         resumen = "Nada que hacer ahora: hay tareas en To Do (arranca el equipo si está parado)"
     elif esperas:

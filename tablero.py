@@ -311,8 +311,10 @@ def cmd_siguiente(a) -> None:
         for e in rec["en_cola"]:
             print(f"  #{e['numero']}: {e['texto']}")
     if rec.get("error_prs"):
-        print(f"Aviso: no pude leer las PR abiertas ({rec['error_prs'][:200]}); solo se ha escrito el "
-              f"distintivo de To Do ({rec.get('escritas') or 0} tarjeta(s)).")
+        # `escritas` es None si no se escribió (con --ver o con `solapes.respetar: false`): no se anuncia escritura.
+        hecho = (f"solo se ha escrito el distintivo de To Do ({rec['escritas']} tarjeta(s))"
+                 if rec.get("escritas") is not None else f"no se ha escrito nada en el campo {T.CAMPO_SIGUIENTE}")
+        print(f"Aviso: no pude leer las PR abiertas ({rec['error_prs'][:200]}); {hecho}.")
     elif escribir:
         print(f"Campo {T.CAMPO_SIGUIENTE}: {rec['escritas']} tarjeta(s) actualizada(s)")
 

@@ -1839,6 +1839,18 @@ assert "I4" not in tab.escrito and "I1" not in tab.escrito and "I2" not in tab.e
 off =T.recomendar(items, prs, solapes=False)
 assert all(off["tarjetas"][(R, n)].startswith("⏳ en cola: la cogerá") for n in (3, 4, 5, 6, 7)), off["tarjetas"]
 assert not off["distintivos"] and not off["en_cola"], off
+# El resumen nombra lo que esperan las tarjetas de To Do, no siempre «a que se integre la PR»
+solo_ciega = T.recomendar([card(40, T.TODO, ["x.py"])], {}, prs_ok=False)["resumen"]
+assert "leer las PR abiertas" in solo_ciega and "se integre la PR" not in solo_ciega, solo_ciega
+plan = dict(card(41, T.PLANNING, ["y.py"]), cuerpo="### Agente\n\nclaude\n\n### Archivos permitidos\n\ny.py\n")  # sin prueba: no se recomienda
+dep = dict(card(42, T.TODO, ["z.py"]), cuerpo=card(42, T.TODO, ["z.py"])["cuerpo"] + "\n\n### Dependencias\n\n#41\n")
+solo_dep = T.recomendar([plan, dep], {})
+assert solo_dep["distintivos"][(R, 42)]["tipo"] == "en_cola", solo_dep["distintivos"]
+assert "dependencia" in solo_dep["resumen"] and "se integre la PR" not in solo_dep["resumen"], solo_dep["resumen"]
+con_pr = T.recomendar([card(43, T.TODO, ["compartido.py"])],
+                      {(R, 99): {"pr": 199, "archivos": ["compartido.py"], "ci": "verde", "conflicto": False,
+                                 "borrador": False}})["resumen"]
+assert "se integre la PR" in con_pr, con_pr
 assert T.respetar_solapes({}) and T.respetar_solapes({"solapes": {}}) and T.respetar_solapes({"solapes": {"respetar": True}})
 assert not T.respetar_solapes({"solapes": {"respetar": False}}) and not T.respetar_solapes({"solapes": {"respetar": "false"}})
 PY
@@ -1918,9 +1930,19 @@ i["body"] = i["body"].replace("### Commit base\n\n_No response_", f"### Commit b
 assert os.environ["QB_VIEJO"] in i["body"], i["body"]
 json.dump(s, open(st, "w"), indent=1)
 con = sqlite3.connect("proyectos/demo/estado/registro.db")
-if con.execute("SELECT name FROM sqlite_master WHERE name='tareas'").fetchone():  # si B ya tiene registro
-    con.execute("UPDATE tareas SET commit_base=? WHERE issue=?", (os.environ["QB_VIEJO"], int(os.environ["QB"])))
-    con.commit()
+assert con.execute("SELECT name FROM sqlite_master WHERE name='tareas'").fetchone(), "sin tabla de registro"
+# B aún no se ha reservado (espera en cola): se simula el registro de un intento anterior interrumpido antes del
+# worktree, con el commit base viejo, para que el UPDATE no afecte a cero filas y la precedencia del registro cuente.
+con.execute("INSERT OR IGNORE INTO tareas(repo, issue, estado, paso, agente, titulo, rama_base, tiempos) "
+            "VALUES ('oscar/demo-app', ?, 'pendiente', 'reservada', 'local', 'Cola b', 'main', '{}')",
+            (int(os.environ["QB"]),))
+cur = con.execute("UPDATE tareas SET commit_base=? WHERE repo='oscar/demo-app' AND issue=?",
+                  (os.environ["QB_VIEJO"], int(os.environ["QB"])))
+assert cur.rowcount == 1, cur.rowcount
+con.commit()
+base, = con.execute("SELECT commit_base FROM tareas WHERE repo='oscar/demo-app' AND issue=?",
+                    (int(os.environ["QB"]),)).fetchone()
+assert base == os.environ["QB_VIEJO"], base
 PY
 # Óscar integra la PR de A: main avanza; tablero-pr.yml pasaría la tarjeta a Done.
 QA="$QA" python3 - <<'PY' > "$S.cola-pr-a"
@@ -1947,7 +1969,9 @@ import json, os, sys
 r = json.loads(sys.argv[1])
 qa, qb, qc, qd, qf = (int(os.environ[k]) for k in ("QA", "QB", "QC", "QD", "QF"))
 assert qa in r.get("integradas", []), r
-assert qc in r.get("prs_actualizadas", []) and qd in r.get("prs_con_conflictos", []), r
+assert qc in r.get("prs_actualizacion_pedida", []) and qd in r.get("prs_con_conflictos", []), r
+# aceptar la solicitud no es actualizar la rama: solo cuenta cuando una vuelta siguiente ve main dentro
+assert qc not in r.get("prs_actualizadas", []), r
 assert qb in r.get("revision", []) and qf in r.get("en_cola_tras_solape", []), r
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
 pr = lambda n: next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}"))
@@ -1988,7 +2012,7 @@ QC="$QC" python3 - "$(resumen_de "$S.cola5.log")" <<'PY' \
   || { tail -30 "$S.cola5.log"; mal "reintento de «Update branch» no aplicada"; }
 import json, os, sys
 r = json.loads(sys.argv[1]); qc = int(os.environ["QC"])
-assert qc in r.get("prs_actualizadas", []), r
+assert qc in r.get("prs_actualizacion_pedida", []) and qc not in r.get("prs_actualizadas", []), r
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
 p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qc}"))
 assert len(p.get("actualizaciones", [])) == 2 and p["actualizaciones"][1] != "ignorada", p
@@ -1997,9 +2021,11 @@ PY
 git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QC" \
   && ok "tras el reintento, la rama de C contiene el main nuevo" || mal "la rama de C sigue sin el main nuevo"
 python3 equipo.py demo una-vez > "$S.cola6.log" 2>&1 || true
-QC="$QC" python3 - <<'PY' && ok "la vuelta que ve main dentro de la rama de C da la puesta al día por buena" \
-  || mal "la puesta al día de C sigue pendiente aunque ya está aplicada"
-import json, os, sqlite3
+QC="$QC" python3 - "$(resumen_de "$S.cola6.log")" <<'PY' && ok "la vuelta que ve main dentro de la rama de C da la puesta al día por buena" \
+  || { tail -30 "$S.cola6.log"; mal "la puesta al día de C sigue pendiente aunque ya está aplicada"; }
+import json, os, sqlite3, sys
+r = json.loads(sys.argv[1])
+assert int(os.environ["QC"]) in r.get("prs_actualizadas", []), r  # ahora sí: la rama contiene main
 con = sqlite3.connect("proyectos/demo/estado/registro.db")
 t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (int(os.environ["QC"]),)).fetchone()
 assert "al_dia_pendiente" not in json.loads(t or "{}"), t
@@ -3878,7 +3904,8 @@ QF="$QF" python3 - "$(resumen_de "$S.cola5.log")" <<'PY' && ok "solapes.respetar
 import json, os, sys
 r = json.loads(sys.argv[1])
 assert int(os.environ["QF"]) in r.get("revision", []), r
-assert not any(k in r for k in ("en_cola_tras_solape", "integradas", "prs_actualizadas", "prs_con_conflictos")), r
+assert not any(k in r for k in ("en_cola_tras_solape", "integradas", "prs_actualizadas", "prs_actualizacion_pedida",
+                                "prs_con_conflictos")), r
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
 p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
 todo = [it["fields"] for it in p["items"].values() if it["fields"].get("Estado") == "To Do" and not it["fields"].get("Bloqueo")]
