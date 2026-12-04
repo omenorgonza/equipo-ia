@@ -257,12 +257,36 @@ def ollama_local(url: str) -> bool:
     if not host or host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip.is_unspecified
-    except ValueError:
+        if host == socket.gethostname().strip().lower():
+            return True
+    except OSError:
         pass
     try:
-        return host == socket.gethostname().strip().lower()
+        ips = [ipaddress.ip_address(host)]
+    except ValueError:
+        # Un nombre: sus direcciones (cacheado, para no resolver en cada refresco de la vista).
+        ips = cacheado(f"ollama-ips:{host}", 60, lambda: _direcciones(host))
+    # Loopback, 0.0.0.0 o una IP de una interfaz de esta máquina (p. ej. su IP de la LAN): se puede enlazar a ella.
+    return any(ip.is_loopback or ip.is_unspecified or _ip_propia(ip) for ip in ips)
+
+
+def _direcciones(host: str) -> list:
+    import ipaddress
+    import socket
+    try:
+        return list({ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, None)})
+    except (OSError, ValueError, UnicodeError):
+        return []
+
+
+def _ip_propia(ip) -> bool:
+    """¿Es una dirección de alguna interfaz de esta máquina? Solo entonces el sistema deja enlazar un socket a ella."""
+    import socket
+    familia = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(familia, socket.SOCK_DGRAM) as s:
+            s.bind((str(ip), 0))
+        return True
     except OSError:
         return False
 
