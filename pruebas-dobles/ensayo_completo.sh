@@ -3584,7 +3584,8 @@ fn = lambda n: re.search(r"function " + n + r"\(.*?\n\}", h, re.S).group(0)
 js_nodo = os.environ["S"] + ".nodo-motores.js"
 open(js_nodo, "w").write("\n".join([
     re.search(r"function esc\(s\).*", h).group(0), re.search(r"const ESTADO_MOTOR = .*", h).group(0),
-    re.search(r"function gb\(mb\).*", h).group(0), fn("textoMetricas"), fn("htmlNodo"), fn("nodoAgente"),
+    re.search(r"function gb\(mb\).*", h).group(0), fn("textoMetricas"), fn("textoTarea"), fn("htmlNodo"),
+    fn("nodoAgente"),
     'const m = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));',
     'process.stdout.write(nodoAgente(m.agentes.find(a => a.nombre === "local"), "autor"));']))
 import shutil
