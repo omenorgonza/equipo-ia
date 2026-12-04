@@ -84,9 +84,10 @@ Planning o To Do**, hay tres maneras:
 Así, al pasar a To Do la tarea la hace el agente nuevo sin Bloqueo por desajuste entre el campo y la etiqueta.
 Un cambio del campo en **Doing** o después, o a un agente **inactivo**, se deshace con un comentario que explica
 por qué. Si cambian a la vez el campo y la etiqueta, gana la etiqueta. Las opciones del campo son los agentes
-activos: `python3 equipo.py <proyecto> agente` (sin argumentos) o `preparar` crean el campo o ajustan sus opciones
-y sincronizan todas las tarjetas; el coordinador lo hace también al empezar cada ciclo, y solo escribe lo que
-cambia. Para saber quién cambió qué, guarda el valor sincronizado en `proyectos/<p>/estado/agentes-tablero.json`; para una tarjeta que aún no está ahí
+activos. `python3 equipo.py <proyecto> preparar` solo crea el campo o ajusta sus opciones: no toca las tarjetas,
+que se rellenan en el siguiente ciclo del coordinador (lo hace al empezar cada uno) o al momento con
+`python3 equipo.py <proyecto> agente` (sin argumentos), que crea o ajusta el campo y además sincroniza todas las
+tarjetas. Ambos solo escriben lo que cambia. Para saber quién cambió qué, guarda el valor sincronizado en `proyectos/<p>/estado/agentes-tablero.json`; para una tarjeta que aún no está ahí
 (nueva, o con el equipo y el panel parados), compara con el campo «Agente» del cuerpo, así que lo elegido en el
 tablero se aplica también en la primera sincronización.
 
