@@ -21,6 +21,18 @@ deptrac:
       collectors:
         - type: classNameRegex
           value: '#^(Symfony|Doctrine)\\#'
+    # Clases de src/ fuera de las tres capas (src/Service/, src/Controller/…). Ninguna capa puede depender de
+    # ellas y ellas solo del framework (src/Kernel.php), así que una dependencia hacia o desde esa zona
+    # es una infracción de ARQ-01 en vez de una dependencia sin capa que Deptrac pasaría por alto.
+    - name: SinCapa
+      collectors:
+        - type: bool
+          must:
+            - type: directory
+              value: src/.*
+          must_not:
+            - type: directory
+              value: src/(.+/)?(Domain|Application|Infrastructure)/.*
   ruleset:
     Domain: ~
     Application:
@@ -28,4 +40,6 @@ deptrac:
     Infrastructure:
       - Domain
       - Application
+      - Framework
+    SinCapa:
       - Framework

@@ -19,6 +19,9 @@ Las reglas que una herramienta puede verificar indican cuál la
 comprueba. Su configuración está en la raíz del repositorio:
 
 - `deptrac.yaml`: capas y dependencias permitidas (ARQ-01, ARQ-02).
+  Las clases de `src/` fuera de las tres capas forman la capa
+  `SinCapa`: depender de ellas es una infracción, no una dependencia
+  sin capa que Deptrac ignoraría.
 - `phpstan.dist.neon`: tipos y errores estáticos (EST-03).
 - `composer dump-autoload --optimize --strict-psr`: PSR-4 (PSR-01).
 

@@ -5,8 +5,11 @@
 Organiza el código en tres capas, en `src/<Contexto>/` o en `src/`:
 `Domain`, `Application` e `Infrastructure`. Las dependencias apuntan
 hacia dentro: `Domain` no depende de ninguna otra capa, `Application`
-solo de `Domain` e `Infrastructure` de ambas. Lo comprueba Deptrac con
-`deptrac.yaml`.
+solo de `Domain` e `Infrastructure` de ambas. Las clases de `src/`
+fuera de esas capas (como `Kernel.php`) solo pueden depender del
+framework y ninguna capa puede depender de ellas. Lo
+comprueba Deptrac con `deptrac.yaml`, que agrupa esas clases en la capa
+`SinCapa`.
 
 ## ARQ-02
 

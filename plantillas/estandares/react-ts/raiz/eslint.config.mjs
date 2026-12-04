@@ -14,6 +14,20 @@ const CAPAS = {
   app: ["domain", "application", "infrastructure", "ui", "app"],
 };
 
+// Acceso a la red (ARQ-02, ARQ-04) y al almacenamiento del navegador (ARQ-02), como global o como propiedad
+// de window, globalThis o self.
+const RED = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"];
+const ALMACENAMIENTO = ["localStorage", "sessionStorage", "indexedDB", "caches"];
+const prohibir = (nombres, regla) => ({
+  "no-restricted-globals": ["error", ...nombres.map((name) => ({ name, message: `Prohibido por ${regla}.` }))],
+  "no-restricted-properties": [
+    "error",
+    ...["window", "globalThis", "self"].flatMap((object) =>
+      nombres.map((property) => ({ object, property, message: `Prohibido por ${regla}.` })),
+    ),
+  ],
+});
+
 export default tseslint.config(
   { ignores: ["dist", "build", "coverage", "node_modules"] },
   js.configs.recommended,
@@ -24,15 +38,18 @@ export default tseslint.config(
     settings: {
       "import/resolver": { typescript: { alwaysTryTypes: true } },
       "boundaries/include": ["src/**/*"],
-      "boundaries/elements": Object.keys(CAPAS).map((capa) => ({
-        type: capa,
-        pattern: `src/${capa}/**`,
-        mode: "full",
-      })),
+      "boundaries/elements": [
+        ...Object.keys(CAPAS).map((capa) => ({ type: capa, pattern: `src/${capa}/**`, mode: "full" })),
+        // Archivos sueltos de src/ (main.tsx, vite-env.d.ts…): arranque.
+        { type: "app", pattern: "src/*", mode: "full" },
+      ],
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
       "@typescript-eslint/no-explicit-any": "error",
+      // ARQ-01: todo archivo de src/ pertenece a una capa, y nada importa archivos sin capa.
+      "boundaries/no-unknown-files": "error",
+      "boundaries/no-unknown": "error",
       "boundaries/element-types": [
         "error",
         {
@@ -52,4 +69,6 @@ export default tseslint.config(
       ],
     },
   },
+  { files: ["src/domain/**/*.{ts,tsx}"], rules: prohibir([...RED, ...ALMACENAMIENTO], "ARQ-02") },
+  { files: ["src/ui/**/*.{ts,tsx}"], rules: prohibir(RED, "ARQ-04") },
 );

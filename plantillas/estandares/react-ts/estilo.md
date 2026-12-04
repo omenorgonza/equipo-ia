@@ -3,7 +3,7 @@
 ## TS-01
 
 Mantén `"strict": true` en `tsconfig.json`. El proyecto debe compilar
-con `tsc --noEmit` sin errores.
+con `tsc --noEmit --strict` sin errores.
 
 ## TS-02
 

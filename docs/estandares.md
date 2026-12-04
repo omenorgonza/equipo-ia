@@ -66,9 +66,9 @@ repositorio en la misma PR:
 
 | Perfil | Archivo | Comprueba |
 |--------|---------|-----------|
-| `symfony-hexagonal` | `deptrac.yaml` | Capas `Domain`, `Application`, `Infrastructure` y `Framework` (Symfony/Doctrine solo desde `Infrastructure`): `ARQ-01`, `ARQ-02` |
+| `symfony-hexagonal` | `deptrac.yaml` | Capas `Domain`, `Application`, `Infrastructure` y `Framework` (Symfony/Doctrine solo desde `Infrastructure`); las clases de `src/` fuera de esas capas forman `SinCapa`, de la que nadie puede depender: `ARQ-01`, `ARQ-02` |
 | `symfony-hexagonal` | `phpstan.dist.neon` | Tipos y errores estáticos, nivel 8: `EST-03` |
-| `react-ts` | `eslint.config.mjs` | Capas con `eslint-plugin-boundaries`, sin `any`, reglas de hooks: `ARQ-01`, `ARQ-02`, `ARQ-04`, `TS-02`, `REA-02` |
+| `react-ts` | `eslint.config.mjs` | Capas con `eslint-plugin-boundaries` (todo archivo de `src/` pertenece a una capa), sin red ni almacenamiento del navegador en `domain` ni red en `ui`, sin `any`, reglas de hooks: `ARQ-01`, `ARQ-02`, `ARQ-04`, `TS-02`, `REA-02` |
 
 Si la raíz ya tiene ese archivo, o una variante que la herramienta leería
 en su lugar (`phpstan.neon`, `deptrac.yml`, `eslint.config.js`,
@@ -86,7 +86,7 @@ una sección «Comprobadores sugeridos (no activados)» con las claves de
 | `symfony-hexagonal` | `deptrac` | `vendor/bin/deptrac analyse --no-progress` |
 | `symfony-hexagonal` | `psr4` | `composer dump-autoload --optimize --strict-psr` |
 | `react-ts` | `eslint` | `node_modules/.bin/eslint src` |
-| `react-ts` | `tipos` | `node_modules/.bin/tsc --noEmit` |
+| `react-ts` | `tipos` | `node_modules/.bin/tsc --noEmit --strict` (fuerza `strict` aunque `tsconfig.json` lo desactive: `TS-01`) |
 
 Para activarlos:
 
@@ -101,7 +101,7 @@ Para activarlos:
    pasos del workflow del proyecto, para que la CI las ejecute en cada PR.
 
 En proyectos Vite con `tsconfig` por referencias, ajusta `tipos` a
-`["node_modules/.bin/tsc", "-p", "tsconfig.app.json", "--noEmit"]`.
+`["node_modules/.bin/tsc", "-p", "tsconfig.app.json", "--noEmit", "--strict"]`.
 
 ### Crear un perfil con opciones o comprobadores
 

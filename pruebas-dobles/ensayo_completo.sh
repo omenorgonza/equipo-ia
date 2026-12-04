@@ -4615,28 +4615,44 @@ for caso in "symfony-hexagonal caso_uso=Servicio Valores:.*Handler" "symfony-hex
   fi
 done
 
-# #74: react-ts con un eslint.config.js previo en main: ni se toca ni se añade el del perfil, que va aparte.
-TMP_ESLINT=$(mktemp -d)
-git clone -q "$FAKE_GH_REMOTOS/demo-app.git" "$TMP_ESLINT/r" \
-  && printf 'export default [];\n' > "$TMP_ESLINT/r/eslint.config.js" \
-  && git -C "$TMP_ESLINT/r" add eslint.config.js && git -C "$TMP_ESLINT/r" commit -qm "eslint propio" \
-  && git -C "$TMP_ESLINT/r" push -q origin HEAD || mal "preparar un eslint.config.js propio en demo-app"
-rm -rf "$TMP_ESLINT"
-
-for perfil in symfony-hexagonal react-ts; do
+# #74: react-ts se instala dos veces: sin configuración de ESLint (el perfil va a la raíz, donde ESLint lo carga)
+# y con un eslint.config.js previo en main (ni se toca ni se añade el .mjs, que va aparte).
+for caso in "symfony-hexagonal raiz" "react-ts raiz" "react-ts previo"; do
+  read -r perfil modo <<< "$caso"
   if [ "$perfil" = symfony-hexagonal ]; then
     opciones=(--opcion idioma=es --opcion caso_uso=Handler)
   else
     opciones=()
   fi
-  if python3 equipo.py estandares init --perfil "$perfil" ${opciones[@]+"${opciones[@]}"} --proyecto demo > "$S.estandares-$perfil.log" 2>&1; then
-    python3 - "$FAKE_GH_REMOTOS/demo-app.git" "$S.estandares-$perfil.log" "$perfil" <<'PY' \
-      && ok "PR del perfil $perfil: reglas con ID, opciones, comprobadores y pruebas sugeridas" \
-      || mal "PR del perfil $perfil incompleta"
+  if [ "$modo" = previo ]; then
+    # Cierra la PR de la instalación anterior y borra su rama para poder repetir init sobre el nuevo main.
+    python3 - <<'PY' || mal "cerrar la PR anterior de react-ts"
+import json, os
+from pathlib import Path
+ruta = Path(os.environ["FAKE_GH_STATE"])
+estado = json.loads(ruta.read_text(encoding="utf-8"))
+for p in estado["prs"]:
+    if p["repo"] == "oscar/demo-app" and p["head"] == "equipo-ia/estandares-react-ts" and p["state"] == "OPEN":
+        p["state"] = "CLOSED"
+ruta.write_text(json.dumps(estado, ensure_ascii=False, indent=2), encoding="utf-8")
+PY
+    git -C "$FAKE_GH_REMOTOS/demo-app.git" branch -q -D equipo-ia/estandares-react-ts \
+      || mal "borrar la rama de la PR anterior de react-ts"
+    TMP_ESLINT=$(mktemp -d)
+    git clone -q "$FAKE_GH_REMOTOS/demo-app.git" "$TMP_ESLINT/r" \
+      && printf 'export default [];\n' > "$TMP_ESLINT/r/eslint.config.js" \
+      && git -C "$TMP_ESLINT/r" add eslint.config.js && git -C "$TMP_ESLINT/r" commit -qm "eslint propio" \
+      && git -C "$TMP_ESLINT/r" push -q origin HEAD || mal "preparar un eslint.config.js propio en demo-app"
+    rm -rf "$TMP_ESLINT"
+  fi
+  if python3 equipo.py estandares init --perfil "$perfil" ${opciones[@]+"${opciones[@]}"} --proyecto demo > "$S.estandares-$perfil-$modo.log" 2>&1; then
+    python3 - "$FAKE_GH_REMOTOS/demo-app.git" "$S.estandares-$perfil-$modo.log" "$perfil" "$modo" <<'PY' \
+      && ok "PR del perfil $perfil ($modo): reglas con ID, opciones, comprobadores y pruebas sugeridas" \
+      || mal "PR del perfil $perfil ($modo) incompleta"
 import json, os, re, subprocess, sys
 from pathlib import Path
 
-remoto, salida, perfil = sys.argv[1:]
+remoto, salida, perfil, modo = sys.argv[1:]
 estado = json.loads(Path(os.environ["FAKE_GH_STATE"]).read_text(encoding="utf-8"))
 urls = set(re.findall(r"^PR de estándares: (\S+)$", Path(salida).read_text(encoding="utf-8"), re.M))
 prs = [p for p in estado["prs"] if p["repo"] == "oscar/demo-app" and p["state"] == "OPEN" and p["url"] in urls]
@@ -4671,25 +4687,42 @@ if perfil == "symfony-hexagonal":
     assert {"deptrac.yaml", "phpstan.dist.neon"} <= archivos, archivos
     deptrac = ver("deptrac.yaml")
     capas = re.findall(r"^    - name: (\w+)$", deptrac, re.M)
-    assert capas == ["Domain", "Application", "Infrastructure", "Framework"], capas
+    assert capas == ["Domain", "Application", "Infrastructure", "Framework", "SinCapa"], capas
+    # Las clases de src/ fuera de las tres capas forman SinCapa, no quedan sin capa (Deptrac las ignoraría).
+    sin_capa = deptrac.split("    - name: SinCapa\n", 1)[1].split("  ruleset:\n", 1)[0]
+    assert re.search(r"must:\n\s+- type: directory\n\s+value: src/\.\*\n", sin_capa), sin_capa
+    assert "value: src/(.+/)?(Domain|Application|Infrastructure)/.*" in sin_capa, sin_capa
     reglas_dep = deptrac.split("  ruleset:\n", 1)[1]
     assert re.search(r"^    Domain: ~$", reglas_dep, re.M), reglas_dep
     permitidas = {c: re.findall(r"^      - (\w+)$", b, re.M)
                   for c, b in re.findall(r"^    (\w+):\n((?:      - \w+\n)+)", reglas_dep, re.M)}
-    assert permitidas == {"Application": ["Domain"], "Infrastructure": ["Domain", "Application", "Framework"]}, permitidas
+    assert permitidas == {"Application": ["Domain"], "Infrastructure": ["Domain", "Application", "Framework"],
+                          "SinCapa": ["Framework"]}, permitidas
     assert "Handler" in deptrac and "{{" not in deptrac, deptrac
 else:
-    # main ya tiene un eslint.config.js (variante equivalente): ni se toca ni se añade el .mjs, que ESLint
-    # preferiría; la versión del perfil queda aparte, con sus capas.
-    assert not {"eslint.config.js", "eslint.config.mjs"} & archivos, archivos
-    eslint = ver(".equipo-ia/estandares/comprobadores/eslint.config.mjs")
+    if modo == "raiz":
+        # Sin configuración previa: el perfil va a la raíz, donde `eslint src` lo carga, y nada queda aparte.
+        assert "eslint.config.mjs" in archivos, archivos
+        assert not any(a.startswith(".equipo-ia/estandares/comprobadores/") for a in archivos), archivos
+        assert "no se han tocado" not in cuerpo and "- `eslint.config.mjs`" in cuerpo, cuerpo
+        eslint = ver("eslint.config.mjs")
+    else:
+        # main ya tiene un eslint.config.js (variante equivalente): ni se toca ni se añade el .mjs, que ESLint
+        # preferiría; la versión del perfil queda aparte, con sus capas.
+        assert not {"eslint.config.js", "eslint.config.mjs"} & archivos, archivos
+        eslint = ver(".equipo-ia/estandares/comprobadores/eslint.config.mjs")
+        assert "- `eslint.config.mjs`" in cuerpo and "no se han tocado" in cuerpo, cuerpo
     for capa in ("domain", "application", "infrastructure", "ui", "app"):
         assert re.search(rf"^  {capa}: \[", eslint, re.M), capa
-    assert "boundaries/element-types" in eslint and "boundaries/external" in eslint, eslint
-    assert "- `eslint.config.mjs`" in cuerpo and "no se han tocado" in cuerpo, cuerpo
+    for regla in ("boundaries/element-types", "boundaries/external", "boundaries/no-unknown-files",
+                  "boundaries/no-unknown", "no-restricted-globals", "no-restricted-properties"):
+        assert f'"{regla}"' in eslint, regla
+    for nombre in ("fetch", "localStorage"):
+        assert f'"{nombre}"' in eslint, nombre
+    assert sugeridas["tipos"][-1] == "--strict", sugeridas
 PY
   else
-    cat "$S.estandares-$perfil.log"; mal "apertura de la PR del perfil $perfil"
+    cat "$S.estandares-$perfil-$modo.log"; mal "apertura de la PR del perfil $perfil ($modo)"
   fi
 done
 
