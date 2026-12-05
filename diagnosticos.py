@@ -749,7 +749,14 @@ def _opaco_cuenta(d: Path, dueno_lock: int | None) -> bool:
     Sí, salvo que sea de otro usuario distinto del dueño del cerrojo (git lo crea con O_EXCL y su uid de ficheros
     queda como dueño): ese no pudo crearlo. Que el proceso no se llame «git» no lo descarta: un hijo (un editor, un
     hook) puede heredar el descriptor abierto del cerrojo, y su nombre no prueba nada. Si no se puede inspeccionar,
-    no se declara libre: decide Óscar."""
+    no se declara libre: decide Óscar.
+
+    Tampoco cuenta un proceso opaco que no es git ni desciende de un git: solo git crea el cerrojo, y un descriptor
+    solo se hereda de padres a hijos (un editor o un hook lanzados por ese git). Así no cuentan los procesos del
+    sistema o del runner de la CI que no se dejan inspeccionar. Si git ya murió, su cerrojo está abandonado.
+    """
+    if not _git_en_su_linaje(d):
+        return False
     u = _uid_fs(d)
     return u is None or dueno_lock is None or u == dueno_lock
 
@@ -763,6 +770,29 @@ def _uid_fs(d: Path) -> int | None:
     except (OSError, ValueError, IndexError):
         return None
     return None
+
+
+def _git_en_su_linaje(d: Path, max_saltos: int = 64) -> bool:
+    """¿El proceso o alguno de sus antecesores es git? Se lee /proc/<pid>/stat (nombre y padre), legible sin permisos.
+    Si no se puede leer, se responde True (no se descarta)."""
+    actual = d
+    for _ in range(max_saltos):
+        try:
+            st = (actual / "stat").read_text(errors="replace")
+            nombre = st[st.index("(") + 1:st.rindex(")")]
+            padre = int(st[st.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            return True
+        try:
+            arg0 = os.path.basename((actual / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace"))
+        except (OSError, IndexError):
+            arg0 = ""
+        if nombre.startswith("git") or arg0 in ("git", "git.exe") or arg0.startswith("git-"):
+            return True
+        if padre <= 1:
+            return False
+        actual = actual.parent / str(padre)
+    return True
 
 
 # --------------------------------------------------------------------------- bloqueo mutuo

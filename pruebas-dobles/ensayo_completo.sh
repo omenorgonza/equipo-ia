@@ -2644,6 +2644,7 @@ finally:
 import pathlib
 p = subprocess.Popen(["bash", "-c", f"exec -a editor sleep 30 3<'{lock}'"], cwd=d); time.sleep(0.3)
 original_iterdir, original_uid, original_readlink = pathlib.Path.iterdir, D._uid_fs, os.readlink
+original_linaje = D._git_en_su_linaje
 def iterdir(self):
     if str(self) == f"/proc/{p.pid}/fd":
         raise PermissionError(13, "Permission denied", str(self))
@@ -2661,7 +2662,9 @@ try:
     # (los demás procesos opacos de la máquina, como si fueran de un tercero: solo cuenta el de la prueba)
     D._uid_fs = lambda dd: os.getuid() if dd.name == str(p.pid) else -1
     pathlib.Path.iterdir = iterdir
-    assert D.git_en_uso(wt, gd, lock) is None               # nuestro, opaco y no es git: puede tenerlo; no se sabe
+    assert D.git_en_uso(wt, gd, lock) is False              # nuestro y opaco, pero ni es git ni lo lanzó un git: no puede tenerlo
+    D._git_en_su_linaje = lambda dd, *a: dd.name == str(p.pid)  # como si lo hubiera lanzado un git (un editor de git commit)
+    assert D.git_en_uso(wt, gd, lock) is None               # nuestro, opaco y lanzado por git: puede tenerlo; no se sabe
     pathlib.Path.iterdir, os.readlink = original_iterdir, readlink_fd
     assert D.git_en_uso(wt, gd, lock) is None               # descriptores listados pero ilegibles: no se sabe
     os.readlink, pathlib.Path.iterdir = original_readlink, iterdir
@@ -2671,6 +2674,7 @@ try:
     assert D.git_en_uso(wt, gd, lock) is None               # ni siquiera se sabe de quién es: no se sabe
 finally:
     pathlib.Path.iterdir, D._uid_fs, os.readlink = original_iterdir, original_uid, original_readlink
+    D._git_en_su_linaje = original_linaje
     p.kill(); p.wait()
 # Un git nuestro que no deja ver sus descriptores ni su carpeta: puede ser el que tiene el cerrojo → no se sabe
 p = subprocess.Popen(["bash", "-c", "exec -a git sleep 30"], cwd=d); time.sleep(0.3)
