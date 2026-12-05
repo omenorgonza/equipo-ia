@@ -735,7 +735,9 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         its, rec = lectura["items"], lectura.get("siguiente") or {}
         salida["siguiente"] = siguiente_json(rec)
         prs = prs_registro(nombre)
-        reanudar = reanudaciones(nombre)
+        # #58: con `diagnosticos.arreglar_solos` desactivado el coordinador no reanuda nada solo, aunque en el registro
+        # quede la hora que programó cuando estaba activo: el panel ya no recomienda esperar.
+        reanudar = reanudaciones(nombre) if D.config(cfg)["arreglar_solos"] else {}
         indice ={((x["repo"] or "").lower(), x["numero"]): x for x in its}
         etiqueta_de = {a: c["etiqueta"] for a, c in (cfg.get("agentes") or {}).items()
                        if isinstance(c, dict) and isinstance(c.get("etiqueta"), str)}
@@ -785,7 +787,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 cuando = reanudar.get(((it["repo"] or "").lower(), it["numero"]))
                 # #58: causa en claro y árbol de soluciones; sin cuota, solo «Esperar» si la reanudación está programada
                 diag = D.diagnosticar(it["bloqueo"], it["numero"],
-                                      extra={"reanudar_en": D.hora_local(cuando)} if cuando else None)
+                                      extra={"reanudar_en": D.hora_local(cuando)} if cuando else None, cfg=cfg)
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} bloqueada: {it['bloqueo'][:160]}",
                                            "caso": diag["caso"], "diagnostico": diag["titulo"],

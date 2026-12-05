@@ -136,11 +136,24 @@ def ruta_index_lock(texto: str) -> str:
 
 
 def clasificar(causa: str, texto: str = "") -> str:
-    """Caso del catálogo para la causa de un Bloqueo (y el texto de su evidencia)."""
-    c, todo = causa or "", f"{causa or ''}\n{texto or ''}"
-    if "index.lock" in todo:
+    """Caso del catálogo para la causa de un Bloqueo (y el texto de su evidencia).
+
+    Manda la causa: el reparador (`arreglos_automaticos`) solo conoce la causa guardada, así que una mención a
+    `index.lock` o `commit_refs` en el log (p. ej. en la salida de una CI en rojo) no puede cambiar el caso de una
+    causa conocida. El texto solo decide cuando la causa por sí sola no encaja en ningún caso («otro»)."""
+    caso = _clasificar_causa(causa or "")
+    if caso != "otro":
+        return caso
+    t = texto or ""
+    if "index.lock" in t:
         return "index-lock"
-    if "commit_refs" in todo or c.startswith("No pude subir la rama"):
+    if "commit_refs" in t:
+        return "push"
+    return "otro"
+
+
+def _clasificar_causa(c: str) -> str:
+    if c.startswith("No pude subir la rama"):
         return "push"
     if c.startswith("Cuota agotada"):
         return "cuota"
@@ -156,12 +169,92 @@ def clasificar(causa: str, texto: str = "") -> str:
         return "dependencias"
     if c.startswith("Pruebas fallidas"):
         return "pruebas"
+    # Sin prefijo conocido (p. ej. «Error inesperado: git add -A falló: … index.lock …»): lo que cite la causa
+    if "index.lock" in c:
+        return "index-lock"
+    if "commit_refs" in c:
+        return "push"
     return "otro"
 
 
-def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = None) -> dict:
+def _misma_ruta(a: str | Path, b: str | Path) -> bool:
+    try:
+        pa, pb = Path(a), Path(b)
+        if pa.exists() and pb.exists():
+            return os.path.samefile(pa, pb)
+        return os.path.normcase(str(pa.resolve())) == os.path.normcase(str(pb.resolve()))
+    except (OSError, ValueError):
+        return False
+
+
+def _cfg_entorno() -> dict:
+    """Sin config del llamante: el bloque `diagnosticos` de equipo.json y del config.json del proyecto en curso
+    (EQUIPO_IA_PROYECTO, como el coordinador), el del proyecto por encima."""
+    lab = Path(__file__).resolve().parent
+    proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
+    d: dict = {}
+    for p in (lab / "equipo.json", (lab / "proyectos" / proyecto if proyecto else lab) / "config.json"):
+        try:
+            v = json.loads(p.read_text(encoding="utf-8")).get("diagnosticos")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(v, dict):
+            d.update(v)
+    return {"diagnosticos": d}
+
+
+def lock_de_la_tarea(ruta: str | Path, numero: int) -> bool:
+    """¿Es `ruta` el `index.lock` del worktree de la tarea? Su git-dir (`<clon>/.git/worktrees/<nombre>`) apunta a
+    `<proyecto>/worktrees/issue-N/.git` y ese worktree apunta de vuelta al mismo git-dir. Un cerrojo de otro
+    repositorio (o de otro proyecto, o de otra tarea) no lo retira el coordinador: no se promete el arreglo."""
+    try:
+        lock = Path(ruta)
+        if lock.name != "index.lock":
+            return False
+        gitdir = lock.parent
+        wt = Path((gitdir / "gitdir").read_text(encoding="utf-8").strip()).parent
+        if wt.name != f"issue-{numero}" or wt.parent.name != "worktrees":
+            return False
+        proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
+        lab = Path(__file__).resolve().parent
+        if proyecto and not _misma_ruta(wt.parent.parent, lab / "proyectos" / proyecto):
+            return False
+        enlace = (wt / ".git").read_text(encoding="utf-8").strip()
+        if not enlace.startswith("gitdir:"):
+            return False
+        destino = Path(enlace[len("gitdir:"):].strip())
+        if not destino.is_absolute():
+            destino = wt / destino
+        return _misma_ruta(destino, gitdir)
+    except (OSError, ValueError):
+        return False
+
+
+def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: dict | None = None) -> bool:
+    """¿Retirará solo el coordinador este `index.lock` si es viejo y nadie lo usa? Solo si las tres cosas se cumplen:
+    el reparador lo reconoce con la causa guardada (es lo único que consulta), los arreglos automáticos están
+    activos y el cerrojo es el del worktree de la tarea. `extra` puede traer lo que el llamante ya sabe:
+    {"arreglar_solos": bool, "index_lock": ruta del cerrojo propio (o "" si la tarea no tiene worktree)}."""
+    extra = extra or {}
+    ruta = ruta_index_lock(causa)
+    if not ruta or clasificar(causa) != "index-lock":
+        return False
+    activo = extra.get("arreglar_solos")
+    if not isinstance(activo, bool):
+        activo = config(cfg if cfg is not None else _cfg_entorno())["arreglar_solos"]
+    if not activo:
+        return False
+    if "index_lock" in extra:
+        propio = extra.get("index_lock") or ""
+        return bool(propio) and _misma_ruta(ruta, propio)
+    return lock_de_la_tarea(ruta, numero)
+
+
+def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = None,
+                 cfg: dict | None = None) -> dict:
     """{caso, titulo, explicacion, detalle, opciones[]} para la causa de un Bloqueo. `texto`: la evidencia (log).
-    `extra`: datos que el coordinador ya conoce (p. ej. {"reanudar_en": "14:05"})."""
+    `extra`: datos que el coordinador ya conoce (p. ej. {"reanudar_en": "14:05"}; ver `arreglo_index_lock`).
+    `cfg`: config del proyecto (sin ella, la de disco del proyecto en curso) para saber si hay arreglos solos."""
     extra = extra or {}
     caso = clasificar(causa, texto)
     n = numero
@@ -208,17 +301,34 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
     elif caso == "index-lock":
         ruta = ruta_index_lock(texto) or ruta_index_lock(causa)
         detalle = ruta
-        explicacion = ("Git no pudo escribir porque existe un `index.lock`"
-                       + (f" (`{ruta}`)" if ruta else "")
-                       + ": un git anterior se cortó y dejó el cerrojo. Si es viejo y el coordinador comprueba que "
-                       "ningún proceso git trabaja en ese worktree (tampoco uno abierto en tu terminal), lo retira solo "
-                       "y reanuda la tarea en el ciclo siguiente. Si no puede comprobarlo, no lo toca.")
-        opciones = [
-            _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo y ningún git lo usa, se retira solo y la tarea "
-                "sigue.", True, "si el aviso sigue (hay un git abierto o no se puede comprobar), pasa a B", ESPERAR),
-            _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
-                f"`reanudar {n}`.", accion=_reanudar()),
-        ]
+        retirar = _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
+                      f"`reanudar {n}`.", accion=_reanudar())
+        if arreglo_index_lock(causa, n, extra, cfg):
+            explicacion = ("Git no pudo escribir porque existe un `index.lock`"
+                           + (f" (`{ruta}`)" if ruta else "")
+                           + ": un git anterior se cortó y dejó el cerrojo. Si es viejo y el coordinador comprueba "
+                           "que ningún proceso git trabaja en ese worktree (tampoco uno abierto en tu terminal), lo "
+                           "retira solo y reanuda la tarea en el ciclo siguiente. Si no puede comprobarlo, no lo toca.")
+            opciones = [
+                _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo y ningún git lo usa, se retira solo y la "
+                    "tarea sigue.", True, "si el aviso sigue (hay un git abierto o no se puede comprobar), pasa a B",
+                    ESPERAR),
+                retirar,
+            ]
+        else:
+            # Nadie lo va a retirar solo: arreglos automáticos desactivados, cerrojo de otro repositorio (o sin
+            # ruta) o el caso solo sale del log y el reparador, que mira la causa guardada, no lo reconoce.
+            explicacion = ("Git no pudo escribir porque existe un `index.lock`"
+                           + (f" (`{ruta}`)" if ruta else "")
+                           + ": un git anterior se cortó y dejó el cerrojo. El coordinador no lo va a retirar solo "
+                           "(arreglos automáticos desactivados, o el cerrojo no es el del worktree de la tarea o no "
+                           "figura en la causa del bloqueo): la tarea sigue en pausa hasta que lo retires.")
+            retirar["recomendada"] = True
+            retirar["si_no"] = "si el cerrojo vuelve a aparecer, pasa a B"
+            opciones = [
+                retirar,
+                _op("Revisar el log y reanudar", f"Si el cerrojo ya no existe, `reanudar {n}`.", accion=_reanudar()),
+            ]
     elif caso == "push":
         explicacion = ("El push de la rama devolvió un error (p. ej. «fatal error in commit_refs»). A menudo GitHub ya "
                        "ha recibido la rama: el coordinador lo comprueba y, si está, sigue solo. Esta vez la rama no "
@@ -547,7 +657,14 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
     proc = Path("/proc")
     if not proc.is_dir() or not (proc / "self" / "fd").is_dir():
         return None  # sin /proc (macOS…): no hay forma fiable; decide Óscar
+    if _proc_oculto(proc):
+        return None  # /proc con hidepid: los procesos de otros usuarios ni se ven; decide Óscar
+    try:
+        dueno_lock: int | None = os.stat(lock_r).st_uid
+    except OSError:
+        dueno_lock = None
     yo = os.getpid()
+    sin_ver = False  # algún proceso que podría tener el cerrojo abierto y cuyos descriptores no se pueden mirar
     for d in proc.iterdir():
         if not d.name.isdigit() or int(d.name) == yo:
             continue
@@ -558,8 +675,14 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
                         return True
                 except OSError:
                     continue
+        except PermissionError:
+            # Sin permiso para ver sus descriptores (otro usuario, o un proceso no volcable como ssh-agent): no se
+            # puede descartar que tenga el cerrojo. Cuenta si lo pudo crear él: su uid de ficheros es el dueño del
+            # cerrojo (git lo crea con O_EXCL) o no se sabe de quién es alguno de los dos.
+            if _uid_fs(d) is None or dueno_lock is None or _uid_fs(d) == dueno_lock:
+                sin_ver = True
         except OSError:
-            pass  # proceso de otro usuario o ya terminado
+            pass  # proceso ya terminado
         try:
             args = (d / "cmdline").read_bytes().split(b"\0")
             nombre = (d / "comm").read_text(errors="replace").strip()
@@ -578,8 +701,39 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
             return True
     if any(re.match(r"^/mnt/[a-z]/", r, re.I) for r in raices):  # unidad de Windows vista desde WSL
         w = _git_windows_activo()
-        return True if w is None else w  # sin poder mirar en Windows, se asume que puede haber uno
+        if w is None or w:
+            return True  # sin poder mirar en Windows, se asume que puede haber uno
+    if sin_ver:
+        return None  # no se ha podido inspeccionar a todos los que podrían tenerlo: no es «libre»
     return False
+
+
+def _proc_oculto(proc: Path) -> bool:
+    """¿Está /proc montado con `hidepid` (y no somos root)? Entonces faltan procesos en el recorrido."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return False
+    try:
+        lineas = (proc / "mounts").read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    for l in lineas:
+        partes = l.split()
+        if len(partes) >= 4 and partes[1] == str(proc) and partes[2] == "proc":
+            for o in partes[3].split(","):
+                if o.startswith("hidepid=") and o.split("=", 1)[1] not in ("0", "off"):
+                    return True
+    return False
+
+
+def _uid_fs(d: Path) -> int | None:
+    """uid de ficheros (el que pone dueño a lo que crea) de un proceso, de /proc/<pid>/status; None si no se sabe."""
+    try:
+        for l in (d / "status").read_text(errors="replace").splitlines():
+            if l.startswith("Uid:"):
+                return int(l.split()[4])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
 
 
 # --------------------------------------------------------------------------- bloqueo mutuo

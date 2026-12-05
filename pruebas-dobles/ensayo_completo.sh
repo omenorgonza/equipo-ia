@@ -2255,6 +2255,46 @@ for causa, caso in casos.items():
     a = D.arbol(d["opciones"])
     assert a.startswith("- ⭐ **A. ") and "(recomendada)" in a and "↳" in a, a
 assert D.ruta_index_lock(f"fatal: Unable to create '{lock}': File exists.") == lock
+# Manda la causa guardada (la única que consulta el reparador): un log que cita index.lock o commit_refs no la cambia
+log_ci = f"FAILED test_git: fatal: Unable to create '{lock}': File exists.\nfatal error in commit_refs"
+for causa, caso in casos.items():
+    if caso != "otro":
+        assert D.clasificar(causa, log_ci) == D.clasificar(causa) == caso, (causa, D.clasificar(causa, log_ci))
+assert D.diagnosticar("CI en rojo: pruebas=FAILURE (PR #3)", 3, log_ci)["caso"] == "ci-rojo"
+assert D.clasificar("Algo raro", log_ci) == "index-lock" and D.clasificar("Algo raro", "fatal error in commit_refs") == "push"
+# index.lock: solo se recomienda esperar si el coordinador lo va a retirar solo
+causa_lock = f"Error inesperado: git add -A falló: fatal: Unable to create '{lock}': File exists."
+def recomendada(d): return [o["titulo"] for o in d["opciones"] if o["recomendada"]]
+si = {"arreglar_solos": True, "index_lock": lock}
+assert recomendada(D.diagnosticar(causa_lock, 3, extra=si)) == ["Esperar al ciclo siguiente"]
+for extra, cfg in (({"index_lock": lock}, {"diagnosticos": {"arreglar_solos": False}}),   # arreglos desactivados
+                   ({"arreglar_solos": False, "index_lock": lock}, None),
+                   ({"arreglar_solos": True, "index_lock": "/otro/repo/.git/index.lock"}, None),  # cerrojo ajeno
+                   ({"arreglar_solos": True, "index_lock": ""}, None),                            # tarea sin worktree
+                   ({"arreglar_solos": True}, None)):    # sin decir cuál es el propio: no hay gitdir que lo pruebe
+    d = D.diagnosticar(causa_lock, 3, extra=extra, cfg=cfg)
+    assert d["caso"] == "index-lock" and recomendada(d) == ["Retirarlo tú"], (extra, cfg, d["opciones"])
+    assert "ESPERAR" not in str([o["accion"] for o in d["opciones"]]).upper() and "lo retira solo" not in d["explicacion"], d
+# index.lock que solo sale del log (la causa no lo cita): el reparador no lo reconoce, así que tampoco se promete
+d = D.diagnosticar("Algo raro", 3, log_ci, extra=si)
+assert d["caso"] == "index-lock" and recomendada(d) == ["Retirarlo tú"], d
+# Cerrojo propio detectado en disco: git-dir de `<proyecto>/worktrees/issue-N` (y no el de otra tarea u otro repo)
+import os, subprocess, tempfile
+from pathlib import Path
+os.environ.pop("EQUIPO_IA_PROYECTO", None)
+t = Path(tempfile.mkdtemp())
+subprocess.run(["git", "init", "-q", str(t / "clon")], check=True)
+subprocess.run(["git", "-C", str(t / "clon"), "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+subprocess.run(["git", "-C", str(t / "clon"), "worktree", "add", "-q", "-b", "r3", str(t / "worktrees" / "issue-3")], check=True)
+gd = subprocess.run(["git", "-C", str(t / "worktrees" / "issue-3"), "rev-parse", "--absolute-git-dir"],
+                    capture_output=True, text=True, check=True).stdout.strip()
+propio = os.path.join(gd, "index.lock")
+assert D.lock_de_la_tarea(propio, 3) and not D.lock_de_la_tarea(propio, 4)
+assert not D.lock_de_la_tarea(str(t / "clon" / ".git" / "index.lock"), 3)
+c = f"Error inesperado: git add -A falló: fatal: Unable to create '{propio}': File exists."
+assert recomendada(D.diagnosticar(c, 3, cfg={})) == ["Esperar al ciclo siguiente"]
+assert recomendada(D.diagnosticar(c, 4, cfg={})) == ["Retirarlo tú"]
+assert recomendada(D.diagnosticar(c, 3, cfg={"diagnosticos": {"arreglar_solos": "false"}})) == ["Retirarlo tú"]
 # Cuota: solo se promete la reanudación sola si el coordinador la ha programado (arreglar_solos)
 q = D.diagnosticar("Cuota agotada o límite de uso alcanzado", 3)
 assert "se reanuda sola" not in q["explicacion"] + D.arbol(q["opciones"]) and q["opciones"][0]["titulo"] != "Esperar", q
@@ -2360,7 +2400,7 @@ C.avisos_del_equipo(cfg, Proc(), con, {}, {})
 assert D.leer_avisos(C.ESTADO) == []
 PY
 
-python3 - "$S.ajeno" <<'PY' && ok "coordinador: red, dependencias y pruebas con su comentario y árbol; log de la CI sin secretos; cuota sin arreglo automático sin promesas; index.lock ajeno intacto" || mal "comentarios del coordinador por caso / index.lock ajeno"
+python3 - "$S.ajeno" <<'PY' && ok "coordinador: red, dependencias y pruebas con su comentario y árbol; log de la CI sin secretos; cuota sin arreglo automático sin promesas; index.lock ajeno intacto y sin «Esperar»; CI en rojo aunque el log cite index.lock" || mal "comentarios del coordinador por caso / index.lock ajeno"
 import os, subprocess, sys, time
 from pathlib import Path
 os.environ["EQUIPO_IA_PROYECTO"] = "demo"
@@ -2408,14 +2448,25 @@ d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
 for r in ("otro", "tarea"):
     subprocess.run(["git", "init", "-q", str(d / r)], check=True)
 ajeno = d / "otro" / ".git" / "index.lock"; ajeno.write_text(""); os.utime(ajeno, (time.time() - 3600,) * 2)
-fila = {"issue": 9806, "causa": f"Pruebas fallidas: fatal: Unable to create '{ajeno}': File exists.", "tiempos": "{}",
+fila = {"issue": 9806, "causa": f"Error inesperado: git add -A falló: fatal: Unable to create '{ajeno}': File exists.", "tiempos": "{}",
         "pr_numero": None, "rama": "agente/issue-9806", "worktree": str(d / "tarea"), "rama_base": "main", "paso": "agente"}
 class Con:
     def execute(self, *a): return self
     def fetchall(self): return [fila]
 p3 = proc(cfg); resumen = {}
 p3.arreglos_automaticos(Con(), resumen)
+assert C.D.clasificar(fila["causa"]) == "index-lock"   # el reparador sí entra en el caso: lo frena la ruta ajena
 assert ajeno.exists() and not resumen and not p3.gh.com, (resumen, p3.gh.com)
+# …y el diagnóstico de ese cerrojo ajeno no recomienda esperar a un arreglo que nunca llegará
+p3._bloquear(con, 9806, C.Bloqueo(fila["causa"], "`reanudar 9806`", ""))
+cuerpo = [c for m, c in p3.gh.com if m == 9806][0]
+assert "**Diagnóstico: index.lock olvidado**" in cuerpo and "**A. Esperar al ciclo siguiente**" not in cuerpo, cuerpo
+assert "- ⭐ **A. Retirarlo tú** (recomendada)" in cuerpo and "no lo va a retirar solo" in cuerpo, cuerpo
+# CI en rojo cuyo log menciona un index.lock y commit_refs: manda la causa (CI en rojo), igual que en el reparador
+p._bloquear(con, 9807, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #7)", "`reanudar 9807 --desde agente`",
+                                 "t\tRun\tGitTest: Failed asserting that index.lock exists.\nfatal error in commit_refs"))
+cuerpo = [c for m, c in p.gh.com if m == 9807][0]
+assert "**Diagnóstico: CI en rojo**" in cuerpo and "- ⭐ **A. Reintentar con el agente** (recomendada)" in cuerpo, cuerpo
 PY
 
 cat >> "$S.revlib/revlib.py" <<'PY'
@@ -2511,10 +2562,19 @@ assert "- ⭐ **A. Reintentar con el agente** (recomendada)" in d[0] and "**B. R
 assert not arreglos() and f"#{n}: invocando agente" not in log_de("L2") and f"#{n}: los conflictos" not in log_de("L2")
 PY
 subir_a main docs/diag-conf.md "# Hecho por el equipo"   # main acaba igual que la PR: ahora el merge es limpio
+BASE_DC=$(git -C "$REM" rev-parse main)   # el commit de la base que el merge limpio debe llevar a la rama de la PR
 python3 equipo.py demo una-vez > "$S.diag-conf3.log" 2>&1 || true
-L3="$S.diag-conf3.log" comprobar_rev "$NDC" "conflicto que se resuelve con un merge limpio: hecho y subido sin llamar al agente; CI, revisión y a Review" <<'PY' || cat "$S.diag-conf3.log"
+L3="$S.diag-conf3.log" BASE_DC="$BASE_DC" REM="$REM" comprobar_rev "$NDC" "conflicto que se resuelve con un merge limpio: hecho y subido sin llamar al agente (la rama remota de la PR contiene el commit de la base); CI, revisión y a Review" <<'PY' || cat "$S.diag-conf3.log"
 from revlib import *
+import subprocess
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+# El merge se ha subido de verdad: la rama de la PR en GitHub contiene el commit de main que provocaba el conflicto
+rama = pr["head"].split(":")[-1]
+base = os.environ["BASE_DC"]
+r = subprocess.run(["git", "-C", os.environ["REM"], "merge-base", "--is-ancestor", base, f"refs/heads/{rama}"])
+assert r.returncode == 0, f"la rama remota {rama} no contiene el commit de la base {base}"
+assert subprocess.run(["git", "-C", os.environ["REM"], "merge-base", "--is-ancestor", f"refs/heads/{rama}", base]
+                      ).returncode != 0, "la rama remota de la PR no conserva sus propios commits"
 l = log_de("L3")
 assert "merge limpio; hecho y subido sin llamar al agente" in l and f"#{n}: invocando agente" not in l, l
 assert f"#{n}: CI en verde" in l, l
@@ -2538,7 +2598,7 @@ python3 equipo.py demo una-vez > "$S.diag-lock-vivo.log" 2>&1 || true
   && ok "index.lock viejo con un git abierto en otra terminal: no se borra ni se reanuda" \
   || { mal "index.lock viejo retirado con un git en marcha en el worktree"; cat "$S.diag-lock-vivo.log"; }
 kill "$GITVIVO" 2>/dev/null; wait "$GITVIVO" 2>/dev/null || true
-python3 - <<'PY' && ok "git_en_uso: detecta el cerrojo abierto, git con -C o con la carpeta en el worktree; libre si no hay ninguno" || mal "git_en_uso"
+python3 - <<'PY' && ok "git_en_uso: detecta el cerrojo abierto, git con -C o con la carpeta en el worktree; libre si no hay ninguno; sin permisos en /proc para el dueño del cerrojo, «no se sabe»" || mal "git_en_uso"
 import os, subprocess, sys, tempfile, time
 sys.path.insert(0, ".")
 import diagnosticos as D
@@ -2558,6 +2618,25 @@ try:
     assert D.git_en_uso(wt, gd, lock) is False
 finally:
     p.kill(); p.wait()
+# Un proceso con el cerrojo abierto cuyos descriptores /proc no deja ver (permisos): no se puede declarar libre
+import pathlib
+p = subprocess.Popen(["bash", "-c", f"exec -a editor sleep 30 3<'{lock}'"], cwd=d); time.sleep(0.3)
+original_iterdir, original_uid = pathlib.Path.iterdir, D._uid_fs
+def iterdir(self):
+    if str(self) == f"/proc/{p.pid}/fd":
+        raise PermissionError(13, "Permission denied", str(self))
+    return original_iterdir(self)
+try:
+    assert D.git_en_uso(wt, gd, lock) is True               # visible: se ve que lo tiene abierto
+    pathlib.Path.iterdir = iterdir
+    assert D.git_en_uso(wt, gd, lock) is None               # mismo dueño que el cerrojo y opaco: no se sabe
+    D._uid_fs = lambda dd: os.getuid() + 1 if dd.name == str(p.pid) else original_uid(dd)
+    assert D.git_en_uso(wt, gd, lock) is False              # de otro usuario: no pudo crear este cerrojo
+    D._uid_fs = lambda dd: None if dd.name == str(p.pid) else original_uid(dd)
+    assert D.git_en_uso(wt, gd, lock) is None               # ni siquiera se sabe de quién es: no se sabe
+finally:
+    pathlib.Path.iterdir, D._uid_fs = original_iterdir, original_uid
+    p.kill(); p.wait()
 PY
 python3 equipo.py demo una-vez > "$S.diag-lock2.log" 2>&1 || true
 L2="$S.diag-lock2.log" GDL="$GDL" comprobar_rev "$NDL" "index.lock viejo: comentario con el diagnóstico; retirado y tarea reanudada hasta Review" <<'PY' || cat "$S.diag-lock1.log" "$S.diag-lock2.log"
@@ -2566,6 +2645,7 @@ assert not os.path.exists(os.environ["GDL"] + "/index.lock")
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
 d = diagnosticos()
 assert len(d) == 1 and "**Diagnóstico: index.lock olvidado** · @oscar" in d[0] and "index.lock" in d[0], issue["comments"]
+assert "- ⭐ **A. Esperar al ciclo siguiente** (recomendada)" in d[0], d[0]   # cerrojo propio y arreglos activos
 a = arreglos()
 assert len(a) == 1 and "index.lock olvidado" in a[0] and "lo he retirado" in a[0] and "@oscar" in a[0], a
 assert f"#{n}: Había un `index.lock` viejo" in log_de("L2") and "reanudo la tarea" in log_de("L2"), log_de("L2")
@@ -2610,6 +2690,27 @@ assert len(d) == 1 and "**Diagnóstico: Cuota agotada** · @oscar" in d[0] and "
 assert "- ⭐ **A. Esperar** (recomendada)" in d[0] and "**B. Cambiar de agente**" in d[0], d[0]
 assert f"#{n}: invocando agente" not in log_de("L2"), "se reanudó antes de la hora"
 PY
+# Panel: con la reanudación programada recomienda esperar; si se desactivan los arreglos automáticos con la tarea en
+# pausa, la hora sigue en el registro pero el coordinador ya no la reanuda: el panel deja de recomendar esperar
+cat > "$S.panel-cuota.py" <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())   # el script vive en $S: el laboratorio es la carpeta actual
+import panel as P
+e = P.estado_proyecto("demo", forzar=True)
+b = [a for a in e["atencion"] if a["tipo"] == "bloqueo" and a["numero"] == int(os.environ["NQ"])]
+assert b and b[0]["caso"] == "cuota", e["atencion"]
+esperado = sys.argv[1]
+assert b[0]["opciones"][0].startswith(f"⭐ A. {esperado}:"), b[0]["opciones"]
+if esperado != "Esperar":
+    assert not any(". Esperar:" in o or "se reanuda sola" in o for o in b[0]["opciones"]), b[0]["opciones"]
+PY
+NQ="$NDQ" python3 "$S.panel-cuota.py" "Esperar" \
+  && ok "panel: cuota con reanudación programada → ⭐ Esperar" || mal "panel: cuota con reanudación programada"
+config_demo diagnosticos '{"arreglar_solos": false}'
+NQ="$NDQ" python3 "$S.panel-cuota.py" "Reanudar cuando se renueve la cuota" \
+  && ok "panel: arreglos automáticos desactivados con la tarea en pausa → ya no recomienda esperar a la cuota" \
+  || mal "panel: sigue recomendando esperar a una reanudación que el coordinador ya no hará"
+config_demo restaurar
 NQ="$NDQ" python3 - <<'PY'
 import json, os, sqlite3, time
 con = sqlite3.connect("proyectos/demo/estado/registro.db")
