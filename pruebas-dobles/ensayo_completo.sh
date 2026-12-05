@@ -2618,24 +2618,42 @@ try:
     assert D.git_en_uso(wt, gd, lock) is False
 finally:
     p.kill(); p.wait()
-# Un proceso con el cerrojo abierto cuyos descriptores /proc no deja ver (permisos): no se puede declarar libre
+# Procesos cuyos descriptores /proc no deja ver (permisos): «no se sabe» si pudieron crear el cerrojo y no se ve dónde
+# trabajan; un proceso nuestro que no es git y no se deja ver (hay alguno en los runners de la CI) no lo impide
 import pathlib
 p = subprocess.Popen(["bash", "-c", f"exec -a editor sleep 30 3<'{lock}'"], cwd=d); time.sleep(0.3)
-original_iterdir, original_uid = pathlib.Path.iterdir, D._uid_fs
+original_iterdir, original_uid, original_mio, original_readlink = pathlib.Path.iterdir, D._uid_fs, D._uid_propio, os.readlink
 def iterdir(self):
     if str(self) == f"/proc/{p.pid}/fd":
         raise PermissionError(13, "Permission denied", str(self))
     return original_iterdir(self)
+def readlink(ruta, *a, **k):
+    if str(ruta) == f"/proc/{p.pid}/cwd":
+        raise PermissionError(13, "Permission denied", str(ruta))
+    return original_readlink(ruta, *a, **k)
 try:
     assert D.git_en_uso(wt, gd, lock) is True               # visible: se ve que lo tiene abierto
     pathlib.Path.iterdir = iterdir
-    assert D.git_en_uso(wt, gd, lock) is None               # mismo dueño que el cerrojo y opaco: no se sabe
-    D._uid_fs = lambda dd: os.getuid() + 1 if dd.name == str(p.pid) else original_uid(dd)
+    assert D.git_en_uso(wt, gd, lock) is False              # nuestro, opaco y no es git: no es quien crea index.lock
+    D._uid_propio = lambda: os.getuid() + 1                 # el cerrojo es de otro usuario (p. ej. un `sudo git`)
+    # (los demás procesos opacos de la máquina, como si fueran de un tercero: solo cuenta el de la prueba)
+    D._uid_fs = lambda dd: os.getuid() if dd.name == str(p.pid) else -1
+    assert D.git_en_uso(wt, gd, lock) is None               # opaco y del dueño del cerrojo: no se sabe
+    D._uid_fs = lambda dd: os.getuid() + 1 if dd.name == str(p.pid) else -1
     assert D.git_en_uso(wt, gd, lock) is False              # de otro usuario: no pudo crear este cerrojo
-    D._uid_fs = lambda dd: None if dd.name == str(p.pid) else original_uid(dd)
+    D._uid_fs = lambda dd: None if dd.name == str(p.pid) else -1
     assert D.git_en_uso(wt, gd, lock) is None               # ni siquiera se sabe de quién es: no se sabe
 finally:
-    pathlib.Path.iterdir, D._uid_fs = original_iterdir, original_uid
+    pathlib.Path.iterdir, D._uid_fs, D._uid_propio = original_iterdir, original_uid, original_mio
+    p.kill(); p.wait()
+# Un git nuestro que no deja ver sus descriptores ni su carpeta: puede ser el que tiene el cerrojo → no se sabe
+p = subprocess.Popen(["bash", "-c", "exec -a git sleep 30"], cwd=d); time.sleep(0.3)
+try:
+    assert D.git_en_uso(wt, gd, lock) is False              # visible y trabajando fuera del worktree
+    pathlib.Path.iterdir, os.readlink = iterdir, readlink
+    assert D.git_en_uso(wt, gd, lock) is None
+finally:
+    pathlib.Path.iterdir, os.readlink = original_iterdir, original_readlink
     p.kill(); p.wait()
 PY
 python3 equipo.py demo una-vez > "$S.diag-lock2.log" 2>&1 || true

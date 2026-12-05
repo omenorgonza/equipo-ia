@@ -212,7 +212,10 @@ def lock_de_la_tarea(ruta: str | Path, numero: int) -> bool:
         if lock.name != "index.lock":
             return False
         gitdir = lock.parent
-        wt = Path((gitdir / "gitdir").read_text(encoding="utf-8").strip()).parent
+        enlace_wt = Path((gitdir / "gitdir").read_text(encoding="utf-8").strip())
+        if not enlace_wt.is_absolute():  # worktree.useRelativePaths: relativo al propio git-dir
+            enlace_wt = Path(os.path.normpath(gitdir / enlace_wt))
+        wt = enlace_wt.parent
         if wt.name != f"issue-{numero}" or wt.parent.name != "worktrees":
             return False
         proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
@@ -663,11 +666,12 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
         dueno_lock: int | None = os.stat(lock_r).st_uid
     except OSError:
         dueno_lock = None
-    yo = os.getpid()
-    sin_ver = False  # algún proceso que podría tener el cerrojo abierto y cuyos descriptores no se pueden mirar
+    yo, mio = os.getpid(), _uid_propio()
+    sin_ver = False  # algún proceso que podría tener el cerrojo abierto y al que no se ha podido inspeccionar
     for d in proc.iterdir():
         if not d.name.isdigit() or int(d.name) == yo:
             continue
+        opaco = False  # sin permiso para ver sus descriptores (otro usuario, o un proceso nuestro no volcable)
         try:
             for fd in (d / "fd").iterdir():
                 try:
@@ -676,29 +680,31 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
                 except OSError:
                     continue
         except PermissionError:
-            # Sin permiso para ver sus descriptores (otro usuario, o un proceso no volcable como ssh-agent): no se
-            # puede descartar que tenga el cerrojo. Cuenta si lo pudo crear él: su uid de ficheros es el dueño del
-            # cerrojo (git lo crea con O_EXCL) o no se sabe de quién es alguno de los dos.
-            if _uid_fs(d) is None or dueno_lock is None or _uid_fs(d) == dueno_lock:
-                sin_ver = True
+            opaco = True
         except OSError:
             pass  # proceso ya terminado
         try:
             args = (d / "cmdline").read_bytes().split(b"\0")
             nombre = (d / "comm").read_text(errors="replace").strip()
         except OSError:
+            if opaco and _opaco_cuenta(d, dueno_lock, mio, es_git=False):
+                sin_ver = True
             continue
         args = [a.decode(errors="replace") for a in args if a]
         prog = os.path.basename(args[0]) if args else ""
-        if not (nombre.startswith("git") or prog in ("git", "git.exe") or prog.startswith("git-")):
-            continue
-        try:
-            if _dentro(os.readlink(d / "cwd"), raices):
-                return True
-        except OSError:
-            pass
-        if any(r in os.path.normcase(a) for a in args[1:] for r in raices):  # git -C <worktree> …, --git-dir=…
+        es_git = nombre.startswith("git") or prog in ("git", "git.exe") or prog.startswith("git-")
+        if es_git and any(r in os.path.normcase(a) for a in args[1:] for r in raices):  # git -C <wt> …, --git-dir=…
             return True
+        if es_git:
+            try:
+                if _dentro(os.readlink(d / "cwd"), raices):
+                    return True
+            except PermissionError:
+                opaco = True  # no se ve en qué carpeta trabaja
+            except OSError:
+                pass
+        if opaco and _opaco_cuenta(d, dueno_lock, mio, es_git):
+            sin_ver = True
     if any(re.match(r"^/mnt/[a-z]/", r, re.I) for r in raices):  # unidad de Windows vista desde WSL
         w = _git_windows_activo()
         if w is None or w:
@@ -723,6 +729,25 @@ def _proc_oculto(proc: Path) -> bool:
                 if o.startswith("hidepid=") and o.split("=", 1)[1] not in ("0", "off"):
                     return True
     return False
+
+
+def _uid_propio() -> int | None:
+    """uid efectivo de este proceso (el de los procesos que sí podemos inspeccionar); None si no hay uids."""
+    return os.geteuid() if hasattr(os, "geteuid") else None
+
+
+def _opaco_cuenta(d: Path, dueno_lock: int | None, mio: int | None, es_git: bool) -> bool:
+    """Un proceso que no se deja inspeccionar, ¿impide declarar libre el cerrojo?
+
+    Solo si pudo crearlo (su uid de ficheros es el dueño del cerrojo, que git crea con O_EXCL, o no se sabe de quién
+    es alguno de los dos) y, además, es un git o el cerrojo es de otro usuario (p. ej. un `sudo git …`, cuyos
+    procesos no podemos ver). Un proceso nuestro que no es git y no se deja ver (no volcable: un demonio que cambió
+    de credenciales, otro perfil de AppArmor…) no es quien crea un `index.lock`: contarlo dejaría el arreglo
+    bloqueado para siempre en máquinas donde siempre hay alguno (como los runners de la CI)."""
+    u = _uid_fs(d)
+    if not (u is None or dueno_lock is None or u == dueno_lock):
+        return False  # otro usuario: no pudo crear este cerrojo
+    return es_git or dueno_lock is None or mio is None or dueno_lock != mio
 
 
 def _uid_fs(d: Path) -> int | None:
