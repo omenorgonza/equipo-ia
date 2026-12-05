@@ -148,10 +148,12 @@ El formato (detallado en
   su ID, por ejemplo `## NOM-02`. El texto sigue debajo, puede ocupar varios
   párrafos y termina en la siguiente regla, en la sección `bloquea:` o al
   final del archivo.
-- El ID es un prefijo en mayúsculas, un guion y dos dígitos
-  (`[A-Z]+-[0-9]{2}`: `NOM-02`, `SEG-10`). Debe ser único en toda la
-  carpeta; si se repite, vale la primera definición (por orden de archivo y
-  línea) y el coordinador avisa en su log.
+- El ID debe seguir el formato de un prefijo en mayúsculas, un guion y dos dígitos
+  (`[A-Z]+-[0-9]{2}`, por ejemplo `NOM-02`, `SEG-10`). El ID debe ser único en
+  toda la carpeta; si se repite, vale la primera definición (por orden de archivo
+  y línea) y el coordinador avisa en su log.
+- El campo `bloquea:` puede citar IDs de otros archivos y el lector avisa de
+  referencias sin definición.
 - Para añadir una regla, elige un prefijo que agrupe el tema y el siguiente
   número libre. Para editarla, cambia su texto sin tocar el ID, así los
   hallazgos antiguos siguen apuntando a la misma regla.
