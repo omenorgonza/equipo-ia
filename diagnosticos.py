@@ -153,14 +153,14 @@ def clasificar(causa: str, texto: str = "") -> str:
 
 
 def _clasificar_causa(c: str) -> str:
+    if c.startswith("CI en rojo"):
+        return "ci-rojo"
     if c.startswith("No pude subir la rama"):
         return "push"
     if c.startswith("Cuota agotada"):
         return "cuota"
     if "PR con conflictos" in c:
         return "conflictos"
-    if c.startswith("CI en rojo"):
-        return "ci-rojo"
     if "rondas agotadas" in c or "sin más rondas" in c:
         return "rondas-agotadas"
     if c.startswith("Error de red"):
@@ -308,7 +308,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             _op("Replantear la tarea", f"Divídela o concreta sus criterios (o ponle `revision:laxa`) y `reanudar {n}`.",
                 accion=_reanudar())]
     elif caso == "index-lock":
-        ruta = ruta_index_lock(texto) or ruta_index_lock(causa)
+        ruta = ruta_index_lock(causa) or ruta_index_lock(texto)
         detalle = ruta
         retirar = _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
                       f"`reanudar {n}`.", accion=_reanudar())
@@ -674,7 +674,11 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
         dueno_lock = None
     yo = os.getpid()
     sin_ver = False  # algún proceso que podría tener el cerrojo abierto y al que no se ha podido inspeccionar
-    for d in proc.iterdir():
+    try:
+        procesos = list(proc.iterdir())
+    except OSError:
+        return None
+    for d in procesos:
         if not d.name.isdigit() or int(d.name) == yo:
             continue
         opaco = False  # sin permiso para ver sus descriptores (otro usuario, o un proceso nuestro no volcable)
@@ -683,14 +687,14 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
                 try:
                     if os.readlink(fd) == lock_r:
                         return True
-                except PermissionError:
-                    opaco = True  # se listan sus descriptores, pero no se ve a qué apunta este: puede ser el cerrojo
-                except OSError:
+                except FileNotFoundError:
                     continue  # descriptor cerrado entretanto
-        except PermissionError:
-            opaco = True
-        except OSError:
+                except OSError:
+                    opaco = True  # descriptor visible cuyo destino no se puede comprobar
+        except FileNotFoundError:
             pass  # proceso ya terminado
+        except OSError:
+            opaco = True
         try:
             args = (d / "cmdline").read_bytes().split(b"\0")
             nombre = (d / "comm").read_text(errors="replace").strip()

@@ -735,6 +735,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         its, rec = lectura["items"], lectura.get("siguiente") or {}
         salida["siguiente"] = siguiente_json(rec)
         prs = prs_registro(nombre)
+        directorio_proyecto = E.PROYECTOS / nombre
         # #58: con `diagnosticos.arreglar_solos` desactivado el coordinador no reanuda nada solo, aunque en el registro
         # quede la hora que programó cuando estaba activo: el panel ya no recomienda esperar.
         reanudar = reanudaciones(nombre) if D.config(cfg)["arreglar_solos"] else {}
@@ -787,7 +788,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 cuando = reanudar.get(((it["repo"] or "").lower(), it["numero"]))
                 # #58: causa en claro y árbol de soluciones; sin cuota, solo «Esperar» si la reanudación está programada
                 # El index.lock solo se da por propio si es del worktree de ESTE proyecto (no de otro con el mismo N)
-                extra_diag = {"proyecto": str(E.PROYECTOS / nombre)}
+                extra_diag = {"proyecto": directorio_proyecto}
                 if cuando:
                     extra_diag["reanudar_en"] = D.hora_local(cuando)
                 diag = D.diagnosticar(it["bloqueo"], it["numero"], extra=extra_diag, cfg=cfg)

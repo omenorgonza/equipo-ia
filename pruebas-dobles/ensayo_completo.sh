@@ -2261,12 +2261,14 @@ for causa, caso in casos.items():
     if caso != "otro":
         assert D.clasificar(causa, log_ci) == D.clasificar(causa) == caso, (causa, D.clasificar(causa, log_ci))
 assert D.diagnosticar("CI en rojo: pruebas=FAILURE (PR #3)", 3, log_ci)["caso"] == "ci-rojo"
+assert D.clasificar("CI en rojo: test_PR con conflictos; index.lock; commit_refs") == "ci-rojo"
 assert D.clasificar("Algo raro", log_ci) == "index-lock" and D.clasificar("Algo raro", "fatal error in commit_refs") == "push"
 # index.lock: solo se recomienda esperar si el coordinador lo va a retirar solo
 causa_lock = f"Error inesperado: git add -A falló: fatal: Unable to create '{lock}': File exists."
 def recomendada(d): return [o["titulo"] for o in d["opciones"] if o["recomendada"]]
 si = {"arreglar_solos": True, "index_lock": lock}
 assert recomendada(D.diagnosticar(causa_lock, 3, extra=si)) == ["Esperar al ciclo siguiente"]
+assert D.diagnosticar(causa_lock, 3, log_ci.replace(lock, "/ajeno/.git/index.lock"), extra=si)["detalle"] == lock
 for extra, cfg in (({"index_lock": lock}, {"diagnosticos": {"arreglar_solos": False}}),   # arreglos desactivados
                    ({"arreglar_solos": False, "index_lock": lock}, None),
                    ({"arreglar_solos": True, "index_lock": "/otro/repo/.git/index.lock"}, None),  # cerrojo ajeno
@@ -2279,16 +2281,20 @@ for extra, cfg in (({"index_lock": lock}, {"diagnosticos": {"arreglar_solos": Fa
 d = D.diagnosticar("Algo raro", 3, log_ci, extra=si)
 assert d["caso"] == "index-lock" and recomendada(d) == ["Retirarlo tú"], d
 # Cerrojo propio detectado en disco: git-dir de `<proyecto>/worktrees/issue-N` (y no el de otra tarea u otro repo)
-import os, subprocess, tempfile
+import os, tempfile
 from pathlib import Path
+from unittest.mock import patch
+import panel
 os.environ.pop("EQUIPO_IA_PROYECTO", None)
-t = Path(tempfile.mkdtemp())
-subprocess.run(["git", "init", "-q", str(t / "clon")], check=True)
-subprocess.run(["git", "-C", str(t / "clon"), "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-subprocess.run(["git", "-C", str(t / "clon"), "worktree", "add", "-q", "-b", "r3", str(t / "worktrees" / "issue-3")], check=True)
-gd = subprocess.run(["git", "-C", str(t / "worktrees" / "issue-3"), "rev-parse", "--absolute-git-dir"],
-                    capture_output=True, text=True, check=True).stdout.strip()
-propio = os.path.join(gd, "index.lock")
+temporal = tempfile.TemporaryDirectory()
+t = Path(temporal.name) / "propietario"
+wt = t / "worktrees" / "issue-3"
+gd = t / "clon" / ".git" / "worktrees" / "issue-3"
+wt.mkdir(parents=True)
+gd.mkdir(parents=True)
+(gd / "gitdir").write_text(f"{wt / '.git'}\n")
+(wt / ".git").write_text(f"gitdir: {gd}\n")
+propio = str(gd / "index.lock")
 assert D.lock_de_la_tarea(propio, 3) and not D.lock_de_la_tarea(propio, 4)
 assert not D.lock_de_la_tarea(str(t / "clon" / ".git" / "index.lock"), 3)
 c = f"Error inesperado: git add -A falló: fatal: Unable to create '{propio}': File exists."
@@ -2299,9 +2305,17 @@ assert recomendada(D.diagnosticar(c, 3, cfg={"diagnosticos": {"arreglar_solos": 
 assert D.lock_de_la_tarea(propio, 3, t) and not D.lock_de_la_tarea(propio, 3, t / "otro-proyecto")
 assert recomendada(D.diagnosticar(c, 3, extra={"proyecto": str(t)}, cfg={})) == ["Esperar al ciclo siguiente"]
 assert recomendada(D.diagnosticar(c, 3, extra={"proyecto": str(t / "otro-proyecto")}, cfg={})) == ["Retirarlo tú"]
-import panel, inspect
-fuente = inspect.getsource(panel.estado_proyecto)
-assert '"proyecto": str(E.PROYECTOS / nombre)' in fuente and "extra=extra_diag" in fuente, "el panel no pasa su proyecto"
+tarjeta = {"numero": 3, "estado": "Backlog", "abierta": True, "bloqueo": c, "repo": "oscar/demo-app",
+           "titulo": "Cerrojo", "url": "", "prioridad": "", "etiquetas": []}
+lectura = {"items": [tarjeta], "siguiente": {}}
+cfg = {"repo": tarjeta["repo"], "tablero": {"numero": 1}}
+with patch.object(panel.E, "PROYECTOS", t.parent), patch.object(panel.E, "cfg_proyecto", return_value=cfg), \
+     patch.object(panel, "cacheado", side_effect=lambda clave, *_: lectura if clave.startswith("items:") else {}), \
+     patch.object(panel, "datos_repo", return_value={"alertas": {}, "ci": {}, "secreto": True}):
+    for proyecto, esperada in (("propietario", "Esperar al ciclo siguiente"), ("ajeno", "Retirarlo tú")):
+        aviso, = [a for a in panel.estado_proyecto(proyecto)["atencion"] if a["tipo"] == "bloqueo"]
+        assert aviso["opciones"][0].startswith(f"⭐ A. {esperada}:"), aviso
+temporal.cleanup()
 # Cuota: solo se promete la reanudación sola si el coordinador la ha programado (arreglar_solos)
 q = D.diagnosticar("Cuota agotada o límite de uso alcanzado", 3)
 assert "se reanuda sola" not in q["explicacion"] + D.arbol(q["opciones"]) and q["opciones"][0]["titulo"] != "Esperar", q
@@ -2581,7 +2595,7 @@ base = os.environ["BASE_DC"]
 r = subprocess.run(["git", "-C", os.environ["REM"], "merge-base", "--is-ancestor", base, f"refs/heads/{rama}"])
 assert r.returncode == 0, f"la rama remota {rama} no contiene el commit de la base {base}"
 assert subprocess.run(["git", "-C", os.environ["REM"], "merge-base", "--is-ancestor", f"refs/heads/{rama}", base]
-                      ).returncode != 0, "la rama remota de la PR no conserva sus propios commits"
+                      ).returncode == 1, "la rama remota de la PR debe contener commits propios además de la base"
 l = log_de("L3")
 assert "merge limpio; hecho y subido sin llamar al agente" in l and f"#{n}: invocando agente" not in l, l
 assert f"#{n}: CI en verde" in l, l
@@ -2638,8 +2652,8 @@ def readlink(ruta, *a, **k):
     if str(ruta) == f"/proc/{p.pid}/cwd":
         raise PermissionError(13, "Permission denied", str(ruta))
     return original_readlink(ruta, *a, **k)
-def readlink_fd(ruta, *a, **k):  # se listan sus descriptores, pero no se puede resolver ninguno
-    if str(ruta).startswith(f"/proc/{p.pid}/fd/"):
+def readlink_fd(ruta, *a, **k):  # solo falla el descriptor que apunta al cerrojo
+    if str(ruta) == f"/proc/{p.pid}/fd/3":
         raise PermissionError(13, "Permission denied", str(ruta))
     return original_readlink(ruta, *a, **k)
 try:
