@@ -778,7 +778,7 @@ carreras = [b(detalle="Otro proceso puede escribir entre la lectura y la escritu
             b(detalle="Condición de carrera al guardar"), b(detalle="Si se interrumpe a mitad del ciclo, se pierde")]
 for tipo, n in (("cambios", 1), ("regresiones", 2)):
     r = C.aplicar_criterio(copy.deepcopy(carreras), "normal", tipo, {"a.py"}, n, crit)
-    assert all(x["gravedad"] == "menor" and x["rebajado"] == C.REBAJA_CARRERA for x in r), r
+    assert all(x["gravedad"] == "menor" and x["rebajado"].startswith(C.REBAJA_CARRERA + " (patrón: «") for x in r), r
 assert C.aplicar_criterio(copy.deepcopy(carreras), "estricto", "cambios", set(), 1, crit) == carreras
 assert "carrera" in C.linea_hallazgo(C.aplicar_criterio([carreras[0]], "normal", "cambios", set())[0])
 assert not C.es_carrera(b(detalle="El título no explica qué hace"))
@@ -797,6 +797,33 @@ assert not C.es_carrera(res), res
 r = C.aplicar_criterio([dict(res)], "laxa", "cambios", set(), 1,
                        C.lista_criterios("- El formulario muestra un resumen antes de guardar"))
 assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
+# #75: «entre», «justo» o «mientras» sin otro actor no son una carrera: el criterio citado sigue bloqueando.
+pasos = b(detalle="No aparece el resumen entre los pasos 2 y 3 ni entre dos pasos cualesquiera", clase="criterio",
+          criterio="El asistente muestra un resumen entre los pasos 2 y 3",
+          como_reproducir="Abre el asistente y completa el paso 2: justo entre el paso 2 y el 3 no aparece el resumen; "
+                          "mientras rellenas el paso 3 tampoco, ni justo antes de terminar")
+assert not C.es_carrera(pasos), C.motivo_carrera(pasos)
+crit_pasos = C.lista_criterios("- El asistente muestra un resumen entre los pasos 2 y 3")
+for criterio, tipo, n in (("normal", "cambios", 1), ("normal", "regresiones", 3), ("laxa", "cambios", 1)):
+    r = C.aplicar_criterio([dict(pasos, relacion="pendiente")], criterio, tipo, {"a.py"}, n, crit_pasos)
+    assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], (criterio, tipo, r)
+# «haz que el asistente…» no nombra a otro actor: «justo antes» sigue sin bastar para rebajar.
+asis = dict(pasos, como_reproducir="Completa el paso 2, justo antes de avanzar al 3, y haz que el asistente muestre "
+                                   "el resumen pulsando Vista previa. El resumen no aparece")
+assert not C.es_carrera(asis), C.motivo_carrera(asis)
+r = C.aplicar_criterio([dict(asis)], "normal", "cambios", set(), 1, crit_pasos)
+assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
+assert C.motivo_carrera(b(detalle="Haz que el panel guarde justo antes de que termine el ciclo")), "actor nombrado"
+# Con otro actor, la misma palabra sí delata la carrera: se rebaja con la nota y el patrón.
+tarjeta = b(como_reproducir="Haz que el coordinador mueva la tarjeta justo entre la lectura y la escritura del workflow")
+r = C.aplicar_criterio([tarjeta], "normal", "cambios", set(), 1, crit)
+assert r[0]["gravedad"] == "menor" and r[0]["rebajado"].startswith(C.REBAJA_CARRERA + " (patrón: «"), r
+assert "«entre la lectura y»" in r[0]["rebajado"], r
+assert C.es_carrera(b(detalle="Si alguien cambia la etiqueta mientras se aplica el agente, se pierde"))
+# Fallos provocados de un servicio externo: transitorios.
+gh = b(como_reproducir="Haz fallar dos veces la consulta a GitHub")
+r = C.aplicar_criterio([gh], "normal", "cambios", set(), 1, crit)
+assert r[0]["gravedad"] == "menor" and "Haz fallar" in r[0]["rebajado"], r
 # 2) Ronda 3: solo bloquea lo que cita un criterio (por texto, fragmento o número); la intensiva, no.
 r3 = [b(relacion="pendiente"), b(relacion="pendiente", criterio="existe docs/a.md"),
       b(relacion="pendiente", criterio="2"), b(relacion="pendiente", criterio="criterio 7"),

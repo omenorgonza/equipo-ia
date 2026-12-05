@@ -2732,21 +2732,49 @@ REBAJA_LAXA = "revisión laxa: solo bloquean criterios de aceptación incumplido
 # lectura y la escritura…». Cada guarda nueva abre otra carrera; para un equipo de una persona no compensa.
 _RE_CARRERA = re.compile(
     # Frases concretas, no la palabra «carrera» suelta: «guarda la carrera profesional» no es una carrera entre procesos.
+    # Bastan por sí solas: describen concurrencia, pasos internos del programa o fallos transitorios.
     r"condici[oó]n(?:es)? de carrera|carreras? (?:entre|con) (?:procesos|hilos|ciclos|escrituras|lecturas|peticiones|"
     r"el coordinador|el panel|otro|otra|dos)|\brace condition|\bdata race|toctou|"
-    r"entre (?:la|el|su|una|un) (?:última |primera |segunda )?(?:lectura|consulta|comprobación|"
-    # «justo antes de guardar» no implica concurrencia (un solo usuario lo reproduce siempre): solo «justo entre».
-    r"validación|relectura|escritura|llamada|paso|ciclo)s? y |justo entre |"
+    r"entre (?:la|el|su|una|un) (?:última |primera |segunda )?(?:lectura|relectura|consulta|comprobación|llamada|"
+    r"escritura|ciclo)s? y |"
     r"simult[aá]ne|concurren|transitori|fallo temporal|error temporal|intermitente|"
     r"escrituras? parcial|a mitad (?:de|del) (?:ciclo|paso|proceso|la escritura|una escritura)|"
     r"ca[ií]da (?:justo|entre|del coordinador|a mitad)|se interrumpe (?:a mitad|entre|el coordinador|el proceso)|"
-    r"entre dos (?:pasos|escrituras|lecturas|ciclos|procesos)|otro proceso|dos procesos",
+    r"entre dos (?:escrituras|lecturas|ciclos|procesos)|otro proceso|dos procesos|"
+    # Fallos provocados de un servicio externo (#75): «haz fallar dos veces la consulta a GitHub».
+    r"\bha(?:z|ce|cer|ga) fallar\b|\bfall(?:a|an|ar|e|en) (?:dos|tres|varias|\d+) veces|corte de red|se corta la red",
     re.I)
+# Frases que solo indican una carrera si además interviene otro actor (#75): un solo usuario también reproduce «un
+# resumen entre los pasos 2 y 3», «justo antes de guardar» o «mientras rellenas el paso 3».
+_RE_CARRERA_DEBIL = re.compile(
+    r"justo (?:entre|antes|después|despues)\b|\bmientras\b|entre (?:la|el|su|una|un) (?:validación|paso)s? y |"
+    r"entre dos pasos",
+    re.I)
+# El otro actor tiene que estar nombrado: «haz que el asistente muestre…» lo reproduce un solo usuario (#75).
+_ACTORES = (r"(?:el coordinador|el panel|el workflow|github|alguien|"
+            r"otr[oa] (?:hilo|ciclo|proceso|agente|usuario|instancia|pestaña|petición|coordinador|panel))")
+_RE_ACTOR = re.compile(
+    r"\bha(?:z|ga|cer) que " + _ACTORES + r"\b|\balguien\b|en paralelo|"
+    r"\botr[oa] (?:hilo|ciclo|proceso|agente|usuario|instancia|pestaña|petición|coordinador|panel)\b|"
+    r"\b(?:el coordinador|el panel|github|el workflow) (?:mueve|mueva|escribe|escriba|cambia|cambie|edita|edite|"
+    r"borra|borre|modifica|modifique|actualiza|actualice|cierra|cierre|relee|lee)\b",
+    re.I)
+
+
+def motivo_carrera(h: dict) -> str:
+    """Frase del detalle o la reproducción del hallazgo que lo delata como carrera entre procesos o fallo transitorio
+    («» si no lo es). Una frase débil («entre», «justo», «mientras») solo cuenta junto a otro actor."""
+    texto = f"{h.get('detalle') or ''}\n{h.get('como_reproducir') or ''}"
+    m = _RE_CARRERA.search(texto)
+    if m:
+        return m.group(0).strip()
+    debil, actor = _RE_CARRERA_DEBIL.search(texto), _RE_ACTOR.search(texto)
+    return f"{actor.group(0).strip()} … {debil.group(0).strip()}" if debil and actor else ""
 
 
 def es_carrera(h: dict) -> bool:
     """¿El hallazgo describe una carrera entre procesos o un fallo transitorio (por su detalle o su reproducción)?"""
-    return bool(_RE_CARRERA.search(f"{h.get('detalle') or ''}\n{h.get('como_reproducir') or ''}"))
+    return bool(motivo_carrera(h))
 
 
 def _norm_criterio(texto: str) -> str:
@@ -2805,8 +2833,8 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
             continue
         elif not h.get("como_reproducir"):
             motivo = REBAJA_SIN_REPRO
-        elif es_carrera(h):
-            motivo = REBAJA_CARRERA
+        elif carrera := motivo_carrera(h):
+            motivo = f"{REBAJA_CARRERA} (patrón: «{carrera}»)"
         elif regla:  # regla de `bloquea:`: mantiene la gravedad del revisor
             pass
         elif criterio == "laxa" and h.get("clase") != "seguridad" and not cita_criterio(h, criterios):
