@@ -203,10 +203,11 @@ def _cfg_entorno() -> dict:
     return {"diagnosticos": d}
 
 
-def lock_de_la_tarea(ruta: str | Path, numero: int) -> bool:
+def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
     """¿Es `ruta` el `index.lock` del worktree de la tarea? Su git-dir (`<clon>/.git/worktrees/<nombre>`) apunta a
     `<proyecto>/worktrees/issue-N/.git` y ese worktree apunta de vuelta al mismo git-dir. Un cerrojo de otro
-    repositorio (o de otro proyecto, o de otra tarea) no lo retira el coordinador: no se promete el arreglo."""
+    repositorio (o de otro proyecto, o de otra tarea) no lo retira el coordinador: no se promete el arreglo.
+    `proyecto`: carpeta del proyecto de la tarea (el panel consulta varios); sin ella, la de EQUIPO_IA_PROYECTO."""
     try:
         lock = Path(ruta)
         if lock.name != "index.lock":
@@ -218,9 +219,13 @@ def lock_de_la_tarea(ruta: str | Path, numero: int) -> bool:
         wt = enlace_wt.parent
         if wt.name != f"issue-{numero}" or wt.parent.name != "worktrees":
             return False
-        proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
-        lab = Path(__file__).resolve().parent
-        if proyecto and not _misma_ruta(wt.parent.parent, lab / "proyectos" / proyecto):
+        if proyecto:
+            dir_proy = Path(proyecto)
+        elif os.environ.get("EQUIPO_IA_PROYECTO"):
+            dir_proy = Path(__file__).resolve().parent / "proyectos" / os.environ["EQUIPO_IA_PROYECTO"]
+        else:
+            dir_proy = None
+        if dir_proy is not None and not _misma_ruta(wt.parent.parent, dir_proy):
             return False
         enlace = (wt / ".git").read_text(encoding="utf-8").strip()
         if not enlace.startswith("gitdir:"):
@@ -237,7 +242,8 @@ def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: 
     """¿Retirará solo el coordinador este `index.lock` si es viejo y nadie lo usa? Solo si las tres cosas se cumplen:
     el reparador lo reconoce con la causa guardada (es lo único que consulta), los arreglos automáticos están
     activos y el cerrojo es el del worktree de la tarea. `extra` puede traer lo que el llamante ya sabe:
-    {"arreglar_solos": bool, "index_lock": ruta del cerrojo propio (o "" si la tarea no tiene worktree)}."""
+    {"arreglar_solos": bool, "index_lock": ruta del cerrojo propio (o "" si la tarea no tiene worktree),
+    "proyecto": carpeta del proyecto de la tarea (para comprobar en disco que el cerrojo es suyo)}."""
     extra = extra or {}
     ruta = ruta_index_lock(causa)
     if not ruta or clasificar(causa) != "index-lock":
@@ -250,7 +256,7 @@ def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: 
     if "index_lock" in extra:
         propio = extra.get("index_lock") or ""
         return bool(propio) and _misma_ruta(ruta, propio)
-    return lock_de_la_tarea(ruta, numero)
+    return lock_de_la_tarea(ruta, numero, extra.get("proyecto"))
 
 
 def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = None,
@@ -666,7 +672,7 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
         dueno_lock: int | None = os.stat(lock_r).st_uid
     except OSError:
         dueno_lock = None
-    yo, mio = os.getpid(), _uid_propio()
+    yo = os.getpid()
     sin_ver = False  # algún proceso que podría tener el cerrojo abierto y al que no se ha podido inspeccionar
     for d in proc.iterdir():
         if not d.name.isdigit() or int(d.name) == yo:
@@ -677,8 +683,10 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
                 try:
                     if os.readlink(fd) == lock_r:
                         return True
+                except PermissionError:
+                    opaco = True  # se listan sus descriptores, pero no se ve a qué apunta este: puede ser el cerrojo
                 except OSError:
-                    continue
+                    continue  # descriptor cerrado entretanto
         except PermissionError:
             opaco = True
         except OSError:
@@ -687,7 +695,7 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
             args = (d / "cmdline").read_bytes().split(b"\0")
             nombre = (d / "comm").read_text(errors="replace").strip()
         except OSError:
-            if opaco and _opaco_cuenta(d, dueno_lock, mio, es_git=False):
+            if opaco and _opaco_cuenta(d, dueno_lock):
                 sin_ver = True
             continue
         args = [a.decode(errors="replace") for a in args if a]
@@ -703,7 +711,7 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
                 opaco = True  # no se ve en qué carpeta trabaja
             except OSError:
                 pass
-        if opaco and _opaco_cuenta(d, dueno_lock, mio, es_git):
+        if opaco and _opaco_cuenta(d, dueno_lock):
             sin_ver = True
     if any(re.match(r"^/mnt/[a-z]/", r, re.I) for r in raices):  # unidad de Windows vista desde WSL
         w = _git_windows_activo()
@@ -731,23 +739,15 @@ def _proc_oculto(proc: Path) -> bool:
     return False
 
 
-def _uid_propio() -> int | None:
-    """uid efectivo de este proceso (el de los procesos que sí podemos inspeccionar); None si no hay uids."""
-    return os.geteuid() if hasattr(os, "geteuid") else None
-
-
-def _opaco_cuenta(d: Path, dueno_lock: int | None, mio: int | None, es_git: bool) -> bool:
+def _opaco_cuenta(d: Path, dueno_lock: int | None) -> bool:
     """Un proceso que no se deja inspeccionar, ¿impide declarar libre el cerrojo?
 
-    Solo si pudo crearlo (su uid de ficheros es el dueño del cerrojo, que git crea con O_EXCL, o no se sabe de quién
-    es alguno de los dos) y, además, es un git o el cerrojo es de otro usuario (p. ej. un `sudo git …`, cuyos
-    procesos no podemos ver). Un proceso nuestro que no es git y no se deja ver (no volcable: un demonio que cambió
-    de credenciales, otro perfil de AppArmor…) no es quien crea un `index.lock`: contarlo dejaría el arreglo
-    bloqueado para siempre en máquinas donde siempre hay alguno (como los runners de la CI)."""
+    Sí, salvo que sea de otro usuario distinto del dueño del cerrojo (git lo crea con O_EXCL y su uid de ficheros
+    queda como dueño): ese no pudo crearlo. Que el proceso no se llame «git» no lo descarta: un hijo (un editor, un
+    hook) puede heredar el descriptor abierto del cerrojo, y su nombre no prueba nada. Si no se puede inspeccionar,
+    no se declara libre: decide Óscar."""
     u = _uid_fs(d)
-    if not (u is None or dueno_lock is None or u == dueno_lock):
-        return False  # otro usuario: no pudo crear este cerrojo
-    return es_git or dueno_lock is None or mio is None or dueno_lock != mio
+    return u is None or dueno_lock is None or u == dueno_lock
 
 
 def _uid_fs(d: Path) -> int | None:
