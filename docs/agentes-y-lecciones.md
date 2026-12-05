@@ -92,11 +92,15 @@ encontraba otra carrera entre procesos («haz que el coordinador mueva la tarjet
 de una persona eso gasta cuota y tiempo sin mejorar nada. Con `normal` y `laxa`, el coordinador lo corta así:
 
 - **Carreras y fallos transitorios son menores.** Un bloqueante cuyo detalle o `como_reproducir` describe una carrera
-  (otro proceso que escribe entre la lectura y la escritura, «justo entre» dos pasos, dos procesos a la vez) o un
-  fallo transitorio (escrituras parciales, cortes o caídas a mitad de un paso) cuenta como menor, con la nota
-  «carrera entre procesos o fallo transitorio: no es un fallo del uso normal». Va a la tarjeta de flecos. Se detecta
-  por frases concretas («condición de carrera», «carrera entre procesos», «entre la lectura y la escritura»…), no por
-  la palabra «carrera» suelta: un criterio como «el formulario guarda la carrera profesional» sigue pudiendo bloquear.
+  (otro proceso que escribe entre la lectura y la escritura, dos procesos a la vez) o un fallo transitorio
+  (escrituras parciales, cortes o caídas a mitad de un paso, «haz fallar dos veces la consulta a GitHub») cuenta como
+  menor, con la nota «carrera entre procesos o fallo transitorio: no es un fallo del uso normal (patrón: «…»)», que
+  indica la frase que lo delató. Va a la tarjeta de flecos. Se detecta por frases concretas («condición de carrera»,
+  «carrera entre procesos», «entre la lectura y la escritura»…), no por la palabra «carrera» suelta: un criterio como
+  «el formulario guarda la carrera profesional» sigue pudiendo bloquear. Las palabras «justo entre/antes/después»,
+  «mientras», «entre dos pasos» o «entre el paso… y» solo cuentan si además interviene otro actor («haz que el
+  coordinador…», «alguien», «otro usuario», «GitHub cambia…»): «el asistente muestra un resumen entre los pasos 2 y
+  3», reproducido por un solo usuario, sigue bloqueando (#75).
 - **Desde la ronda 3, solo criterios.** En la ronda 3 y siguientes (salvo la intensiva), un bloqueante que no cita un
   criterio de aceptación de la tarea en su campo `criterio` (el texto, un fragmento reconocible o su número en la
   lista) cuenta como menor. El prompt del revisor se lo dice en esa ronda.
