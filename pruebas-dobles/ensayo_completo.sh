@@ -807,6 +807,13 @@ crit_pasos = C.lista_criterios("- El asistente muestra un resumen entre los paso
 for criterio, tipo, n in (("normal", "cambios", 1), ("normal", "regresiones", 3), ("laxa", "cambios", 1)):
     r = C.aplicar_criterio([dict(pasos, relacion="pendiente")], criterio, tipo, {"a.py"}, n, crit_pasos)
     assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], (criterio, tipo, r)
+# «haz que el asistente…» no nombra a otro actor: «justo antes» sigue sin bastar para rebajar.
+asis = dict(pasos, como_reproducir="Completa el paso 2, justo antes de avanzar al 3, y haz que el asistente muestre "
+                                   "el resumen pulsando Vista previa. El resumen no aparece")
+assert not C.es_carrera(asis), C.motivo_carrera(asis)
+r = C.aplicar_criterio([dict(asis)], "normal", "cambios", set(), 1, crit_pasos)
+assert r[0]["gravedad"] == "bloqueante" and "rebajado" not in r[0], r
+assert C.motivo_carrera(b(detalle="Haz que el panel guarde justo antes de que termine el ciclo")), "actor nombrado"
 # Con otro actor, la misma palabra sí delata la carrera: se rebaja con la nota y el patrón.
 tarjeta = b(como_reproducir="Haz que el coordinador mueva la tarjeta justo entre la lectura y la escritura del workflow")
 r = C.aplicar_criterio([tarjeta], "normal", "cambios", set(), 1, crit)

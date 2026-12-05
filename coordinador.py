@@ -2750,9 +2750,12 @@ _RE_CARRERA_DEBIL = re.compile(
     r"justo (?:entre|antes|después|despues)\b|\bmientras\b|entre (?:la|el|su|una|un) (?:validación|paso)s? y |"
     r"entre dos pasos",
     re.I)
+# El otro actor tiene que estar nombrado: «haz que el asistente muestre…» lo reproduce un solo usuario (#75).
+_ACTORES = (r"(?:el coordinador|el panel|el workflow|github|alguien|"
+            r"otr[oa] (?:hilo|ciclo|proceso|agente|usuario|instancia|pestaña|petición|coordinador|panel))")
 _RE_ACTOR = re.compile(
-    r"\bha(?:z|ga|cer) que (?:el|la|los|las|otro|otra|alguien|github)\b|\balguien\b|en paralelo|"
-    r"\botr[oa] (?:hilo|ciclo|agente|usuario|instancia|pestaña|petición|coordinador|panel)\b|"
+    r"\bha(?:z|ga|cer) que " + _ACTORES + r"\b|\balguien\b|en paralelo|"
+    r"\botr[oa] (?:hilo|ciclo|proceso|agente|usuario|instancia|pestaña|petición|coordinador|panel)\b|"
     r"\b(?:el coordinador|el panel|github|el workflow) (?:mueve|mueva|escribe|escriba|cambia|cambie|edita|edite|"
     r"borra|borre|modifica|modifique|actualiza|actualice|cierra|cierre|relee|lee)\b",
     re.I)

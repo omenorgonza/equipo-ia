@@ -100,7 +100,8 @@ de una persona eso gasta cuota y tiempo sin mejorar nada. Con `normal` y `laxa`,
   «el formulario guarda la carrera profesional» sigue pudiendo bloquear. Las palabras «justo entre/antes/después»,
   «mientras», «entre dos pasos» o «entre el paso… y» solo cuentan si además interviene otro actor («haz que el
   coordinador…», «alguien», «otro usuario», «GitHub cambia…»): «el asistente muestra un resumen entre los pasos 2 y
-  3», reproducido por un solo usuario, sigue bloqueando (#75).
+  3», reproducido por un solo usuario, sigue bloqueando (#75). El actor tiene que estar nombrado: «haz que el
+  asistente muestre…» no cuenta como otro actor.
 - **Desde la ronda 3, solo criterios.** En la ronda 3 y siguientes (salvo la intensiva), un bloqueante que no cita un
   criterio de aceptación de la tarea en su campo `criterio` (el texto, un fragmento reconocible o su número en la
   lista) cuenta como menor. El prompt del revisor se lo dice en esa ronda.
