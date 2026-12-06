@@ -1,4 +1,4 @@
-"""Panel local del Equipo IA: http://127.0.0.1:8765 (solo en tu PC).
+"""Panel local de __NOMBRE_EQUIPO__: http://127.0.0.1:8765 (solo en tu PC).
 
 Muestra todos los proyectos, lo que requiere tu atención, el estado de cada tablero y un resumen del
 README; permite arrancar/parar el equipo de un proyecto, reintentar tareas y dar de alta proyectos.
@@ -6,6 +6,7 @@ README; permite arrancar/parar el equipo de un proyecto, reintentar tareas y dar
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
@@ -28,6 +29,32 @@ TOKEN = secrets.token_urlsafe(24)
 _cache: dict = {}
 _cache_lock = threading.Lock()
 TRABAJOS: dict[str, dict] = {}
+# Mismo valor por defecto que el coordinador (su constante compartida, si la define).
+NOMBRE_EQUIPO_DEFECTO = getattr(C, "NOMBRE_EQUIPO_DEFECTO", None) or "IA-Team"
+
+
+def nombre_equipo(cfg: dict | None = None) -> str:
+    """Nombre del equipo: «nombre_equipo» de equipo.json (o del cfg dado); «IA-Team» si falta o está vacío.
+    Usa la función nombre_equipo del coordinador si existe, para que panel y coordinador digan lo mismo."""
+    if cfg is None:
+        try:
+            cfg = E.equipo_cfg()
+        except Exception:  # noqa: BLE001 — sin config legible, el nombre por defecto
+            cfg = {}
+    fn = getattr(C, "nombre_equipo", None)
+    if callable(fn):
+        try:
+            v = fn(cfg)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        except Exception:  # noqa: BLE001 — firma distinta o cfg raro: se resuelve aquí
+            pass
+    v = cfg.get("nombre_equipo") if isinstance(cfg, dict) else None
+    return v.strip() if isinstance(v, str) and v.strip() else NOMBRE_EQUIPO_DEFECTO
+
+
+# El docstring del módulo dice el nombre configurado (nombre_equipo de equipo.json), no uno fijo.
+__doc__ = (__doc__ or "").replace("__NOMBRE_EQUIPO__", nombre_equipo())
 
 
 def cacheado(clave: str, ttl: int, fn, forzar=False):
@@ -873,7 +900,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         st = cacheado(f"pr:{url}", 300, lambda u=url: gh_json("pr", "view", u, "--json", "state") or {}, forzar)
         if isinstance(st, dict) and st.get("state") == "OPEN":
             salida["atencion"].append({"nivel": "media", "tipo": "instalacion", "url": url,
-                                       "texto": "PR de instalación del Equipo IA pendiente de integrar"})
+                                       "texto": f"PR de instalación de {nombre_equipo(cfg)} pendiente de integrar"})
     orden = {"alta": 0, "media": 1, "info": 2}
     salida["atencion"].sort(key=lambda a: orden[a["nivel"]])
     return salida
@@ -883,7 +910,7 @@ def estado_general(forzar=False) -> dict:
     lista = E.proyectos()
     with ThreadPoolExecutor(max_workers=4) as ex:
         datos = list(ex.map(lambda p: estado_proyecto(p, forzar), lista))
-    return {"proyectos": datos, "generado": C.ahora(), "trabajos": [
+    return {"proyectos": datos, "generado": C.ahora(), "nombre_equipo": nombre_equipo(), "trabajos": [
         {"id": k, "titulo": v["titulo"], "estado": v["estado"]} for k, v in TRABAJOS.items()]}
 
 
@@ -1164,7 +1191,8 @@ class Manejador(BaseHTTPRequestHandler):
             return self._json({"error": "host no permitido"}, 403)
         ruta = self.path.split("?")[0]
         if ruta == "/":
-            b = PAGINA.replace("__TOKEN__", TOKEN).encode("utf-8")
+            b = PAGINA.replace("__TOKEN__", TOKEN).replace("__NOMBRE_EQUIPO__", html.escape(nombre_equipo())) \
+                .encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(b)))
@@ -1256,7 +1284,7 @@ class Manejador(BaseHTTPRequestHandler):
 def servir(puerto: int = 8765, abrir: bool = True) -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)
     url = f"http://127.0.0.1:{puerto}"
-    print(f"Panel del Equipo IA en {url}  (Ctrl+C para cerrarlo; los equipos arrancados siguen en marcha)")
+    print(f"Panel de {nombre_equipo()} en {url}  (Ctrl+C para cerrarlo; los equipos arrancados siguen en marcha)")
     if abrir:
         for cmd in (["explorer.exe", url], ["wslview", url], ["xdg-open", url]):
             try:

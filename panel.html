@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Equipo IA · Panel</title>
+<!-- Nombre del software (no del equipo, que es configurable): los ensayos esperan a que el panel lo sirva. -->
+<meta name="generator" content="Equipo IA · panel local">
+<title>__NOMBRE_EQUIPO__ · Panel</title>
 <style>
   :root {
     --bg: #f6f5f1; --card: #ffffff; --ink: #1f1e1c; --muted: #6b6a65; --line: #e4e2db;
@@ -211,7 +213,7 @@
 </head>
 <body>
 <header>
-  <h1>Equipo IA</h1>
+  <h1 id="nombre-equipo">__NOMBRE_EQUIPO__</h1>
   <span class="sub" id="gen">cargando…</span>
   <span class="sp"></span>
   <button onclick="cargar(true)">Actualizar</button>
@@ -363,6 +365,10 @@ async function cargar(forzar) {
   const nuevos = await r.json();
   if (antes !== guardados) return cargar(forzar);
   datos = nuevos;
+  if (datos.nombre_equipo) {  // por si cambia nombre_equipo en equipo.json con el panel abierto
+    document.title = `${datos.nombre_equipo} · Panel`;
+    document.getElementById("nombre-equipo").textContent = datos.nombre_equipo;
+  }
   pintar();
   if (!document.getElementById("cocina-box").hidden) pintarSelectorCocina();
 }
