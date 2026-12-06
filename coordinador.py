@@ -376,11 +376,23 @@ def entorno_limpio() -> dict:
 
 # --------------------------------------------------------------------------- procesos
 
+def env_con_pwd(env: dict | None, cwd: Path | None) -> dict | None:
+    """Con `cwd`, PWD apunta a esa carpeta. Un hijo hereda PWD del coordinador (arrancado en el lab) aunque se le lance
+    en otra carpeta, y OpenCode toma PWD (no la carpeta real) como directorio de trabajo: escribía en el lab en vez de
+    en el worktree. Comprobado: `PWD=<lab> opencode run` desde /tmp crea el archivo en el lab."""
+    if not cwd:
+        return env
+    e = dict(os.environ if env is None else env)
+    e["PWD"] = os.path.abspath(str(cwd))
+    return e
+
+
 def ejecutar(cmd: list[str], cwd: Path | None = None, timeout: int | None = None,
              stdin_text: str | None = None, env: dict | None = None,
              comprobar: bool = False) -> subprocess.CompletedProcess:
     """Ejecuta sin shell. Mata el árbol de procesos si vence el tiempo."""
     cmd = resolver_bin(cmd)
+    env = env_con_pwd(env, cwd)
     kwargs = dict(cwd=str(cwd) if cwd else None, env=env, stdout=subprocess.PIPE,
                   stderr=subprocess.PIPE, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                   text=True, encoding="utf-8", errors="replace")
@@ -414,6 +426,7 @@ def ejecutar_en_directo(cmd: list[str], cwd: Path | None = None, timeout: int | 
     `al_linea(texto)` recibe el texto ya filtrado de secretos (o None si la línea no tenía resumen);
     `al_crudo(flujo, linea)` recibe la línea tal cual («out» o «err»), para la «Cocina abierta», que filtra al escribir."""
     cmd = resolver_bin(cmd)
+    env = env_con_pwd(env, cwd)
     kwargs = dict(cwd=str(cwd) if cwd else None, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                   stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                   text=True, encoding="utf-8", errors="replace", bufsize=1)
