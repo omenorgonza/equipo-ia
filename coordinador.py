@@ -58,6 +58,23 @@ CLAVES_COMPARTIDAS = ("agentes", "ollama_url", "gh_bin", "git_bin", "max_trabaja
                       "fallos_para_escalar", "cadena_escalado")
 # Escalado automático al senior: el panel cambia estas claves del config.json y `vigilar` las relee en cada ciclo.
 CLAVES_ESCALADO = ("escalar_fallos", "fallos_para_escalar", "cadena_escalado")
+# Nombre del equipo (#66): un solo sitio. Compatibilidad: antes las notificaciones empezaban por «Equipo IA».
+NOMBRE_EQUIPO_POR_DEFECTO = "IA-Team"
+
+
+def nombre_equipo(cfg: dict | None) -> str:
+    """cfg["nombre_equipo"] si es un texto no vacío; si no, «IA-Team»."""
+    valor = (cfg or {}).get("nombre_equipo")
+    if isinstance(valor, str) and valor.strip():
+        return valor.strip()
+    return NOMBRE_EQUIPO_POR_DEFECTO
+
+
+def frase_done(cfg: dict | None) -> str:
+    """cfg["frase_done"] limpia, o "" si está vacía, ausente o no es texto."""
+    valor = (cfg or {}).get("frase_done")
+    return valor.strip() if isinstance(valor, str) else ""
+
 FALLOS_PARA_ESCALAR = (1, 2, 3, 4, 5)  # intentos del junior antes de pasar la tarea al senior
 MAX_INTENTOS_AL_DIA = 5  # vueltas que se reintenta el «Update branch» de una PR antes de dejárselo a Óscar
 # Revisión entre agentes (equipo.json → revision; cada proyecto puede cambiar claves en su config.json).
@@ -3682,7 +3699,7 @@ class Procesador:
             D.recordar(ESTADO, clave, h)
             self._marcar_corte(numero, aviso)
             rec = next((o for o in diag["opciones"] if o.get("recomendada")), diag["opciones"][0])
-            D.notificar(f"Equipo IA · #{numero} en pausa: {diag['titulo']}", f"Recomendado: {rec['titulo']}", self.cfg)
+            D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}", f"Recomendado: {rec['titulo']}", self.cfg)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
 
@@ -4668,11 +4685,13 @@ class Procesador:
             if not all(h["hecha"] for h in p["hijas"]):
                 continue
             n = it["numero"]
+            comentario = f"✅ Las {p['total']} subtareas están cerradas: la tarea queda hecha."
+            if frase_done(self.cfg):
+                comentario += f"\n\n{frase_done(self.cfg)}"
             try:
                 if it["estado"] != T.DONE:
                     self.cola.t.mover(it["item_id"], T.DONE)
-                self.gh.run("issue", "close", str(n), "--repo", self.repo, "--comment",
-                            f"✅ Las {p['total']} subtareas están cerradas: la tarea queda hecha.")
+                self.gh.run("issue", "close", str(n), "--repo", self.repo, "--comment", comentario)
             except (RuntimeError, Transitorio, T.ErrorTablero) as e:
                 log(f"#{n}: no pude cerrar la tarea madre ({_corto(str(e), 200)}); lo reintento en la próxima vuelta")
                 continue
@@ -5767,7 +5786,7 @@ def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen
         avisos.append({**a, "id": "agente-inactivo"})
     for a in D.guardar_avisos(ESTADO, avisos):
         log(f"⚠ {D.TITULOS.get(a['caso'], 'Aviso')}: {a['texto']}")
-        D.notificar(f"Equipo IA · {D.TITULOS.get(a['caso'], 'Aviso')}", a["texto"], cfg)
+        D.notificar(f"{nombre_equipo(cfg)} · {D.TITULOS.get(a['caso'], 'Aviso')}", a["texto"], cfg)
 
 
 def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:

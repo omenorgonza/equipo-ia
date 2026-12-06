@@ -1,6 +1,8 @@
 {
   "repo": "TU_USUARIO/equipo-ia-lab-ensayo",
   "autor_autorizado": "TU_USUARIO",
+  "nombre_equipo": "IA-Team",
+  "frase_done": "",
   "clon_local": "repo",
   "rama_por_defecto": null,
   "intervalo_consulta_s": 60,
