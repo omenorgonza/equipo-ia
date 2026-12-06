@@ -2,9 +2,10 @@
 
 [← Índice de la documentación](README.md)
 
-Cada proyecto tiene un GitHub Project privado («Equipo IA · <proyecto>») que hace de cola de trabajo.
-Comandos: `python3 equipo.py <proyecto> tablero ver|nueva|verificar|siguiente|rehacer` (o `python3 tablero.py …`
-en una instalación de un solo proyecto).
+Cada proyecto tiene un GitHub Project privado («IA-Team · <proyecto>», o el [nombre del equipo](#nombre-del-tablero)
+que hayas configurado) que hace de cola de trabajo.
+Comandos: `python3 equipo.py <proyecto> tablero ver|nueva|verificar|siguiente|rehacer|renombrar` (o
+`python3 tablero.py …` en una instalación de un solo proyecto).
 
 ## Columnas
 
@@ -162,7 +163,26 @@ python3 tablero.py nueva "Añadir media de puntos" --agente local \
 huecos marcados (y `--todo` se rechaza). `--dep N` añade una dependencia (sección y relación «Blocked by»: ver
 [Guía de uso](guia-uso.md#dependencias)). `--specs specs/<carpeta>/tasks.md#<ID>` añade la sección «Tarea de
 specs» (ver [Guía de uso](guia-uso.md#tarea-de-specs-sdd)). En la web: New issue → «Tarea para agente», añadirla al proyecto
-Equipo IA y moverla a To Do. Desde el panel: [Nueva tarea](panel.md#nueva-tarea).
+del equipo (IA-Team) y moverla a To Do. Desde el panel: [Nueva tarea](panel.md#nueva-tarea).
+
+## Nombre del tablero
+
+El título del tablero es `<nombre_equipo> · <repo>`, por ejemplo «IA-Team · family-finance». `nombre_equipo` se
+configura en `equipo.json` (o en el `config.json` del proyecto); vacío o ausente vale «IA-Team» (ver
+[Nombre del equipo](guia-uso.md#nombre-del-equipo)).
+
+- **Nombre antiguo**: los tableros creados antes de #66 se llaman «Equipo IA · <repo>». Se siguen reconociendo:
+  `tablero crear` sin `--titulo` reutiliza el tablero con el título antiguo en vez de crear otro, y el resto de
+  comandos trabajan con el número guardado en `config.json`, así que no hace falta renombrarlos.
+- **Renombrar**: para que el título refleje el nombre actual del equipo,
+
+  ```bash
+  python3 tablero.py renombrar          # muestra «Título actual» y «Título nuevo»; no cambia nada
+  python3 tablero.py renombrar --si     # aplica el cambio en GitHub
+  ```
+
+  (o `python3 equipo.py <proyecto> tablero renombrar [--si]`). Sin `--si` solo enseña el cambio; si el tablero ya
+  tiene ese título, lo dice y no hace nada. Úsalo también después de cambiar `nombre_equipo`.
 
 ## Qué depende del PC y qué no
 

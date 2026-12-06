@@ -309,6 +309,29 @@ Done = integrado en `main` con la CI en verde. PRO = funcionando en producción:
 (el sistema lo devuelve a Done). En `equipo-ia` no hay despliegue: **Done es el final**. En los proyectos sin
 servidor todavía, el despliegue es simulado. Más detalle en [Mantenimiento](mantenimiento.md#despliegue-y-pro).
 
+## Nombre del equipo
+
+El equipo se llama **IA-Team** (un guiño al Equipo A). El nombre sale de un solo sitio, la clave `nombre_equipo`,
+y se usa en el título del panel, en las notificaciones de Windows («IA-Team · #12 en pausa: …») y en el título del
+tablero («IA-Team · <repo>»).
+
+```json
+{
+  "nombre_equipo": "IA-Team",
+  "frase_done": "¡Me encanta que los planes salgan bien!"
+}
+```
+
+- **`nombre_equipo`**: valor por defecto «IA-Team»; si falta, está vacío o no es un texto, se usa ese. Para
+  cambiarlo, edita `equipo.json` (vale para el panel y para todos los proyectos) o el `config.json` de un proyecto
+  (solo afecta a su coordinador y su tablero; el panel lee siempre el de `equipo.json`). Reinicia el panel y el
+  coordinador (`parar` y `vigilar`) para que lo lean, y después renombra el tablero con
+  `python3 equipo.py <proyecto> tablero renombrar` (muestra el cambio) y `… tablero renombrar --si` (lo aplica):
+  ver [Nombre del tablero](tablero.md#nombre-del-tablero).
+- **`frase_done`**: frase opcional que se añade al final del comentario con el que el coordinador da por hecha una
+  [tarea grande](#tareas-grandes-y-subtareas) cuando se cierran todas sus subtareas. Vacía (`""`, el valor de
+  `config.example.json`) o ausente, no se añade nada.
+
 ## Actualizar tu instalación
 
 Cuando se integran mejoras del propio equipo:

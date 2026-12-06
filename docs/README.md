@@ -1,4 +1,4 @@
-# Documentación del equipo IA
+# Documentación de IA-Team
 
 [← Volver al README del repositorio](../README.md)
 
@@ -7,10 +7,10 @@ mantienen en la misma PR que cada mejora.
 
 | Página | De qué trata |
 |---|---|
-| [Guía de uso](guia-uso.md) | El día a día: cola y prioridades, dependencias, tareas grandes y subtareas, integrar PR, parar, bloqueos, «Cuando algo falla» (avisos, árbol de soluciones y arreglos automáticos), Done/PRO, «¿Qué hago ahora?», actualizar la instalación. |
+| [Guía de uso](guia-uso.md) | El día a día: cola y prioridades, dependencias, tareas grandes y subtareas, integrar PR, parar, bloqueos, «Cuando algo falla» (avisos, árbol de soluciones y arreglos automáticos), Done/PRO, nombre del equipo (`nombre_equipo`, `frase_done`), «¿Qué hago ahora?», actualizar la instalación. |
 | [Instalación](instalacion.md) | WSL, agentes (Claude Code, OpenCode + Ollama), token y secretos, repositorio de ensayo, migrar desde la v3, pasar a otro proyecto. |
 | [Panel](panel.md) | Qué hace el panel local y cada botón: Arrancar/Parar, Reanudar, Reintentar, color, TABLERO_TOKEN, Nueva tarea, nuevo/añadir proyecto, progreso en directo. |
-| [Tablero](tablero.md) | Columnas, quién mueve cada tarjeta, campos, plantilla, vistas y agrupación por Estado, etiquetas `estado:*`/`prioridad:*`, crear tareas. |
+| [Tablero](tablero.md) | Columnas, quién mueve cada tarjeta, campos, plantilla, vistas y agrupación por Estado, etiquetas `estado:*`/`prioridad:*`, crear tareas, renombrar el tablero. |
 | [CI y pruebas](ci-y-pruebas.md) | La CI como juez, ensayo completo, pruebas dobles (GitHub simulado) y ensayos de aceptación. |
 | [Mantenimiento](mantenimiento.md) | Workflows de Actions, versiones, seguridad, normativa BOE, deuda técnica, despliegue y PRO. |
 | [Agentes y lecciones](agentes-y-lecciones.md) | Perfiles (Codex TL, Claude senior, local junior), revisión entre agentes, reintento y escalado, motores del equipo (Codex, segundo agente local, cadena de escalado, turnos de GPU), lecciones y skills. |

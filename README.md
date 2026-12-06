@@ -1,6 +1,6 @@
 # equipo-ia-lab
 
-Un equipo pequeño de agentes de IA que trabaja sobre tus repos de GitHub: Óscar apunta y autoriza tareas en un
+**IA-Team** (sí, con guiño al Equipo A) es un equipo pequeño de agentes de IA que trabaja sobre tus repos de GitHub: Óscar apunta y autoriza tareas en un
 tablero, Codex (Team Leader) las prepara y revisa, y Claude Code u OpenCode + Ollama las desarrollan cada una en
 su `git worktree` hasta dejar una PR con la CI en verde. Solo biblioteca estándar de Python 3.9+.
 
@@ -33,6 +33,8 @@ python3 equipo.py family-finance parar        # parada suave: termina la tarea e
 o autor, un segundo agente local, cadena de escalado y turnos de GPU ([cómo](docs/agentes-y-lecciones.md#motores-del-equipo)).
 **Cambiar el agente de una tarea** (en Backlog, Planning o To Do): campo «Agente» del tablero (también en el
 móvil), desplegable del panel o etiqueta `agent:*` ([cómo](docs/tablero.md#cambiar-el-agente-de-una-tarea)).
+**Nombre del equipo**: `nombre_equipo` (por defecto «IA-Team»), `frase_done` y `tablero renombrar`
+([cómo](docs/guia-uso.md#nombre-del-equipo)).
 
 ## Documentación
 
