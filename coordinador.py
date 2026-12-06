@@ -2645,8 +2645,22 @@ class FueraDelWorktree(Bloqueo):
 
 LIMITE_COPIA_VIGIA = 5 * 1024 * 1024   # archivos con cambios previos más grandes: se vigilan, pero no se copian
 _vigia_lock = threading.Lock()
-# ruta → huella (o ("indice", ruta) → entrada del índice) que dejó una restauración: otro vigía no la deshace
+# ruta → (huella, nº) (o ("indice", ruta) → (entrada del índice, nº)) que dejó la restauración nº: otro vigía cuya
+# foto es anterior no la deshace. Una restauración anterior a la foto no justifica nada (la foto ya la incluye): si
+# contara, un `git reset` posterior que dejara lo mismo pasaría por restauración y quedaría sin detectar.
 _vigia_restaurados: dict = {}
+_vigia_seq = [0]  # número de la última restauración (bajo _vigia_lock)
+
+
+def _vigia_anotar(clave, valor) -> None:
+    _vigia_seq[0] += 1
+    _vigia_restaurados[clave] = (valor, _vigia_seq[0])
+
+
+def _vigia_ya_restaurado(clave, valor, desde: int) -> bool:
+    """¿Dejó `valor` en `clave` otro vigía con una restauración posterior a la foto (`desde`)?"""
+    previo = _vigia_restaurados.get(clave)
+    return previo is not None and previo[1] > desde and previo[0] == valor
 
 
 def _huella(p: Path) -> str | None:
@@ -2677,6 +2691,8 @@ class VigiaFuera:
                         PD / cfg.get("clon_local", "repo"), LAB / "proyectos", LAB / ".opencode",
                         LAB / "config.json", LAB / "equipo.json", LAB / "opencode.json"]
         self.repos: dict[Path, dict] = {}
+        with _vigia_lock:
+            self.desde = _vigia_seq[0]  # restauraciones posteriores a esta foto: de otro vigía, no del agente
         tops = []
         for base in (repo_que_contiene(self.cwd, incluida=False), repo_que_contiene(LAB)):
             if base is None:
@@ -2835,10 +2851,10 @@ class VigiaFuera:
             if actual is None or antes is None or actual == antes:
                 continue
             clave = ("indice", str(top / rel))
-            if _vigia_restaurados.get(clave) == actual:
+            if _vigia_ya_restaurado(clave, actual, self.desde):
                 continue  # lo dejó así otro vigía al restaurar
             nota = self._restaurar_indice(top, rel, antes)
-            _vigia_restaurados[clave] = self._entrada_indice(top, rel)
+            _vigia_anotar(clave, self._entrada_indice(top, rel))
             nombre = f"{top.name}/{rel}"
             tocadas.append(f"{nombre} (preparado en el índice de git){nota}")
             previo = self._blob(top, antes[0][1]) if antes else None
@@ -2867,7 +2883,7 @@ class VigiaFuera:
                     clave = str(p)
                     if rel in foto["huellas"] and foto["huellas"][rel] == h:
                         continue
-                    if clave in _vigia_restaurados and _vigia_restaurados[clave] == h:
+                    if _vigia_ya_restaurado(clave, h, self.desde):
                         continue  # lo dejó así otro vigía al restaurar
                     if h == "carpeta":
                         continue
@@ -2901,7 +2917,7 @@ class VigiaFuera:
                                 os.chmod(p, 0o755)
                     except OSError as e:
                         nota = f" (NO restaurado: {e})"
-                    _vigia_restaurados[clave] = _huella(p)
+                    _vigia_anotar(clave, _huella(p))
                     nombre = f"{top.name}/{rel}"
                     tocadas.append(nombre + nota)
                     trozos.append("".join(difflib.unified_diff(

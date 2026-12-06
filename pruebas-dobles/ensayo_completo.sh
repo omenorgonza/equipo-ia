@@ -5169,7 +5169,8 @@ assert git("diff", "--cached", "--name-only").stdout.strip() == "", git("diff", 
 assert any("índice" in t for t in tocadas), tocadas
 assert "+# del agente" in diff.read_text(encoding="utf-8")
 # índice: Óscar tenía preparada una edición de coordinador.py y el agente deja la entrada igual que HEAD (git reset),
-# sin tocar el archivo: el vigía lo detecta y repone lo preparado
+# sin tocar el archivo: el vigía lo detecta y repone lo preparado. La restauración del caso anterior dejó esa misma
+# entrada (la de HEAD) en coordinador.py: por ser anterior a esta foto no puede pasar por obra de otro vigía
 Path("coordinador.py").write_bytes(coord + b"# preparado por Oscar\n"); assert git("add", "coordinador.py").returncode == 0
 preparado = git("ls-files", "--stage", "--", "coordinador.py").stdout
 v = C.VigiaFuera(cfg, wt, "issue-0-reset")
