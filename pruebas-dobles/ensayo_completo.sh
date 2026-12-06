@@ -14,7 +14,7 @@ mkdir -p "$(dirname "$S")"
 export GIT_CONFIG_GLOBAL="$S.gitconfig"
 : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email "ci@equipo-ia.local"
-git config --global user.name "Equipo IA CI"
+git config --global user.name "IA-Team CI"
 git config --global init.defaultBranch main
 
 echo "== 1. Montar el laboratorio simulado (piloto v3: issues, caída tras push, migración a tablero)"
@@ -33,6 +33,10 @@ grep -qE "^  FALLO" "$S.tablero.log" && mal "algún ensayo del tablero falló" |
 echo "== 3. Multiproyecto: migrar, crear proyecto nuevo con CI"
 python3 equipo.py migrar > /dev/null && [ -f proyectos/ensayo/config.json ] && ok "migración a proyectos/ensayo" || mal "migración"
 python3 equipo.py ensayo estado > /dev/null && ok "ensayo sigue operativo tras migrar" || mal "ensayo tras migrar"
+NOMBRE_EQUIPO=$(python3 -c 'import equipo as E; print(E.C.nombre_equipo(E.equipo_cfg()))')
+export NOMBRE_EQUIPO
+NOMBRE_EQUIPO_HTML=$(python3 -c 'import html, os; print(html.escape(os.environ["NOMBRE_EQUIPO"]))')
+export TITULO_TABLERO_DEMO="$NOMBRE_EQUIPO · demo"
 python3 equipo.py nuevo demo --repo demo-app --stack python --descripcion "Proyecto de prueba de la CI" > "$S.nuevo.log" 2>&1 \
   && ok "nuevo proyecto con andamiaje" || { tail -20 "$S.nuevo.log"; mal "nuevo proyecto"; }
 python3 -c "import json;c=json.load(open('proyectos/demo/config.json'));assert c['ci']['checks']==['pruebas'];assert c['fuente_cola']=='tablero'" \
@@ -57,8 +61,41 @@ h=open('panel.html').read(); assert len(E.PALETA) == 8 and all('.c-'+x in h for 
   && ok "color por defecto de los proyectos (paleta de 8)" || mal "color por defecto"
 python3 -c "
 import json,os; s=json.load(open(os.environ['FAKE_GH_STATE']))
-p=[p for p in s['projects'].values() if p['title']=='Equipo IA · demo'][0]
+p=[p for p in s['projects'].values() if p['title']==os.environ['TITULO_TABLERO_DEMO']][0]
 assert p.get('copiado_de'), 'el tablero no se copió de la plantilla'" && ok "tablero copiado de la plantilla" || mal "plantilla del tablero"
+
+grep -Fq "Proyecto gestionado por $NOMBRE_EQUIPO." proyectos/demo/repo/README.md \
+  && git -C proyectos/demo/repo log -1 --format=%s | grep -Fq "$NOMBRE_EQUIPO: tablero" \
+  && ok "nombre del equipo en el README y el commit de instalación" || mal "nombre en el README o el commit"
+
+python3 - <<'PY' && ok "renombrar anticipa el cambio y lo aplica solo con --si" || mal "renombrar el tablero"
+import json, os
+from pathlib import Path
+import equipo as E
+
+cfg = E.cfg_proyecto("demo")
+tablero = cfg["tablero"]
+numero = str(tablero["numero"])
+estado = Path(os.environ["FAKE_GH_STATE"])
+original = os.environ["TITULO_TABLERO_DEMO"]
+esperado = f"{os.environ['NOMBRE_EQUIPO']} · {cfg['repo'].split('/')[1]}"
+
+def titulo_simulado():
+    return json.loads(estado.read_text(encoding="utf-8"))["projects"][numero]["title"]
+
+assert esperado != original and titulo_simulado() == original
+try:
+    vista = E.script("demo", "tablero.py", "renombrar", capturar=True)
+    assert vista.returncode == 0, vista.stderr
+    assert f"Título actual: {original}" in vista.stdout, vista.stdout
+    assert f"Título nuevo: {esperado}" in vista.stdout and "--si" in vista.stdout, vista.stdout
+    assert titulo_simulado() == original
+    cambio = E.script("demo", "tablero.py", "renombrar", "--si", capturar=True)
+    assert cambio.returncode == 0, cambio.stderr
+    assert titulo_simulado() == esperado
+finally:
+    E.gh("project", "edit", numero, "--owner", tablero["owner"], "--title", original)
+PY
 
 echo "== 4. CI del proyecto como juez: rojo → bloqueo con log → reintento → verde"
 python3 - <<'PY'
@@ -136,7 +173,7 @@ n = os.environ["N1"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
 pr = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")][0]
 vistas = [c for c in s["calls"] if c == f"pr view {pr['number']}"]
 assert 1 <= len(vistas) < 2, s["calls"]
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 it = [it for it in p["items"].values() if s["issues"].get(it.get("issue", ""), {}).get("number") == int(n)][0]
 b = it["fields"].get("Bloqueo") or ""
 assert "PR con conflictos con main" in b and "docs/conflicto.md" in b and f"reanudar {n} --desde agente" in b, b
@@ -230,7 +267,7 @@ def datos(var):
     n = os.environ[var]; rama = f"agente/local/issue-{n}"
     pr = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")]
     assert len(pr) == 1, pr
-    p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+    p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
     campos = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
     assert not campos.get("Bloqueo"), campos
     return rama, pr[0]["body"], s["issues"][f"oscar/demo-app#{n}"]["body"]
@@ -472,7 +509,7 @@ issue = s["issues"][clave]
 prs = [p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}")]
 pr = prs[0] if prs else {}
 com = pr.get("comments", [])
-tablero = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+tablero = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 campos = [it["fields"] for it in tablero["items"].values() if it.get("issue") == clave][0]
 def lecciones(agente):
     p = f"lecciones/{agente}.md"
@@ -1692,7 +1729,7 @@ E1=$(escrituras)
 python3 - <<'PY' && ok "campo Siguiente rellenado en el tablero simulado (integrar primero)" || { cat "$S.sig1.log"; mal "campo Siguiente no rellenado"; }
 import json, os
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 review = [it["fields"] for it in p["items"].values() if it["fields"].get("Estado") == "Testing / Review"]
 assert review and all(f.get("Siguiente") for f in review), review
 assert any((f.get("Siguiente") or "").startswith("▶ 1 · integrar la PR #") for f in review), review
@@ -1707,7 +1744,7 @@ python3 equipo.py demo tablero siguiente > "$S.sig2.log" 2>&1 || true
 python3 - <<'PY' || mal "no pude simular la integración de una tarjeta en Review"
 import json, os
 st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 it = next(it for it in p["items"].values() if it["fields"].get("Estado") == "Testing / Review")
 it["fields"]["Estado"] = "Done"               # simula la integración: la tarjeta sale de Review
 s["issues"][it["issue"]]["state"] = "CLOSED"
@@ -1722,7 +1759,7 @@ python3 equipo.py demo tablero siguiente > "$S.sig3.log" 2>&1 || true
 python3 - <<'PY' && ok "campo Siguiente vaciado al integrarse la tarjeta" || { cat "$S.sig3.log"; mal "campo Siguiente no vaciado"; }
 import json, os
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 it = next(it for it in p["items"].values() if it.get("issue") == s["sig_integrada"])
 assert not it["fields"].get("Siguiente"), it["fields"]
 PY
@@ -1764,7 +1801,7 @@ res = json.loads([l for l in open(sys.argv[1], encoding="utf-8").read().splitlin
 nr, ns = int(os.environ["NR"]), int(os.environ["NS"])
 assert nr in res.get("esperando_dependencias", []) and ns in res.get("esperando_dependencias", []), res
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 for n in (nr, ns):
     f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
     assert f.get("Estado") == "To Do" and not f.get("Bloqueo"), (n, f)
@@ -1914,7 +1951,7 @@ assert qc not in r1.get("en_cola_tras_solape", []), "C solo comparte README/docs
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
 pr_a = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qa}"))
 assert pr_a["state"] == "OPEN" and not pr_a.get("merged"), "C no debe esperar a que se integre A"
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 campos = lambda n: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 fb = campos(qb)
 assert fb.get("Estado") == "To Do" and not fb.get("Bloqueo"), fb
@@ -1934,7 +1971,7 @@ python3 equipo.py demo tablero siguiente > "$S.cola-sig.log" 2>&1 || true
 QB="$QB" QC="$QC" QD="$QD" QF="$QF" python3 - <<'PY' && ok "campo Siguiente: 🟢 orden libre y 🟡 en cola tras #C con su motivo" || { cat "$S.cola-sig.log"; mal "campo Siguiente con el distintivo"; }
 import json, os
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 sig = lambda n: next(it["fields"].get("Siguiente") or "" for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 assert sig(os.environ["QD"]).startswith("🟢 orden libre"), sig(os.environ["QD"])
 assert sig(os.environ["QF"]).startswith(f"🟡 en cola tras #{os.environ['QC']}") and "otro.py" in sig(os.environ["QF"]), sig(os.environ["QF"])
@@ -1986,7 +2023,7 @@ python3 "$ORIG/pruebas-dobles/fake_gh.py" pr merge "$(cat "$S.cola-pr-a")" --rep
 QA="$QA" python3 - <<'PY'
 import json, os
 st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os.environ['QA']}")["fields"]["Estado"] = "Done"
 json.dump(s, open(st, "w"), indent=1)
 PY
@@ -2008,7 +2045,7 @@ s = json.load(open(os.environ["FAKE_GH_STATE"]))
 pr = lambda n: next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}"))
 assert pr(qc).get("actualizaciones") == ["ignorada"] and pr(qc)["state"] == "OPEN", pr(qc)
 assert any("update-branch" in c or c == "api -X PUT" for c in s["calls"]), s["calls"]
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 campos = lambda n: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 b = campos(qd).get("Bloqueo") or ""
 assert f"PR con conflictos con main tras integrar #{qa}" in b and "tabla.py" in b and f"reanudar {qd} --desde agente" in b, b
@@ -2152,7 +2189,7 @@ n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
 madre = s["issues"][f"oscar/demo-app#{n}"]
 hijas = [int(x) for x in re.findall(r"^- #(\d+)", madre["body"].split("### Subtareas", 1)[1], re.M)]
 assert len(hijas) == 3, madre["body"]
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 campos = lambda k: next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{k}")
 previa = None
 for i, h in enumerate(hijas, 1):
@@ -2185,7 +2222,7 @@ import json, os
 n = os.environ["GC"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
 assert "### Subtareas" not in s["issues"][f"oscar/demo-app#{n}"]["body"]
 assert not any(f"de #{n})" in i["title"] for i in s["issues"].values()), "no debe crear subtareas"
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 assert "Planificación: el plan no es válido" in (f.get("Bloqueo") or "") and f.get("Estado") == "To Do", f
 PY
@@ -2197,7 +2234,7 @@ import json, os
 n = os.environ["GD"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
 assert "### Subtareas" not in s["issues"][f"oscar/demo-app#{n}"]["body"]
 assert not any(f"de #{n})" in i["title"] for i in s["issues"].values()), "no debe crear subtareas"
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 assert "Planificación: el plan no es válido" in (f.get("Bloqueo") or "") and "modificó archivos" in f["Bloqueo"], f
 PY
@@ -2209,7 +2246,7 @@ cerrar_hijas() {  # cerrar_hijas <madre> <cuántas> [solo-done]: cierra las prim
 import json, os, re
 st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st)); n = os.environ["M"]
 hijas = re.findall(r"^- #(\d+)", s["issues"][f"oscar/demo-app#{n}"]["body"].split("### Subtareas", 1)[1], re.M)
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 for h in hijas[:int(os.environ["K"])]:
     if not os.environ["SOLO"]:
         s["issues"][f"oscar/demo-app#{h}"]["state"] = "CLOSED"
@@ -2254,7 +2291,7 @@ n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
 assert n in json.loads(sys.argv[1]).get("madres_cerradas", []), sys.argv[1]
 m = s["issues"][f"oscar/demo-app#{n}"]
 assert m["state"] == "CLOSED" and any("subtareas están cerradas" in c for c in m["comments"]), m
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 assert next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}").get("Estado") == "Done"
 PY
 # Recogida: las demás tareas grandes no deben dejar trabajo pendiente a las secciones siguientes
@@ -2386,16 +2423,17 @@ python3 - "$S.ps" <<'PY' && ok "notificación de Windows: solo si existe powersh
 import os, sys, time
 from pathlib import Path
 import diagnosticos as D
+nombre_equipo = os.environ["NOMBRE_EQUIPO"]
 d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); marca = d / "llamado"
 os.environ.pop("EQUIPO_IA_NOTIFICAR", None)
 os.environ["PATH"] = "/usr/bin:/bin"
-assert D.notificar("Equipo IA", "#3 en pausa", {}) is False and not marca.exists()
+assert D.notificar(nombre_equipo, "#3 en pausa", {}) is False and not marca.exists()
 ps = d / "powershell.exe"
 ps.write_text(f"#!/bin/sh\n{{ echo \"$@\"; echo \"TITULO=$EQUIPO_IA_AVISO_TITULO\"; echo \"TEXTO=$EQUIPO_IA_AVISO_TEXTO\"; "
               f"echo \"WSLENV=$WSLENV\"; echo FIN; }} > '{marca}.tmp' && mv '{marca}.tmp' '{marca}'\n"); ps.chmod(0o755)
 os.environ["PATH"] = f"{d}:/usr/bin:/bin"
 texto = "#3 en pausa: it's CI ‘x’; Remove-Item ’ $(whoami) \"y\""   # comillas ASCII y tipográficas
-assert D.notificar("Equipo IA", texto, {}) is True
+assert D.notificar(nombre_equipo, texto, {}) is True
 for _ in range(50):
     if marca.exists():
         break
@@ -2404,7 +2442,7 @@ t = marca.read_text()
 script = t.split("\nTITULO=")[0]
 assert "ShowBalloonTip" in script and "$env:EQUIPO_IA_AVISO_TEXTO" in script, t
 assert "it's" not in script and "Remove-Item" not in script and "‘" not in script, script   # el texto no entra en el código
-assert f"TEXTO={texto}\n" in t and "TITULO=Equipo IA\n" in t, t                              # viaja como dato
+assert f"TEXTO={texto}\n" in t and f"TITULO={nombre_equipo}\n" in t, t                              # viaja como dato
 assert "EQUIPO_IA_AVISO_TITULO" in t.split("WSLENV=")[1] and "EQUIPO_IA_AVISO_TEXTO" in t.split("WSLENV=")[1], t
 marca.unlink()
 assert D.notificar("x", "y", {"diagnosticos": {"notificar_windows": False}}) is False
@@ -2587,7 +2625,7 @@ PY
 NB="$NDB" python3 - <<'PY'
 import json, os
 st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 for it in p["items"].values():
     if it.get("issue") == f"oscar/demo-app#{os.environ['NB']}":
         it["fields"]["Estado"] = "Backlog"
@@ -2994,13 +3032,14 @@ python3 equipo.py panel --puerto $PUERTO --no-abrir > "$S.panel.log" 2>&1 &
 PANEL=$!
 LISTO=no
 for _ in $(seq 1 60); do   # hasta 30 s: el runner de GitHub puede tardar en arrancar el panel
-  if curl -sf "http://127.0.0.1:$PUERTO/" | grep -q "Equipo IA"; then LISTO=si; break; fi
+  if curl -sf "http://127.0.0.1:$PUERTO/" | grep -F "<title>$NOMBRE_EQUIPO_HTML · Panel</title>" > /dev/null; then LISTO=si; break; fi
   sleep 0.5
 done
 [ "$LISTO" = si ] && ok "panel responde" || { mal "panel no responde"; tail -20 "$S.panel.log"; }
 curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
-import json,sys; d=json.load(sys.stdin); n=[p['nombre'] for p in d['proyectos']]
+import json,os,sys; d=json.load(sys.stdin); n=[p['nombre'] for p in d['proyectos']]
 assert {'ensayo','demo'} <= set(n), n
+assert d['nombre_equipo'] == os.environ['NOMBRE_EQUIPO'], d['nombre_equipo']
 assert all(p['error'] is None for p in d['proyectos']), [p['error'] for p in d['proyectos']]" && ok "estado de todos los proyectos" || mal "api/estado"
 curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
 import json,sys; d={p['nombre']: p for p in json.load(sys.stdin)['proyectos']}
@@ -3185,7 +3224,7 @@ R2=$(tarea demo '{"titulo":"Tarea directa","agente":"local","archivos":["docs/b.
 python3 - <<'PY' && ok "tarjetas en el tablero simulado con todos los campos (Planning y To Do)" || mal "tarjetas del panel en el tablero"
 import json, os
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 def tarjeta(titulo):
     for it in p["items"].values():
         i = s["issues"].get(it.get("issue", ""))
@@ -3207,7 +3246,7 @@ PY
 mover_dep() {  # mover_dep <Estado>: mueve la tarjeta de la dependencia #ND en el tablero simulado
   ND="$ND" E="$1" python3 -c "
 import json,os; st=os.environ['FAKE_GH_STATE']; s=json.load(open(st))
-p=[p for p in s['projects'].values() if p['title']=='Equipo IA · demo'][0]
+p=[p for p in s['projects'].values() if p['title']==os.environ['TITULO_TABLERO_DEMO']][0]
 it=next(it for it in p['items'].values() if it.get('issue')=='oscar/demo-app#'+os.environ['ND'])
 it['fields']['Estado']=os.environ['E']; json.dump(s, open(st,'w'), indent=1)"
 }
@@ -4193,7 +4232,7 @@ assert int(os.environ["QF"]) in r.get("revision", []), r
 assert not any(k in r for k in ("en_cola_tras_solape", "integradas", "prs_actualizadas", "prs_actualizacion_pedida",
                                 "prs_con_conflictos")), r
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
-p = [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 todo = [it["fields"] for it in p["items"].values() if it["fields"].get("Estado") == "To Do" and not it["fields"].get("Bloqueo")]
 assert todo and all(not (f.get("Siguiente") or "").startswith(("🟢", "🟡")) for f in todo), todo
 PY
@@ -4316,7 +4355,7 @@ import json, os, sqlite3
 ST = os.environ["FAKE_GH_STATE"]
 def estado(): return json.load(open(ST))
 def guardar(s): json.dump(s, open(ST, "w"), indent=1)
-def proyecto(s): return [p for p in s["projects"].values() if p["title"] == "Equipo IA · demo"][0]
+def proyecto(s): return [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 def tarjeta(s, n):
     return next(it for it in proyecto(s)["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 def issue(s, n): return s["issues"][f"oscar/demo-app#{n}"]
@@ -4784,7 +4823,7 @@ PY
 PUERTO=8793
 python3 equipo.py panel --puerto $PUERTO --no-abrir > "$S.panel-ag.log" 2>&1 &
 PANEL=$!
-for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$PUERTO/" | grep -q "Equipo IA" && break; sleep 0.5; done
+for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$PUERTO/" | grep -F "<title>$NOMBRE_EQUIPO_HTML · Panel</title>" > /dev/null && break; sleep 0.5; done
 TOKEN=$(curl -sf "http://127.0.0.1:$PUERTO/" | sed -n 's/.*const TOKEN = "\([^"]*\)".*/\1/p')
 NA=$NA NB=$NB NC=$NC NDO=$NDO PUERTO=$PUERTO TOKEN=$TOKEN PYTHONPATH="$S.aglib" python3 - <<'PY' && ok "panel: agente en cada tarjeta (también Done), desplegable solo en Backlog/Planning/To Do; Doing e inactivo rechazados" || mal "panel: agente de las tarjetas"
 import json, os, urllib.error, urllib.request
@@ -4972,6 +5011,7 @@ prs = [p for p in estado["prs"] if p["repo"] == "oscar/demo-app" and p["state"] 
 assert len(prs) == 1, prs
 pr = prs[0]
 assert pr["head"] == f"equipo-ia/estandares-{perfil}", pr
+assert pr["title"] == f"{os.environ['NOMBRE_EQUIPO']}: estándares de desarrollo ({perfil})", pr
 git = ["git", "-C", remoto]
 archivos = set(subprocess.check_output(git + ["diff", "--name-only", pr["base"], pr["head"]], text=True).split())
 ver = lambda a: subprocess.check_output(git + ["show", f"{pr['head']}:{a}"], text=True)
