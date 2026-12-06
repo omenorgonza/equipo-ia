@@ -2,6 +2,7 @@
 """Tablero del equipo (GitHub Project privado).
 
   crear        Crea o reutiliza el proyecto, sus campos (Estado, Prioridad, Bloqueo, Siguiente) y lo enlaza al repo.
+  renombrar    Muestra el cambio de título del tablero configurado y lo aplica con --si.
   verificar    Comprueba campos, vistas, privacidad y cada permiso con tu identidad local.
   migrar       Ensayo de migración desde las etiquetas de estado (solo lectura por defecto; --aplicar escribe).
   ver          Lista las tarjetas por Estado con prioridad, bloqueo y siguiente paso.
@@ -104,12 +105,21 @@ def campo_agente(cfg: dict, t: T.Tablero) -> None:
         print(f"  ⚠ PASO MANUAL (1 min): {aviso}")
 
 
+def titulo_tablero(cfg: dict) -> str:
+    return f"{C.nombre_equipo(cfg)} · {cfg['repo'].split('/')[1]}"
+
+
 def cmd_crear(a) -> None:
     cfg = C.cargar_config()
     owner = a.owner or cfg["repo"].split("/")[0]
-    titulo = a.titulo or f"Equipo IA · {cfg['repo'].split('/')[1]}"
+    titulo = a.titulo or titulo_tablero(cfg)
     lista = json.loads(gh(cfg, "project", "list", "--owner", owner, "--format", "json", "--limit", "100") or "{}")
-    proyecto = next((p for p in lista.get("projects", []) if p["title"] == titulo), None)
+    proyectos = lista.get("projects", [])
+    proyecto = next((p for p in proyectos if p["title"] == titulo), None)
+    if not proyecto and not a.titulo:
+        # Compatibilidad con los tableros creados con el nombre antiguo del equipo.
+        titulo_antiguo = f"Equipo IA · {cfg['repo'].split('/')[1]}"
+        proyecto = next((p for p in proyectos if p["title"] == titulo_antiguo), None)
     if proyecto:
         print(f"Reutilizo el proyecto existente #{proyecto['number']}: {proyecto.get('url')}")
     else:
@@ -141,6 +151,21 @@ def cmd_crear(a) -> None:
     enlazar_repos(cfg, owner, numero)
     t._campos = None
     cmd_verificar(a)
+
+
+def cmd_renombrar(a) -> None:
+    cfg = C.cargar_config()
+    t = cfg_tablero(cfg)
+    actual = t.info()["title"]
+    nuevo = titulo_tablero(cfg)
+    print(f"Título actual: {actual}\nTítulo nuevo: {nuevo}")
+    if actual == nuevo:
+        print("El tablero ya tiene ese título.")
+    elif a.si:
+        gh(cfg, "project", "edit", str(t.numero), "--owner", t.owner, "--title", nuevo)
+        print("Título actualizado.")
+    else:
+        print("Para aplicar el cambio, ejecuta: python3 tablero.py renombrar --si")
 
 
 def cmd_rehacer(a) -> None:
@@ -273,7 +298,9 @@ def cmd_migrar(a) -> None:
 
 def cmd_ver(_a) -> None:
     cfg = C.cargar_config()
-    items = cfg_tablero(cfg).items()
+    t = cfg_tablero(cfg)
+    print(f"Tablero: {t.info()['title']}")
+    items = t.items()
     for estado in T.ESTADOS + [None]:
         grupo = sorted([i for i in items if i["estado"] == estado],
                        key=lambda i: (T.rango_prioridad(i["prioridad"]), i["creada"]))
@@ -396,6 +423,9 @@ def main() -> None:
     x.add_argument("--owner-tipo", choices=["user", "org"], default="user")
     x.add_argument("--titulo")
     x.set_defaults(f=cmd_crear)
+    x = sp.add_parser("renombrar", help="Cambiar el título del tablero configurado")
+    x.add_argument("--si", action="store_true", help="Aplicar el cambio de título")
+    x.set_defaults(f=cmd_renombrar)
     sp.add_parser("verificar").set_defaults(f=cmd_verificar)
     x = sp.add_parser("rehacer", help="Sustituir un tablero vacío por una copia de la plantilla")
     x.add_argument("--plantilla", help="owner/numero")
