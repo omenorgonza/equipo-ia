@@ -13,6 +13,16 @@ y la subida de la rama):
 Desde el móvil (#59): el dueño responde al aviso de la issue con `/opcion N` (o `/agente X`) y el coordinador aplica
 esa opción en el ciclo siguiente y contesta (`Procesador.ordenes_movil`). Cada opción lleva su `accion`.
 
+Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor (`diagnosticos.traductor`: solo un agente
+local de Ollama, así los logs no salen del PC; o una función) y, si no responde a tiempo con una o dos frases sin
+palabras técnicas, usa la plantilla. `registrar_intento` guarda en
+estado/intentos.json la firma de cada fallo de una tarea y `aplicar_intento` pone la cabecera «2.º intento · mismo
+fallo» (o «fallo distinto») y, si se repite el mismo fallo, deja de recomendar reintentar con el mismo agente.
+`preparar_aviso` hace las dos cosas y `guardar_opciones` la llama: es lo que el coordinador invoca al pausar una
+tarea (`Procesador._bloquear`), justo antes de publicar `seccion`, así que el aviso real ya sale traducido y con su
+intento, y `/opcion N` elige entre las opciones tal como se publicaron. La petición y la respuesta del traductor
+pasan por `filtrar_secretos`, como el resto de logs.
+
 Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
   codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
                       reiniciar); desaparece al reiniciar con el código al día;
@@ -42,6 +52,9 @@ DEFECTOS = {
     "espera_cuota_min": 60,       # sin hora de renovación en el aviso del CLI, se reanuda tras esta espera
     "comprobar_codigo_min": 10,   # cada cuánto `vigilar` trae origin/main del laboratorio (0 apaga ese aviso)
     "dueno": "",                  # a quién mencionar (vacío: el primero de autores_autorizados)
+    "traductor": "",              # quién redacta «Qué ha pasado» (#136): "" = la plantilla; nombre de un agente
+                                  # LOCAL de `agentes` (proveedor "ollama"); uno de la nube se ignora con un aviso
+    "traductor_timeout_s": 30,    # tiempo máximo del traductor; si se pasa, se usa la plantilla
 }
 _lock = threading.Lock()
 
@@ -70,9 +83,11 @@ def config(cfg: dict | None) -> dict:
     r = dict(DEFECTOS)
     for k in ("arreglar_solos", "notificar_windows"):
         r[k] = _bool(d.get(k, DEFECTOS[k]), DEFECTOS[k])
-    for k in ("index_lock_viejo_s", "espera_cuota_min", "comprobar_codigo_min"):
+    for k in ("index_lock_viejo_s", "espera_cuota_min", "comprobar_codigo_min", "traductor_timeout_s"):
         r[k] = _entero(d.get(k, DEFECTOS[k]), DEFECTOS[k])
     r["dueno"] = str(d.get("dueno") or "").strip().lstrip("@")
+    t = d.get("traductor")
+    r["traductor"] = t.strip() if isinstance(t, str) else ""
     return r
 
 
@@ -231,6 +246,29 @@ def _cfg_entorno() -> dict:
         if isinstance(v, dict):
             d.update(v)
     return {"diagnosticos": d}
+
+
+def _fusionar(base: dict, encima: dict) -> dict:
+    r = dict(base)
+    for k, v in encima.items():
+        r[k] = _fusionar(r[k], v) if isinstance(v, dict) and isinstance(r.get(k), dict) else v
+    return r
+
+
+def _cfg_disco() -> dict:
+    """Sin config del llamante: equipo.json + config.json del proyecto en curso (EQUIPO_IA_PROYECTO) completos, como
+    los fusiona el coordinador; hace falta `agentes` para lanzar el traductor por su nombre."""
+    lab = Path(__file__).resolve().parent
+    proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
+    r: dict = {}
+    for p in ((lab / "equipo.json") if proyecto else None, (lab / "proyectos" / proyecto if proyecto else lab) / "config.json"):
+        try:
+            v = json.loads(p.read_text(encoding="utf-8")) if p else None
+        except (OSError, ValueError):
+            continue
+        if isinstance(v, dict):
+            r = _fusionar(r, v)
+    return r
 
 
 def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
@@ -504,10 +542,13 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "El fallo puede repetirse o la corrección puede necesitar revisión.")),
         ]
     que_ha_pasado, perdido = PLANTILLAS_AVISO[caso]
-    return {"caso": caso, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
+    return {"caso": caso, "numero": n, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
             "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
             "que_ha_pasado": que_ha_pasado,
-            "perdido": perdido, "si_no_haces_nada": si_no_haces_nada}
+            "perdido": perdido, "si_no_haces_nada": si_no_haces_nada,
+            # #136: evidencia para el traductor de `preparar_aviso`; no se publica. Entera: `peticion_traductor` la
+            # filtra y después la corta (cortar antes podría partir un secreto y dejar una parte sin filtrar)
+            "evidencia": texto or ""}
 
 
 TITULOS = {
@@ -538,7 +579,9 @@ def render_aviso(diag: dict) -> str:
         if opcion["si_no"]:
             detalle.append(opcion["si_no"])
     tecnico = "\n".join(f"    {linea}" for bloque in detalle for linea in bloque.splitlines())
+    cabecera = [f"**{diag['cabecera']}**", ""] if diag.get("cabecera") else []
     return "\n".join([
+        *cabecera,
         "### Qué ha pasado", "", diag["que_ha_pasado"], "",
         "### ¿Se ha perdido algo?", "", diag["perdido"], "",
         *tabla, "", "### Si no haces nada", "", diag["si_no_haces_nada"], "",
@@ -569,8 +612,355 @@ def opciones_cortas(opciones: list[dict]) -> list[str]:
 def seccion(diag: dict, cfg: dict | None) -> str:
     """Bloque «Diagnóstico» de un comentario, con la mención al dueño."""
     quien = mencion(cfg)
-    return (f"\n**Diagnóstico: {diag['titulo']}**{(' · ' + quien) if quien else ''}\n\n{diag['explicacion']}\n\n"
+    pasado = " ".join(str(diag.get("que_ha_pasado") or "").split())
+    return (f"\n**Diagnóstico: {diag['titulo']}**{(' · ' + quien) if quien else ''}\n\n"
+            + (f"**{diag['cabecera']}**\n\n" if diag.get("cabecera") else "")
+            + (f"**Qué ha pasado:** {pasado}\n\n" if pasado else "")
+            + f"{diag['explicacion']}\n\n"
             f"**Qué hacer** (árbol de soluciones):\n{arbol(diag['opciones'])}\n\n{ayuda_movil(diag['opciones'])}\n")
+
+
+# --------------------------------------------------------------------------- traductor (#136)
+
+_PROHIBIDAS_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, PALABRAS_PROHIBIDAS)) + r")\b", re.I)
+MAX_TRADUCCION = 400   # caracteres: «Qué ha pasado» es un par de frases, no un informe
+MAX_EVIDENCIA = 3000   # caracteres del final de la evidencia (ya filtrada) que ve el traductor
+# Fin de frase: signos de cierre seguidos de espacio, del final, de un signo de apertura o de una mayúscula
+# («¿Se detuvo?¡Sí!Terminó.» son tres frases; «3.5» y «p.ej» no cortan).
+_FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
+
+
+def filtrar_secretos(texto) -> str:
+    """El filtro de tokens habitual de los logs (los mismos patrones que `coordinador.redactar`; este módulo no
+    importa el coordinador). El traductor es local: la petición y la respuesta no salen del PC, pero se filtran
+    igual que cualquier otro log."""
+    t = str(texto or "")
+    t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
+    t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
+    t = re.sub(r"((?:access|refresh|id)_token|api_key|OPENAI_API_KEY|CODEX_API_KEY)([\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+",
+               r"\1\2***", t, flags=re.I)
+    t = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}", "eyJ…", t)
+    t = re.sub(r"(gh[pousr]_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
+    t = re.sub(r"(github_pat_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
+    t = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", r"\1***", t, flags=re.I)
+    # `[:]` equivale a `:`; así el propio filtro de logs no reescribe esta línea al mostrar el diff.
+    return re.sub(r"(Token[:]\s*)\S+", r"\1***", t)
+
+
+def _log(msg: str) -> None:
+    """Aviso en el log del coordinador (mismo formato que `coordinador.log`)."""
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def texto_sencillo_valido(texto) -> bool:
+    """¿Vale `texto` para «Qué ha pasado»? Una o dos frases en un solo párrafo, sin Markdown, enlaces, menciones ni
+    palabras técnicas prohibidas."""
+    if not isinstance(texto, str):
+        return False
+    t = texto.strip()
+    if not t or len(t) > MAX_TRADUCCION or "\n" in t or "\r" in t or t.startswith(("#", "|", "-", "*", ">")):
+        return False
+    if any(c in t for c in "`<>@[]|") or "://" in t or "www." in t.lower() or _PROHIBIDAS_RE.search(t):
+        return False
+    if not re.search(r"[.!?…]$", t):
+        return False
+    # La respuesta pasa por el filtro habitual: el texto se publica en la issue y, si trae un token, no vale (se usa
+    # la plantilla en vez de publicar el valor, ni siquiera recortado)
+    if filtrar_secretos(t) != t:
+        return False
+    trozos = [f for f in _FIN_FRASE.split(t) if f.strip()]
+    return 1 <= len(trozos) <= 2 and len(_FIN_FRASE.findall(t)) <= 2 and all(re.search(r"\w", f) for f in trozos)
+
+
+def peticion_traductor(diag: dict, evidencia: str = "") -> str:
+    """Lo que recibe el traductor: el caso, la causa técnica, un extracto de la evidencia y las reglas del texto.
+    Lo que viene del fallo pasa por `filtrar_secretos`, como cualquier log; la evidencia se filtra ENTERA y después
+    se corta, para no partir un token y dejar un trozo sin filtrar."""
+    extracto = filtrar_secretos(evidencia).strip()[-MAX_EVIDENCIA:]
+    return "\n".join([
+        "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
+        "Responde SOLO con una o dos frases cortas en un único párrafo, sin Markdown, sin comillas ni código.",
+        "No uses estas palabras: " + ", ".join(PALABRAS_PROHIBIDAS) + ".",
+        "No digas si se ha perdido trabajo ni qué hacer: solo qué ha pasado.",
+        f"Ejemplo del tono: {diag.get('que_ha_pasado') or ''}",
+        "",
+        f"Tipo de fallo: {diag.get('caso') or 'otro'}",
+        f"Causa técnica: {filtrar_secretos(diag.get('causa'))}",
+        f"Primer error: {filtrar_secretos(diag.get('primer_error'))}",
+        "Evidencia (extracto):",
+        extracto,
+    ])
+
+
+def _limpiar_respuesta(salida: str) -> str:
+    t = (salida or "").strip()
+    if len(t) >= 2 and t[0] in "\"'«“" and t[-1] in "\"'»”":
+        t = t[1:-1].strip()
+    return t
+
+
+def traductor_de_config(cfg: dict | None):
+    """Traductor configurado en `diagnosticos.traductor`, como función `peticion -> texto`, o None si no hay.
+    Solo vale un agente LOCAL activo de `agentes` (proveedor "ollama", p. ej. gpt-oss o Gemma): así los logs nunca
+    salen del PC. Un agente de la nube (claude, codex…), uno inactivo o uno que no existe se ignora con un aviso en el
+    log y se usa la plantilla. Se lanza como el coordinador lanza a OpenCode (`bin run --model <modelo> <petición>`),
+    en una carpeta temporal vacía (PWD incluida): no puede tocar ningún proyecto."""
+    c = config(cfg)
+    nombre = c["traductor"]
+    if not nombre:
+        return None
+    ag = ((cfg or {}).get("agentes") or {}).get(nombre)
+    if not isinstance(ag, dict):
+        _log(f"diagnosticos.traductor = «{nombre}»: no hay ningún agente con ese nombre; uso la plantilla.")
+        return None
+    if ag.get("proveedor") != "ollama":
+        _log(f"diagnosticos.traductor = «{nombre}»: no es un agente local (proveedor «{ag.get('proveedor')}»); "
+             "el traductor solo admite agentes locales (ollama) para que los logs no salgan del PC. Uso la plantilla.")
+        return None
+    if ag.get("activo") is False:
+        _log(f"diagnosticos.traductor = «{nombre}»: el agente local está desactivado; uso la plantilla.")
+        return None
+    binario, modelo = ag.get("bin"), ag.get("modelo")
+    if isinstance(binario, str):
+        binario = [binario]
+    if not (isinstance(binario, list) and binario and isinstance(modelo, str) and modelo):
+        _log(f"diagnosticos.traductor = «{nombre}»: al agente local le falta `bin` o `modelo`; uso la plantilla.")
+        return None
+    cmd = [str(x) for x in binario] + ["run"] + (["--standalone"] if ag.get("standalone", True) else []) \
+        + ["--model", modelo]
+    limite = c["traductor_timeout_s"] or DEFECTOS["traductor_timeout_s"]
+
+    def traducir_con_agente_local(peticion: str) -> str:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="traductor-") as d:
+            r = subprocess.run(cmd + [peticion], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=limite, cwd=d, env=dict(os.environ, PWD=d))
+        if r.returncode != 0:
+            raise RuntimeError(f"traductor salió con {r.returncode}")
+        return r.stdout
+    return traducir_con_agente_local
+
+
+def traducir(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> str:
+    """Texto de «Qué ha pasado»: el del traductor si devuelve una o dos frases válidas a tiempo; si no (sin
+    traductor, error, tiempo agotado o texto que no vale), la plantilla del caso. Nunca lanza excepciones.
+    `traductor`: función `peticion -> texto` (sin ella, la de `diagnosticos.traductor` del config)."""
+    plantilla = diag.get("que_ha_pasado") or PLANTILLAS_AVISO.get(diag.get("caso") or "otro", PLANTILLAS_AVISO["otro"])[0]
+    try:
+        if traductor is None:
+            traductor = traductor_de_config(cfg)
+        if traductor is None or not callable(traductor):
+            return plantilla
+        limite = config(cfg)["traductor_timeout_s"] or DEFECTOS["traductor_timeout_s"]
+        peticion = peticion_traductor(diag, evidencia)
+        resultado: dict = {}
+
+        def correr() -> None:
+            try:
+                resultado["texto"] = traductor(peticion)
+            except BaseException:  # el hilo nunca debe propagar nada
+                resultado["error"] = True
+        hilo = threading.Thread(target=correr, daemon=True)
+        hilo.start()
+        hilo.join(limite)
+        if hilo.is_alive() or "texto" not in resultado:
+            return plantilla
+        texto = _limpiar_respuesta(resultado["texto"]) if isinstance(resultado["texto"], str) else None
+        return texto if texto_sencillo_valido(texto) else plantilla
+    except Exception:
+        return plantilla
+
+
+def con_traduccion(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> dict:
+    """Pone en `diag["que_ha_pasado"]` el texto de `traducir` y anota en `diag["traducido"]` si vino del traductor."""
+    plantilla = diag.get("que_ha_pasado") or ""
+    texto = traducir(diag, evidencia, traductor, cfg)
+    diag["traducido"] = bool(texto) and texto != plantilla
+    diag["que_ha_pasado"] = texto
+    return diag
+
+
+# --------------------------------------------------------------------------- intentos por firma (#136)
+
+INTENTOS = "intentos.json"   # estado/intentos.json: fallos de cada tarea, con su firma, mientras no termine bien
+MAX_FALLOS = 20              # fallos que se guardan por tarea (el contador `total` sigue aunque se descarten)
+
+
+# Solo se quitan los números que cambian de un intento a otro sin cambiar el fallo. Los demás (códigos HTTP o de
+# salida, valores esperados…) distinguen fallos y se conservan: «HTTP 401» y «HTTP 503» son fallos distintos.
+_VOLATILES = (
+    (re.compile(r"\(?\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?\)?"), " "),             # fechas y horas
+    (re.compile(r"\b\d{1,2}:\d\d(?::\d\d(?:[.,]\d+)?)?\b"), "<hora>"),                            # 14:05:33
+    (re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b", re.I), "<sha>"),        # SHA, hashes
+    # Un número largo suelto NO se quita: puede ser el valor de una aserción («1000000 is 2000000»). Solo los que
+    # una palabra marca como identificador (id 123, build=9, epoch 1700000000…), aquí y en la regla de «línea 12».
+    (re.compile(r"#\d+"), "#<n>"),                                                                # PR o issue
+    (re.compile(r"\b\d+\.[ªºa]"), "<n>.ª"),                                                        # «por 2.ª vez»
+    (re.compile(r"(\.\w{1,6}):\d+(?::\d+)?"), r"\1:<n>"),                                         # archivo.py:12:5
+    (re.compile(r"\b(l[ií]neas?|lines?|ln|pid|ronda|rondas|round|intento|attempt|run|job|step|paso|puerto|port"
+                r"|id|run_id|job_id|build|build_id|timestamp|epoch)"
+                r"(\s*[:=#]?\s*)\d+", re.I), r"\1\2<n>"),                                         # línea 12, pid 99
+    (re.compile(r"\b\d+(\s*(?:rondas?|rounds?|hallazgos?(?:\(s\))?|intentos?|attempts?|veces|times))\b", re.I),
+     r"<n>\1"),                                                                                   # 3 rondas
+    (re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|secs|seconds?|segundos?|min|mins|minutos?|h|horas?|hours?)\b",
+                re.I), "<t>"),                                                                    # duraciones
+    (re.compile(r"/tmp/[^\s'\"]+|\b(?:tmp|temp)[\w.-]*\d[\w.-]*", re.I), "<tmp>"),                # temporales
+)
+
+
+def _normalizar(texto: str) -> str:
+    t = str(texto or "")
+    for patron, cambio in _VOLATILES:
+        t = patron.sub(cambio, t)
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+
+def firma_fallo(diag: dict) -> str:
+    """Firma de un fallo: caso + causa normalizada + detalle. Normalizar quita lo que cambia entre intentos del mismo
+    fallo (horas, SHA, número de línea, PID, rondas, duraciones, rutas temporales) y conserva el resto."""
+    return huella(diag.get("caso") or "otro", _normalizar(diag.get("causa") or ""),
+                  _normalizar(diag.get("detalle") or diag.get("primer_error") or ""))
+
+
+def registrar_intento(estado: Path, numero: int, diag: dict, vez: str | None = None) -> dict:
+    """Anota un fallo de la tarea `numero` y devuelve {"intento": N, "mismo": True|False|None, "firma": …}.
+    `mismo` compara con el fallo anterior (None en el primero). `vez` identifica este fallo (p. ej. la hora del
+    Bloqueo): si coincide con el último anotado, no se cuenta otra vez y se devuelve lo ya registrado."""
+    firma = firma_fallo(diag)
+    with _lock:
+        d = _leer(Path(estado) / INTENTOS)
+        tarea = d.get(str(numero))
+        tarea = tarea if isinstance(tarea, dict) else {}
+        fallos = tarea.get("fallos")
+        fallos = [f for f in fallos if isinstance(f, dict)] if isinstance(fallos, list) else []
+        # El número de intento sale del contador `total`, no de la lista (que solo guarda los últimos MAX_FALLOS)
+        total = tarea.get("total")
+        total = max(total, len(fallos)) if isinstance(total, int) and not isinstance(total, bool) else len(fallos)
+        if vez is not None and fallos and fallos[-1].get("vez") == vez:
+            ultimo = fallos[-1]
+            intento = ultimo.get("intento") if isinstance(ultimo.get("intento"), int) else total
+            mismo = ultimo.get("mismo") if "mismo" in ultimo else (
+                None if len(fallos) < 2 else fallos[-2].get("firma") == ultimo.get("firma"))
+            return {"intento": intento, "mismo": mismo, "firma": ultimo.get("firma")}
+        previo = fallos[-1].get("firma") if fallos else None
+        mismo = None if previo is None else previo == firma
+        total += 1
+        fallos.append({"firma": firma, "caso": diag.get("caso") or "otro", "vez": vez, "intento": total,
+                       "mismo": mismo, "cuando": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        d[str(numero)] = {"fallos": fallos[-MAX_FALLOS:], "total": total}
+        _escribir(Path(estado) / INTENTOS, d)
+    return {"intento": total, "mismo": mismo, "firma": firma}
+
+
+def olvidar_intentos(estado: Path, numero: int) -> None:
+    """La tarea terminó bien (o se rehace desde cero): su cuenta de intentos vuelve a empezar."""
+    with _lock:
+        d = _leer(Path(estado) / INTENTOS)
+        if d.pop(str(numero), None) is not None:
+            _escribir(Path(estado) / INTENTOS, d)
+
+
+def cabecera_intento(info: dict | None) -> str:
+    """«2.º intento · mismo fallo» / «3.º intento · fallo distinto»; vacío en el primer intento."""
+    if not info or not isinstance(info.get("intento"), int) or info["intento"] < 2 or info.get("mismo") is None:
+        return ""
+    return f"{info['intento']}.º intento · {'mismo fallo' if info['mismo'] else 'fallo distinto'}"
+
+
+def _reintenta_mismo_agente(o: dict) -> bool:
+    a = o.get("accion") or {}
+    return a.get("tipo") == "reanudar" and a.get("desde") == "agente"
+
+
+def aplicar_intento(diag: dict, info: dict | None) -> dict:
+    """Añade la cabecera del intento al diagnóstico y, si el fallo se repite igual, deja de recomendar reintentar
+    con el mismo agente: la recomendada pasa a «Cambiar de agente» (se añade al final si no estaba)."""
+    diag["intento"] = dict(info or {})
+    diag["cabecera"] = cabecera_intento(info)
+    if not (info and info.get("mismo") and (info.get("intento") or 0) >= 2):
+        return diag
+    opciones = diag.get("opciones") or []
+    rec = next((o for o in opciones if o.get("recomendada")), None)
+    if rec is None or not _reintenta_mismo_agente(rec):
+        return diag
+    rec["recomendada"] = False
+    rec["si_no"] = f"ya falló {info['intento']} veces seguidas en lo mismo: mejor otra opción"
+    otro = next((o for o in opciones if (o.get("accion") or {}).get("tipo") == "agente"), None)
+    if otro is None:
+        n = diag.get("numero")
+        otro = _op("Cambiar de agente", "Cambia el agente de la tarjeta (panel, `agente N <otro>` o `/agente <otro>` "
+                   "en la issue) y `reanudar N --desde agente`." if n is None else
+                   f"Cambia el agente de la tarjeta (panel, `agente {n} <otro>` o `/agente <otro>` en la issue) y "
+                   f"`reanudar {n} --desde agente`.", accion=AGENTE,
+                   aviso=("Encarga la tarea a otro asistente, porque este ha fallado igual más de una vez.",
+                          "Elegir otro asistente y gastar parte de su uso disponible.",
+                          "El nuevo asistente puede tardar en retomar el trabajo."))
+        if len(opciones) >= len(LETRAS):
+            return diag
+        opciones.append(otro)
+        diag["opciones"] = opciones
+    otro["recomendada"] = True
+    otro["si_no"] = otro.get("si_no") or "si el otro agente también falla, revisa tú el fallo"
+    return diag
+
+
+PROGRESO = "progreso.json"   # estado/progreso.json: tareas en curso del coordinador (pid, inicio de cada ejecución)
+
+
+def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
+    """Identificador de la ejecución de la tarea que está en marcha en ESTE proceso («pid:inicio»), según el
+    progreso que vuelca el coordinador al empezar a trabajar en ella; None si no hay ninguna (p. ej. un bloqueo por
+    conflictos tras integrar otra PR, que ocurre sin que la tarea se ejecute)."""
+    try:
+        d = json.loads((Path(estado) / PROGRESO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get("pid") != os.getpid() or not isinstance(d.get("tareas"), dict):
+        return None
+    e = d["tareas"].get(str(numero))
+    if not isinstance(e, dict) or e.get("pid") != os.getpid():
+        return None
+    inicio = e.get("inicio_tarea_ts") or e.get("inicio_tarea")
+    return f"{os.getpid()}:{inicio}" if inicio else None
+
+
+def vez_del_fallo(estado: Path, numero: int, diag: dict) -> str:
+    """Qué identifica este fallo en el registro de intentos: la ejecución en curso de la tarea y su firma. Dos pausas
+    con el mismo fallo en la misma ejecución, o sin ninguna ejecución entre medias (la tarea no ha vuelto a
+    trabajar), son el mismo fallo y no suman otro intento; tras reanudar, la ejecución nueva lo distingue."""
+    firma = firma_fallo(diag)
+    run = ejecucion_en_curso(estado, numero)
+    if run:
+        return f"ejecucion:{run}:{firma}"
+    # Sin ejecución en curso: si el último fallo anotado es este mismo, es una repetición de esa pausa (su `vez`)
+    with _lock:
+        tarea = _leer(Path(estado) / INTENTOS).get(str(numero))
+    fallos = tarea.get("fallos") if isinstance(tarea, dict) else None
+    ultimo = fallos[-1] if isinstance(fallos, list) and fallos and isinstance(fallos[-1], dict) else {}
+    if ultimo.get("firma") == firma and isinstance(ultimo.get("vez"), str):
+        return ultimo["vez"]
+    return f"sin-ejecucion:{firma}"
+
+
+def preparar_aviso(estado: Path, numero: int, diag: dict, *, vez: str | None = None, traductor=None,
+                   cfg: dict | None = None) -> dict:
+    """Deja `diag` listo para publicarse: anota el fallo en el registro de intentos (cabecera y recomendada según
+    se repita o no) y pide «Qué ha pasado» al traductor (con la plantilla de respaldo). Una sola vez por `diag`;
+    una pausa repetida con la misma `vez` no suma otro intento (`guardar_opciones` la calcula con `vez_del_fallo`).
+    `vez`: identifica el fallo si se puede registrar más de una vez. `cfg`: sin ella, la de disco del proyecto en
+    curso. Nunca lanza: si algo falla, el aviso sale con la plantilla y sin cabecera."""
+    if diag.get("preparado"):
+        return diag
+    diag["preparado"] = True
+    try:
+        aplicar_intento(diag, registrar_intento(Path(estado), numero, diag, vez=vez))
+    except Exception:  # noqa: BLE001 — sin registro, el aviso sale igual
+        diag.setdefault("cabecera", "")
+    try:
+        con_traduccion(diag, diag.get("evidencia") or "", traductor, cfg if cfg is not None else _cfg_disco())
+    except Exception:  # noqa: BLE001
+        pass
+    return diag
 
 
 # --------------------------------------------------------------------------- responder desde el móvil (#59)
@@ -623,7 +1013,16 @@ def lista_opciones(opciones: list[dict]) -> str:
 
 
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
-    """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar)."""
+    """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar).
+    El coordinador la llama al pausar la tarea, antes de publicar el aviso: aquí se registra el intento y se traduce
+    «Qué ha pasado» (`preparar_aviso`), así que las opciones guardadas ya llevan la recomendada del intento.
+    Volver a pausar por el mismo fallo sin haber vuelto a trabajar en la tarea no cuenta como otro intento
+    (ver `vez_del_fallo`)."""
+    try:
+        vez = vez_del_fallo(Path(estado), numero, diag)
+    except Exception:  # noqa: BLE001 — sin identificador, como antes: cada pausa cuenta
+        vez = None
+    preparar_aviso(estado, numero, diag, vez=vez)   # fuera de `_lock`: registrar_intento también lo toma
     with _lock:
         d = _leer(estado / MOVIL)
         d.setdefault("opciones", {})[f"issue-{numero}"] = {
@@ -1070,19 +1469,40 @@ def _escribir(p: Path, d: dict) -> None:
     os.replace(tmp, p)
 
 
+def _intentos_tarea(estado: Path, clave: str) -> int | None:
+    """Fallos registrados (#136) de la tarea de `clave` («issue-N»); None si la clave no es de una tarea."""
+    m = re.fullmatch(r"issue-(\d+)", clave or "")
+    if not m:
+        return None
+    t = _leer(Path(estado) / INTENTOS).get(m.group(1))
+    total = t.get("total") if isinstance(t, dict) else None
+    return total if isinstance(total, int) and not isinstance(total, bool) else 0
+
+
 def ya_avisado(estado: Path, clave: str, h: str) -> bool:
+    """¿Ya se publicó este aviso? Misma huella que el último comentario y, en una tarea, sin un fallo nuevo
+    registrado desde entonces (#136): un 2.º fallo igual tras reanudar se avisa, con su «2.º intento · mismo fallo»."""
     with _lock:
-        return (_leer(estado / MEMORIA).get(clave) or "") == h
+        d = _leer(estado / MEMORIA)
+        if (d.get(clave) or "") != h:
+            return False
+        ahora = _intentos_tarea(estado, clave)
+        antes = d.get(clave + "@intento")
+        return ahora is None or not isinstance(antes, int) or ahora <= antes
 
 
 def recordar(estado: Path, clave: str, h: str | None) -> None:
-    """Guarda la huella del último comentario de `clave` (None la olvida)."""
+    """Guarda la huella del último comentario de `clave` (None la olvida) y, en una tarea, cuántos fallos llevaba."""
     with _lock:
         d = _leer(estado / MEMORIA)
         if h is None:
             d.pop(clave, None)
+            d.pop(clave + "@intento", None)
         else:
             d[clave] = h
+            n = _intentos_tarea(estado, clave)
+            if n is not None:
+                d[clave + "@intento"] = n
         _escribir(estado / MEMORIA, d)
 
 

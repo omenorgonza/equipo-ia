@@ -129,7 +129,10 @@
     "index_lock_viejo_s": 120,
     "espera_cuota_min": 60,
     "comprobar_codigo_min": 10,
-    "dueno": ""
+    "dueno": "",
+    "_traductor": "Quién redacta «Qué ha pasado» en los avisos: vacío = la plantilla; o el nombre de un agente LOCAL de «agentes» (proveedor ollama, p. ej. gpt-oss o Gemma), para que los logs no salgan del PC. Un agente de la nube (claude, codex) se ignora con un aviso en el log. traductor_timeout_s: segundos máximos; si se pasa o su texto no vale, la plantilla.",
+    "traductor": "",
+    "traductor_timeout_s": 30
   },
   "revision": {
     "rondas_minimas": 2,

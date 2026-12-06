@@ -2468,6 +2468,301 @@ lock = D.diagnosticar(casos["index-lock"], 3,
 assert "volverá a comprobar" in lock["si_no_haces_nada"]
 PY
 
+python3 - "$S.traductor" <<'PY' && ok "traductor de «Qué ha pasado» con la plantilla de respaldo (#136)" || mal "traductor de avisos"
+import json, sys, time
+from pathlib import Path
+import diagnosticos as D
+
+d = D.diagnosticar("CI en rojo: FAILURE", 3, "AssertionError: el total no coincide", cfg={})
+plantilla = d["que_ha_pasado"]
+bueno = "Una comprobación automática encontró que un total no coincide. Hay que corregir ese cálculo."
+peticiones = []
+def simulado(peticion):
+    peticiones.append(peticion)
+    return bueno
+assert D.traducir(d, "AssertionError: el total no coincide", simulado, {}) == bueno
+assert "AssertionError: el total no coincide" in peticiones[0] and "CI en rojo: FAILURE" in peticiones[0]
+visible = D.render_aviso(D.con_traduccion(dict(d), "log", simulado, {})).split("<details>")[0]
+assert visible.split("### Qué ha pasado")[1].split("###")[0].strip() == bueno, visible
+
+def falla(_):
+    raise RuntimeError("sin red")
+def lento(_):
+    time.sleep(3)
+    return bueno
+malos = [lambda _: "", lambda _: None, lambda _: 42,
+         lambda _: "El git de la rama falló.",                          # palabras prohibidas
+         lambda _: "Primera frase. Segunda frase. Tercera frase.",      # más de dos frases
+         lambda _: "¿Se detuvo?¡Sí!Terminó.",                           # tres frases sin espacios entre ellas
+         lambda _: "Se paró.Lo veremos.Ya está.",
+         lambda _: "Avisa a @alguien cuando puedas.", lambda _: "Mira https://ejemplo.org para saber más.",
+         lambda _: "Una línea.\nOtra línea.", lambda _: "Sin punto final",
+         lambda _: "### Qué ha pasado", lambda _: "x" * 500 + "."]
+for t in [None, falla, *malos]:
+    assert D.traducir(d, "log", t, {}) == plantilla, t(None) if t not in (None, falla) else t
+for t in ("Se paró. Lo veremos pronto.", "Costó 3.5 minutos más de lo previsto.", "¿Se ha parado? Sí, por un error."):
+    assert D.traducir(d, "log", lambda _: t, {}) == t, t
+
+# El filtro de tokens habitual se aplica a la petición (causa, primer error y evidencia)…
+token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+clave = "sk-" + "proj-ZZ12345678abcdefgh"
+peticiones.clear()
+dt = D.diagnosticar("CI en rojo: FAILURE api_key=" + token, 3, f"t\tRun\tFailed asserting that '{clave}' is ok", cfg={})
+portador = "abcdefgh" + "12345"
+D.traducir(dt, "Authorization: Bearer " + portador + "\n" + token, simulado, {})
+for secreto in (token, clave, portador):
+    assert secreto not in peticiones[-1], (secreto, peticiones[-1])
+# …ENTERA antes de cortar el extracto: un token justo en el borde del corte no deja un trozo sin filtrar
+borde = "x" * 10 + token + "\n" + "r" * 2989          # cortar primero dejaría los 10 últimos caracteres del token
+assert len(borde) - borde.index(token) > D.MAX_EVIDENCIA > len(borde) - borde.index(token) - len(token)
+peticiones.clear()
+D.traducir(d, borde, simulado, {})
+assert token[-10:] not in peticiones[-1], peticiones[-1]
+# …y a la respuesta, que se publica: si trae un token, no vale y sale la plantilla (ni siquiera recortado)
+for con_secreto in (f"La comprobación falló al usar la clave {token}.", "Falló al conectar con api_key=" + clave + "."):
+    assert D.traducir(d, "log", lambda _: con_secreto, {}) == plantilla, con_secreto
+# «TokenTest: Failed…» no es un secreto: el filtro habitual no borra el texto de la aserción
+assert D.filtrar_secretos("TokenTest: Failed asserting that x") == "TokenTest: Failed asserting that x"
+cfg_rapido = {"diagnosticos": {"traductor_timeout_s": 1}}
+t0 = time.time()
+assert D.traducir(d, "log", lento, cfg_rapido) == plantilla and time.time() - t0 < 2.5
+assert D.traducir(d, "log", None, None) == plantilla                 # sin traductor configurado: la plantilla
+assert D.traducir({}, "", falla, {}) == D.PLANTILLAS_AVISO["otro"][0]
+
+# Traductor de config: solo un agente LOCAL (proveedor ollama), lanzado como OpenCode: `bin run --model M <petición>`
+import contextlib, io
+dd = Path(sys.argv[1]); dd.mkdir(parents=True, exist_ok=True)
+guion = dd / "traductor.py"
+llamado = dd / "llamado"
+guion.write_text("import sys, os\n"
+                 f"open({str(llamado)!r}, 'a', encoding='utf-8').write(' '.join(sys.argv[1:4]) + chr(10))\n"
+                 "assert sys.argv[-1].startswith('Explica en español')\n"
+                 "open(os.path.join(os.getcwd(), 'rastro'), 'w').write('x')\n"
+                 "print('La tarea se paró porque una comprobación encontró un error.')\n")
+def agente(proveedor, **mas):
+    return dict({"proveedor": proveedor, "bin": [sys.executable, str(guion)], "modelo": "ollama/gpt-oss:20b"}, **mas)
+def con(nombre, agentes):
+    return {"agentes": agentes, "diagnosticos": {"traductor": nombre, "traductor_timeout_s": 10}}
+cfg_local = con("gemma", {"gemma": agente("ollama")})
+assert D.traducir(d, "log", None, cfg_local) == "La tarea se paró porque una comprobación encontró un error."
+assert llamado.read_text().split() == ["run", "--standalone", "--model"], llamado.read_text()
+assert not (dd / "rastro").exists() and not Path("rastro").exists()     # corre en una carpeta temporal
+# Un agente de la nube (claude, codex), uno inactivo o uno que no existe: no se llama, plantilla y aviso en el log
+llamado.unlink()
+for nombre, agentes, motivo in (("claude", {"claude": agente("anthropic"), "gemma": agente("ollama")}, "no es un agente local"),
+                                ("codex", {"codex": agente("codex")}, "no es un agente local"),
+                                ("gemma", {"gemma": agente("ollama", activo=False)}, "desactivado"),
+                                ("no-existe", {"gemma": agente("ollama")}, "no hay ningún agente")):
+    salida = io.StringIO()
+    with contextlib.redirect_stdout(salida):
+        assert D.traducir(d, "log", None, con(nombre, agentes)) == plantilla, nombre
+    assert motivo in salida.getvalue() and "plantilla" in salida.getvalue(), (nombre, salida.getvalue())
+    assert not llamado.exists(), nombre
+assert D.traducir(d, "log", None, con("gemma", {"gemma": dict(agente("ollama"), bin=["/no/existe/opencode"])})) == plantilla
+assert D.traducir(d, "log", None, con("gemma", {"gemma": dict(agente("ollama"), bin=[sys.executable, "-c", "import sys; sys.exit(3)"])})) == plantilla
+assert D.config({"diagnosticos": {"traductor": ["un", "comando"]}})["traductor"] == ""      # ya no hay comandos sueltos
+assert D.config({"diagnosticos": {"traductor": 7, "traductor_timeout_s": "x"}})["traductor"] == ""
+assert D.config({})["traductor_timeout_s"] == 30
+
+ej = json.load(open("config.example.json"))["diagnosticos"]
+assert ej["traductor"] == "" and ej["traductor_timeout_s"] == D.DEFECTOS["traductor_timeout_s"], ej
+PY
+
+python3 - "$S.intentos" <<'PY' && ok "intentos por firma: «2.º intento · mismo fallo» cambia la recomendada (#136)" || mal "intentos por firma"
+import json, sys
+from pathlib import Path
+import diagnosticos as D
+
+estado = Path(sys.argv[1]); estado.mkdir(parents=True, exist_ok=True)
+def ci(error, n=7):
+    return D.diagnosticar("CI en rojo (2026-01-01T10:00:00)", n, f"t\tRun\t{error}", cfg={})
+
+d1 = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 12).")
+i1 = D.registrar_intento(estado, 7, d1, vez="b1")
+assert i1["intento"] == 1 and i1["mismo"] is None, i1
+D.aplicar_intento(d1, i1)
+assert d1["cabecera"] == "" and not D.render_aviso(d1).startswith("**")
+assert D.registrar_intento(estado, 7, d1, vez="b1")["intento"] == 1      # el mismo fallo no se cuenta dos veces
+
+# 2.º fallo con la misma firma (cambian la hora y la línea): mismo fallo → ya no se recomienda reintentar
+d2 = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 14).")
+d2["causa"] = "CI en rojo (2026-01-02T11:30:00)"
+i2 = D.registrar_intento(estado, 7, d2, vez="b2")
+assert i2["intento"] == 2 and i2["mismo"] is True and i2["firma"] == i1["firma"], (i1, i2)
+rec_antes = next(o for o in d2["opciones"] if o["recomendada"])
+assert rec_antes["accion"] == {"tipo": "reanudar", "desde": "agente"}
+D.aplicar_intento(d2, i2)
+texto = D.render_aviso(d2)
+assert texto.splitlines()[0] == "**2.º intento · mismo fallo**", texto
+recs = [o for o in d2["opciones"] if o["recomendada"]]
+assert len(recs) == 1 and recs[0]["accion"].get("desde") != "agente" and recs[0]["accion"]["tipo"] == "agente", recs
+visible = texto.split("<details>")[0]
+assert visible.count("⭐ (recomendada)") == 1 and "Cambiar de agente ⭐" in visible, visible
+assert "2.º intento · mismo fallo" in D.seccion(d2, {})
+
+# 3.er fallo distinto
+d3 = D.diagnosticar("Pruebas fallidas: unit", 7, "", cfg={})
+i3 = D.registrar_intento(estado, 7, d3, vez="b3")
+assert i3["intento"] == 3 and i3["mismo"] is False, i3
+D.aplicar_intento(d3, i3)
+assert D.render_aviso(d3).startswith("**3.º intento · fallo distinto**")
+assert next(o for o in d3["opciones"] if o["recomendada"])["accion"].get("desde") == "agente"   # distinto: se reintenta
+
+# Otra tarea: 2.º fallo distinto
+a = D.diagnosticar("Pruebas fallidas: unit", 8, "", cfg={})
+D.registrar_intento(estado, 8, a)
+b = D.diagnosticar("PR con conflictos", 8, "", cfg={})
+ib = D.registrar_intento(estado, 8, b)
+assert ib == {"intento": 2, "mismo": False, "firma": D.firma_fallo(b)}, ib
+assert D.aplicar_intento(b, ib)["cabecera"] == "2.º intento · fallo distinto"
+assert (estado / D.INTENTOS).is_file()
+
+# Al terminar bien, la cuenta vuelve a empezar; un estado corrupto no rompe nada
+D.olvidar_intentos(estado, 7)
+assert D.registrar_intento(estado, 7, d1)["intento"] == 1
+(estado / D.INTENTOS).write_text("{roto")
+assert D.registrar_intento(estado, 9, d1)["intento"] == 1
+
+# La firma conserva los números que distinguen fallos (códigos HTTP) y quita los que cambian entre intentos
+h401 = ci("Error: la petición devolvió HTTP 401", 10); h503 = ci("Error: la petición devolvió HTTP 503", 10)
+assert h401["detalle"].endswith("401") and D.firma_fallo(h401) != D.firma_fallo(h503)
+D.registrar_intento(estado, 10, h401, vez="h1")
+assert D.registrar_intento(estado, 10, h503, vez="h2")["mismo"] is False
+v1 = ci("Error: test.py:12:5 falló en 3.2s (pid 4411) a las 10:01:02, commit abc1234f")
+v2 = ci("Error: test.py:40:1 falló en 7s (pid 99) a las 11:30:00, commit 9f8e7d6c")
+assert v1["detalle"] != v2["detalle"] and D.firma_fallo(v1) == D.firma_fallo(v2)
+r1 = D.diagnosticar("Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s)", 11, "", cfg={})
+r2 = D.diagnosticar("Revisión entre agentes: 4 rondas agotadas con 2 hallazgo(s)", 11, "", cfg={})
+assert D.firma_fallo(r1) == D.firma_fallo(r2)
+# Los números largos de una aserción son valores, no ids: dos aserciones distintas son fallos distintos
+g1 = ci("Failed asserting that 1000000 is 2000000.", 14); g2 = ci("Failed asserting that 3000000 is 2000000.", 14)
+assert D.firma_fallo(g1) != D.firma_fallo(g2)
+D.registrar_intento(estado, 14, g1, vez="g1")
+ig = D.registrar_intento(estado, 14, g2, vez="g2")
+assert ig["mismo"] is False and D.aplicar_intento(g2, ig)["cabecera"] == "2.º intento · fallo distinto", ig
+assert D.firma_fallo(ci("Error en build 1234567: falló", 14)) == D.firma_fallo(ci("Error en build 7654321: falló", 14))
+
+# El contador no depende de los fallos guardados (solo los últimos MAX_FALLOS) ni retrocede al repetir la vez
+for i in range(1, 23):
+    info = D.registrar_intento(estado, 12, d1, vez=f"v{i}")
+    assert info["intento"] == i, (i, info)
+assert D.registrar_intento(estado, 12, d1, vez="v22") == info
+assert D.registrar_intento(estado, 12, d1, vez="v23")["intento"] == 23
+assert len(json.loads((estado / D.INTENTOS).read_text())["12"]["fallos"]) == D.MAX_FALLOS
+
+# preparar_aviso (lo que llama guardar_opciones al pausar) registra el intento (uno por pausa) y traduce
+p1 = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 12).", 13)
+D.marcar_pausa(estado, 13, desde="2026-01-01T10:00:00Z")
+D.preparar_aviso(estado, 13, p1, traductor=lambda _: "Una comprobación encontró un total que no cuadra.", cfg={})
+assert p1["que_ha_pasado"] == "Una comprobación encontró un total que no cuadra." and p1["cabecera"] == ""
+D.preparar_aviso(estado, 13, p1, cfg={})                                        # una sola vez por diagnóstico
+import os
+def ejecutar(n, inicio):   # como progreso_iniciar del coordinador: la tarea vuelve a trabajar (ejecución nueva)
+    (estado / D.PROGRESO).write_text(json.dumps({"pid": os.getpid(), "tareas": {str(n): {
+        "pid": os.getpid(), "inicio_tarea_ts": inicio}}}))
+def parar():               # como progreso_quitar: la ejecución termina
+    (estado / D.PROGRESO).write_text(json.dumps({"pid": os.getpid(), "tareas": {}}))
+ejecutar(13, 1000.5)
+p2 = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 13).", 13)
+D.marcar_pausa(estado, 13, desde="2026-01-01T11:00:00Z")
+D.guardar_opciones(estado, 13, p2)
+assert p2["cabecera"] == "2.º intento · mismo fallo", p2["cabecera"]
+assert [o["titulo"] for o in D.leer_opciones(estado, 13) if o["recomendada"]] == ["Cambiar de agente"]
+# Volver a pausar por lo mismo en la misma ejecución, o sin ejecutar la tarea entre medias, no es otro intento
+p2b = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 13).", 13)
+D.guardar_opciones(estado, 13, p2b)
+assert p2b["intento"]["intento"] == 2 and p2b["cabecera"] == "2.º intento · mismo fallo", p2b["intento"]
+parar()
+s1 = ci("Failed asserting that 5 is 6.", 15); D.guardar_opciones(estado, 15, s1)
+s2 = ci("Failed asserting that 5 is 6.", 15); D.guardar_opciones(estado, 15, s2)
+assert s2["intento"]["intento"] == 1 and s2["cabecera"] == "", s2["intento"]
+assert [o["titulo"] for o in D.leer_opciones(estado, 15) if o["recomendada"]] == ["Reintentar con el agente"]
+s3 = ci("Failed asserting that 7 is 6.", 15); D.guardar_opciones(estado, 15, s3)   # sin ejecutar, pero distinto
+assert s3["cabecera"] == "2.º intento · fallo distinto", s3["intento"]
+ejecutar(15, 2000.0)       # tras reanudar, la tarea vuelve a trabajar y falla igual: ahora sí es otro intento
+s4 = ci("Failed asserting that 7 is 6.", 15); D.guardar_opciones(estado, 15, s4)
+assert s4["cabecera"] == "3.º intento · mismo fallo", s4["intento"]
+(estado / D.PROGRESO).write_text(json.dumps({"pid": os.getpid() + 1, "tareas": {"15": {"pid": os.getpid() + 1,
+                                                                                    "inicio_tarea_ts": 3.0}}}))
+assert D.ejecucion_en_curso(estado, 15) is None                     # progreso de otro proceso: no cuenta
+parar()
+
+# Un aviso ya publicado no se repite… salvo que la tarea haya vuelto a fallar desde entonces (nuevo intento)
+D.recordar(estado, "issue-13", "h13")
+assert D.ya_avisado(estado, "issue-13", "h13") and not D.ya_avisado(estado, "issue-13", "otra")
+D.registrar_intento(estado, 13, p2)
+assert not D.ya_avisado(estado, "issue-13", "h13")
+D.recordar(estado, "issue-13", "h13")
+assert D.ya_avisado(estado, "issue-13", "h13")
+D.recordar(estado, "mutuo-13", "m"); assert D.ya_avisado(estado, "mutuo-13", "m")   # avisos que no son de una tarea
+PY
+
+python3 - "$S.intentos-coord" <<'PY' && ok "coordinador: el aviso de un fallo sale traducido y el 2.º igual dice «2.º intento · mismo fallo» y recomienda cambiar de agente (#136)" || mal "coordinador: traductor e intentos en el aviso"
+import json, os, sys
+from pathlib import Path
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
+guion = d / "traductor.py"
+guion.write_text("import sys\npeticion = sys.argv[-1]\n"   # como OpenCode: `run --model M <petición>`
+                 f"open({str(d / 'peticion')!r}, 'w', encoding='utf-8').write(peticion)\n"
+                 "print('Una comprobación automática encontró un total que no cuadra.')\n")
+traductor_local = {"proveedor": "ollama", "bin": [sys.executable, str(guion)], "modelo": "ollama/gemma3:12b"}
+class GH:
+    def __init__(self): self.com = []
+    def comentar(self, n, cuerpo): self.com.append((n, cuerpo))
+class Cola:
+    def bloquear(self, *a): pass
+    def desbloquear(self, *a): pass
+cfg = C.cargar_config()
+cfg["diagnosticos"] = dict(cfg.get("diagnosticos") or {}, traductor="traductor-local", traductor_timeout_s=20)
+# preparar_aviso lee la config de disco (el coordinador no se la pasa): el traductor va en el config del proyecto
+ruta_cfg = C.PD / "config.json"
+original = ruta_cfg.read_text(encoding="utf-8")
+en_disco = json.loads(original)
+en_disco["agentes"] = dict(en_disco.get("agentes") or {}, **{"traductor-local": traductor_local})
+en_disco["diagnosticos"] = dict(en_disco.get("diagnosticos") or {}, traductor="traductor-local",
+                                traductor_timeout_s=20)
+ruta_cfg.write_text(json.dumps(en_disco, ensure_ascii=False, indent=2), encoding="utf-8")
+try:
+    p = object.__new__(C.Procesador)
+    p.cfg, p.repo, p.gh, p.cola, p.git_lock = cfg, cfg["repo"], GH(), Cola(), C.threading.Lock()
+    con = C.db(); n = 9811
+    token = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
+    def fallo(linea):
+        return C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #11)", f"`reanudar {n} --desde agente`",
+                         f"t\tRun\tBudgetTest: Failed asserting that 90 is 100 (línea {linea}). {token}")
+    def ejecucion(b):   # como `procesar`: la tarea trabaja (progreso en curso), falla y se bloquea
+        C.progreso_iniciar(n, "claude", d / f"wt-{n}")
+        try:
+            p._bloquear(con, n, b)
+        finally:
+            C.progreso_quitar(n)
+    ejecucion(fallo(12))
+    primero = [c for m, c in p.gh.com if m == n]
+    assert len(primero) == 1, p.gh.com
+    assert "**Qué ha pasado:** Una comprobación automática encontró un total que no cuadra." in primero[0], primero[0]
+    assert "intento ·" not in primero[0] and "- ⭐ **A. Reintentar con el agente** (recomendada)" in primero[0], primero[0]
+    assert token not in (d / "peticion").read_text(encoding="utf-8")
+    # El mismo Bloqueo procesado otra vez sin que la tarea haya vuelto a trabajar: ni otro intento ni otro aviso
+    p._bloquear(con, n, fallo(12))
+    assert len([c for m, c in p.gh.com if m == n]) == 1, p.gh.com
+    assert [o["titulo"] for o in C.D.leer_opciones(C.ESTADO, n) if o["recomendada"]] == ["Reintentar con el agente"]
+    # 2.º fallo igual tras volver a trabajar (misma huella que el aviso anterior, como tras `reanudar` por terminal)
+    ejecucion(fallo(15))
+    segundo = [c for m, c in p.gh.com if m == n]
+    assert len(segundo) == 2, p.gh.com
+    assert "**Diagnóstico: CI en rojo**" in segundo[1] and "\n**2.º intento · mismo fallo**\n" in segundo[1], segundo[1]
+    assert "(recomendada)" in segundo[1] and "**A. Reintentar con el agente** (recomendada)" not in segundo[1], segundo[1]
+    assert "⭐ **D. Cambiar de agente** (recomendada)" in segundo[1], segundo[1]
+    assert [o["titulo"] for o in C.D.leer_opciones(C.ESTADO, n) if o["recomendada"]] == ["Cambiar de agente"]
+    ejecucion(C.Bloqueo("Pruebas fallidas: código 1", f"`reanudar {n}`", "FAILED test_x"))
+    tercero = [c for m, c in p.gh.com if m == n]
+    assert len(tercero) == 3 and "\n**3.º intento · fallo distinto**\n" in tercero[2], tercero[-1]
+finally:
+    ruta_cfg.write_text(original, encoding="utf-8")
+PY
+
 python3 - "$S.ps" <<'PY' && ok "notificación de Windows: solo si existe powershell.exe; sin él (o apagada), no se intenta y no da error" || mal "notificación de Windows"
 import os, sys, time
 from pathlib import Path
@@ -2563,12 +2858,26 @@ casos = {9801: (C.Bloqueo("Error de red persistente", "Comprueba la conexión y 
                 "**Diagnóstico: Dependencias pendientes**", "- ⭐ **A. Esperar a las dependencias** (recomendada)"),
          9803: (C.Bloqueo("Pruebas fallidas: código 1", "Revisa la salida y ejecuta `reanudar`.", "FAILED test_x"),
                 "**Diagnóstico: Pruebas fallidas**", "- ⭐ **A. Reintentar con el agente** (recomendada)")}
+def en_ejecucion(n, b):   # como `procesar`: la tarea trabaja (progreso en curso), falla y se bloquea
+    C.progreso_iniciar(n, "claude", C.ESTADO / f"wt-{n}")
+    try:
+        p._bloquear(con, n, b)
+    finally:
+        C.progreso_quitar(n)
 for n, (b, titulo, rec) in casos.items():
-    p._bloquear(con, n, b)
+    en_ejecucion(n, b)
     cuerpo = [c for m, c in p.gh.com if m == n]
     assert len(cuerpo) == 1 and titulo in cuerpo[0] and "· @oscar" in cuerpo[0] and rec in cuerpo[0], (n, p.gh.com)
-    p._bloquear(con, n, b)                                       # misma causa: no se repite
-    assert len([c for m, c in p.gh.com if m == n]) == 1, p.gh.com
+    assert "intento ·" not in cuerpo[0], cuerpo[0]
+    # #136: otra pausa por la misma causa tras volver a trabajar es un 2.º intento: se avisa otra vez, con su cabecera
+    en_ejecucion(n, b)
+    cuerpo = [c for m, c in p.gh.com if m == n]
+    assert len(cuerpo) == 2 and titulo in cuerpo[1] and "\n**2.º intento · mismo fallo**\n" in cuerpo[1], (n, p.gh.com)
+    # …pero el mismo aviso sin un fallo nuevo no se repite (`ya_avisado` con la huella publicada)
+    h = C.D.huella(C.D.clasificar(b.causa), b.causa, C.D.diagnosticar(b.causa, n, "")["detalle"])
+    assert C.D.ya_avisado(C.ESTADO, f"issue-{n}", h), n
+    p._bloquear(con, n, b)   # el mismo Bloqueo otra vez, sin volver a trabajar: ni 3.er intento ni otro aviso
+    assert len([c for m, c in p.gh.com if m == n]) == 2, (n, p.gh.com)
 # CI en rojo con un token en la aserción: el comentario cita el error, pero redactado
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 p._bloquear(con, 9804, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "`reanudar 9804 --desde agente`",
@@ -2634,15 +2943,20 @@ NDA=$(diag_tarea diag-ci "[COLA:diag/comun.py=A]" diag/comun.py)
 python3 equipo.py demo una-vez > "$S.diag-ci1.log" 2>&1 || true
 python3 equipo.py demo reanudar "$NDA" --desde ci > /dev/null
 python3 equipo.py demo una-vez > "$S.diag-ci2.log" 2>&1 || true
-L2="$S.diag-ci2.log" comprobar_rev "$NDA" "CI en rojo: comentario con la causa en claro (primer error del log), @oscar y árbol de soluciones; no se repite con la misma causa" <<'PY' || cat "$S.diag-ci1.log" "$S.diag-ci2.log"
+L2="$S.diag-ci2.log" comprobar_rev "$NDA" "CI en rojo: comentario con la causa en claro (primer error del log), @oscar y árbol de soluciones; tras reanudar, el mismo fallo se avisa como «2.º intento · mismo fallo» y recomienda cambiar de agente" <<'PY' || cat "$S.diag-ci1.log" "$S.diag-ci2.log"
 from revlib import *
 assert "CI en rojo" in (campos.get("Bloqueo") or ""), campos
 d = diagnosticos()
-assert len(d) == 1 and sum("Tarea en pausa" in c for c in issue["comments"]) == 1, issue["comments"]
+assert len(d) == 2 and sum("Tarea en pausa" in c for c in issue["comments"]) == 2, issue["comments"]
 for x in ("**Diagnóstico: CI en rojo** · @oscar", "Failed asserting that 90 is 100", "- ⭐ **A. Reintentar con el agente** (recomendada)",
-          "**B. Corregir tú la línea**", "↳ si vuelve a fallar en lo mismo, pasa a B"):
+          "**B. Corregir tú la línea**", "↳ si vuelve a fallar en lo mismo, pasa a B", "**Qué ha pasado:** "):
     assert x in d[0], (x, d[0])
-assert "CI en rojo" in log_de("L2") and "misma causa que el aviso anterior; no repito el comentario" in log_de("L2")
+assert "intento ·" not in d[0], d[0]
+for x in ("**Diagnóstico: CI en rojo** · @oscar", "\n**2.º intento · mismo fallo**\n", "**A. Reintentar con el agente**",
+          "- ⭐ **D. Cambiar de agente** (recomendada)"):
+    assert x in d[1], (x, d[1])
+assert "**A. Reintentar con el agente** (recomendada)" not in d[1], d[1]
+assert "CI en rojo" in log_de("L2") and "no repito el comentario" not in log_de("L2")
 PY
 
 # Bloqueo mutuo: B comparte diag/comun.py con la PR de A, que está en pausa → nadie avanza
