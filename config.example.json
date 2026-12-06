@@ -4,6 +4,7 @@
   "nombre_equipo": "IA-Team",
   "frase_done": "",
   "clon_local": "repo",
+  "carpeta_worktrees": "",
   "rama_por_defecto": null,
   "intervalo_consulta_s": 60,
   "max_trabajadores": 5,

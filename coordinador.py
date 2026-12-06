@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -106,7 +107,7 @@ LOGS = ESTADO / "logs"
 PROMPTS = ESTADO / "prompts"
 PROGRESO_PATH = ESTADO / "progreso.json"   # progreso en directo de las tareas en curso (lo lee el panel)
 AGENTES_LOGS = ESTADO / "agentes"          # issue-N.log: salida del agente mientras se ejecuta
-WORKTREES = PD / "worktrees"
+WORKTREES = PD / "worktrees"   # sitio clásico; el que se usa lo decide carpeta_worktrees(cfg) (#142)
 IS_WIN = os.name == "nt"
 # Código del laboratorio que este proceso ha cargado (#58): si origin/main trae commits que no incluye, aviso
 # «código sin cargar» (falta `git pull` y reiniciar). Se fija al arrancar el proceso; reiniciar lo renueva.
@@ -312,6 +313,7 @@ def cargar_config() -> dict:
     cfg.setdefault("git_bin", ["git"])
     cfg.setdefault("gh_bin", ["gh"])
     cfg.setdefault("clon_local", "repo")
+    cfg.setdefault("carpeta_worktrees", "")  # "": automática, fuera de cualquier otro repositorio (#142)
     cfg.setdefault("rama_por_defecto", None)
     cfg.setdefault("fuente_cola", "etiquetas")
     # junior que falla: reintento y después el senior ("false" escrito a mano también lo apaga)
@@ -2538,6 +2540,256 @@ def construir_prompt(numero: int, titulo: str, datos: dict, agente: str = "") ->
                                   criterios=datos["criterios"] or "(vacío)")
 
 
+# --------------------------------------------------------------------------- worktrees fuera de otros repos (#142)
+#
+# Un worktree tiene un ARCHIVO `.git`, no una carpeta. Si vive dentro de otro repositorio (el del laboratorio:
+# `proyectos/<p>/worktrees/issue-N`), una herramienta que busque hacia arriba la carpeta `.git` (OpenCode) salta el
+# worktree y toma como proyecto ese otro repositorio: escribe en `coordinador.py` del lab en vez de en la tarea.
+# Arreglo de raíz: los worktrees van, por defecto, a una carpeta fuera de cualquier repositorio. Salvaguarda: mientras
+# trabaja un agente se vigilan los repositorios que contienen su carpeta (y el del lab); lo que escriba en ellos se
+# deshace, el diff se guarda y la ejecución falla con «escribió fuera de su worktree».
+
+def repo_que_contiene(ruta: Path, incluida: bool = True) -> Path | None:
+    """Primera carpeta, desde `ruta` (o desde su padre si `incluida` es False) hacia arriba, con una entrada `.git`
+    (carpeta o archivo de worktree). La ruta puede no existir todavía."""
+    p = Path(os.path.abspath(ruta))
+    if not incluida:
+        p = p.parent
+    for d in (p, *p.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def carpeta_worktrees(cfg: dict) -> Path:
+    """Carpeta de los worktrees de las tareas. `carpeta_worktrees` en el config (absoluta o relativa a la carpeta del
+    proyecto) manda; vacía, `<proyecto>/worktrees` si no está dentro de otro repositorio y, si lo está (lo normal: el
+    lab es un repo git), `<carpeta del lab>-worktrees/<proyecto>` junto al laboratorio."""
+    propia = str(cfg.get("carpeta_worktrees") or "").strip()
+    if propia:
+        p = Path(os.path.expandvars(os.path.expanduser(propia)))
+        return p if p.is_absolute() else PD / p
+    if repo_que_contiene(WORKTREES) is None:
+        return WORKTREES
+    return LAB.parent / f"{LAB.name}-worktrees" / (PROYECTO or LAB.name)
+
+
+def worktrees_en_otro_repo(cfg: dict, clon: Path | None = None) -> list[tuple[Path, Path]]:
+    """(worktree o carpeta de worktrees, repositorio que la contiene) para el aviso de `diagnostico`: la carpeta
+    configurada y los worktrees que el clon tiene registrados ahora mismo."""
+    avisos: list[tuple[Path, Path]] = []
+    carpeta = carpeta_worktrees(cfg)
+    if (r := repo_que_contiene(carpeta)) is not None:
+        avisos.append((carpeta, r))
+    if clon is not None and (clon / ".git").exists():
+        lw = ejecutar(cfg["git_bin"] + ["worktree", "list", "--porcelain"], cwd=clon, timeout=60)
+        for linea in (lw.stdout or "").splitlines() if lw.returncode == 0 else []:
+            if not linea.startswith("worktree "):
+                continue
+            wt = Path(linea[len("worktree "):].strip())
+            if _misma_ruta_simple(wt, clon):
+                continue  # el propio clon: su `.git` es una carpeta
+            if (r := repo_que_contiene(wt, incluida=False)) is not None and not _dentro_de(wt, carpeta):
+                avisos.append((wt, r))
+    return avisos
+
+
+def _misma_ruta_simple(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _dentro_de(ruta: Path | str, carpeta: Path | str) -> bool:
+    """¿`ruta` es `carpeta` o está debajo? Compara rutas absolutas normalizadas (sin seguir enlaces)."""
+    r = os.path.normcase(os.path.abspath(ruta))
+    c = os.path.normcase(os.path.abspath(carpeta)).rstrip("\\/")
+    return r == c or r.startswith(c + os.sep)
+
+
+def entorno_opencode() -> dict:
+    """Entorno de OpenCode: el `opencode.json` y la carpeta `.opencode/` (skills de lecciones) del laboratorio se le
+    pasan explícitamente (OPENCODE_CONFIG, OPENCODE_CONFIG_DIR). Antes los encontraba buscando hacia arriba desde el
+    worktree, que estaba dentro del lab; fuera de él (#142) no los vería. Lo que ya traiga el entorno manda."""
+    env = entorno_limpio()
+    if (LAB / "opencode.json").is_file():
+        env.setdefault("OPENCODE_CONFIG", str(LAB / "opencode.json"))
+    if (LAB / ".opencode").is_dir():
+        env.setdefault("OPENCODE_CONFIG_DIR", str(LAB / ".opencode"))
+    return env
+
+
+class FueraDelWorktree(Bloqueo):
+    """El agente escribió fuera de su carpeta de trabajo (ya deshecho). Lleva la ejecución para guardar su log."""
+
+    def __init__(self, causa: str, recuperacion: str, evidencia: str, r=None, evid: dict | None = None,
+                 culpa: bool = True):
+        super().__init__(causa, recuperacion, evidencia, culpa=culpa)
+        self.r, self.evid = r, evid or {}
+
+
+LIMITE_COPIA_VIGIA = 5 * 1024 * 1024   # archivos con cambios previos más grandes: se vigilan, pero no se copian
+_vigia_lock = threading.Lock()
+_vigia_restaurados: dict[str, str | None] = {}  # ruta → huella que dejó una restauración (otro vigía no la deshace)
+
+
+def _huella(p: Path) -> str | None:
+    try:
+        if p.is_symlink():
+            return "enlace:" + os.readlink(p)
+        if not p.exists():
+            return None
+        if p.is_dir():
+            return "carpeta"
+        st = p.stat()
+        if st.st_size > 50 * 1024 * 1024:
+            return f"grande:{st.st_size}:{st.st_mtime_ns}"
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except OSError:
+        return "?"
+
+
+class VigiaFuera:
+    """Foto de los repositorios que rodean la carpeta del agente (el del lab siempre) antes de lanzarlo; al terminar,
+    lo que haya cambiado en ellos se guarda como diff y se deshace. Lo del coordinador (lecciones/, estado, worktrees,
+    configuración local) no se vigila: puede cambiar a la vez sin que sea cosa del agente."""
+
+    def __init__(self, cfg: dict, cwd: Path, etiqueta: str):
+        self.cfg, self.cwd, self.etiqueta = cfg, Path(cwd), etiqueta
+        # (PD no entra entero: sin multiproyecto es el propio lab)
+        self.excluir = [self.cwd, carpeta_worktrees(cfg), WORKTREES, LECCIONES, ESTADO, PD / "config.json",
+                        PD / cfg.get("clon_local", "repo"), LAB / "proyectos", LAB / ".opencode",
+                        LAB / "config.json", LAB / "equipo.json", LAB / "opencode.json"]
+        self.repos: dict[Path, dict] = {}
+        tops = []
+        for base in (repo_que_contiene(self.cwd, incluida=False), repo_que_contiene(LAB)):
+            if base is None:
+                continue
+            r = ejecutar(cfg["git_bin"] + ["rev-parse", "--show-toplevel"], cwd=base, timeout=60)
+            top = Path((r.stdout or "").strip()) if r.returncode == 0 and (r.stdout or "").strip() else None
+            if top is not None and not any(_misma_ruta_simple(top, t) for t in tops) \
+                    and not _misma_ruta_simple(top, self.cwd):
+                tops.append(top)
+        for top in tops:
+            foto = self._foto(top)
+            if foto is None:
+                log(f"vigía ({etiqueta}): no puedo leer el estado de {top}; no se vigila durante esta ejecución")
+                continue
+            self.repos[top] = foto
+
+    def _git(self, top: Path, *args: str) -> subprocess.CompletedProcess:
+        # --no-optional-locks: mirar no toma el index.lock del lab (Óscar puede estar usando git a la vez)
+        return ejecutar(self.cfg["git_bin"] + ["--no-optional-locks", *args], cwd=top, timeout=120)
+
+    def _sucios(self, top: Path) -> list[str] | None:
+        r = self._git(top, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+                      "--ignore-submodules=all")
+        if r.returncode != 0:
+            return None
+        return [e[3:] for e in (r.stdout or "").split("\0") if len(e) > 3
+                and not any(_dentro_de(top / e[3:], x) for x in self.excluir)]
+
+    def _foto(self, top: Path) -> dict | None:
+        sucios = self._sucios(top)
+        if sucios is None:
+            return None
+        huellas, copias = {}, {}
+        for rel in sucios:
+            p = top / rel
+            huellas[rel] = _huella(p)
+            try:
+                if p.is_file() and not p.is_symlink() and p.stat().st_size <= LIMITE_COPIA_VIGIA:
+                    copias[rel] = p.read_bytes()
+            except OSError:
+                pass
+        return {"huellas": huellas, "copias": copias}
+
+    def _en_head(self, top: Path, rel: str) -> tuple[bytes, str] | None:
+        """(contenido, modo) de `rel` en HEAD, o None si no está versionado."""
+        ls = self._git(top, "ls-tree", "-z", "HEAD", "--", rel)
+        campos = (ls.stdout or "").split("\0")[0].split(None, 3)
+        if ls.returncode != 0 or len(campos) < 4 or campos[1] != "blob":
+            return None
+        r = subprocess.run(resolver_bin(self.cfg["git_bin"] + ["--no-optional-locks", "show", f"HEAD:{rel}"]),
+                           cwd=str(top), capture_output=True, timeout=120)
+        return (r.stdout, campos[0]) if r.returncode == 0 else None
+
+    @staticmethod
+    def _texto(datos: bytes | None) -> list[str]:
+        if datos is None:
+            return []
+        if b"\0" in datos[:8000]:
+            return [f"(binario, {len(datos)} bytes)\n"]
+        return datos.decode("utf-8", errors="replace").splitlines(keepends=True)
+
+    def revisar(self) -> tuple[list[str], Path | None]:
+        """Deshace lo escrito fuera y devuelve (rutas tocadas, archivo con el diff)."""
+        import difflib
+        tocadas, trozos = [], []
+        with _vigia_lock:
+            for top, foto in self.repos.items():
+                ahora = self._sucios(top)
+                if ahora is None:
+                    log(f"vigía ({self.etiqueta}): no puedo releer el estado de {top}")
+                    continue
+                # Solo lo que ahora tiene cambios: un archivo que vuelve a estar como en HEAD puede ser un commit, un
+                # pull o un `git stash` de Óscar, y eso no se toca.
+                for rel in dict.fromkeys(ahora):
+                    p = top / rel
+                    h = _huella(p)
+                    clave = str(p)
+                    if rel in foto["huellas"] and foto["huellas"][rel] == h:
+                        continue
+                    if clave in _vigia_restaurados and _vigia_restaurados[clave] == h:
+                        continue  # lo dejó así otro vigía al restaurar
+                    if h == "carpeta":
+                        continue
+                    try:
+                        despues = p.read_bytes() if p.is_file() and not p.is_symlink() \
+                            and p.stat().st_size <= LIMITE_COPIA_VIGIA else None
+                    except OSError:
+                        despues = None
+                    if rel in foto["huellas"]:
+                        restaurable = rel in foto["copias"] or foto["huellas"][rel] is None
+                        antes, modo = foto["copias"].get(rel), None
+                    else:
+                        en_head = self._en_head(top, rel)
+                        antes, modo = en_head if en_head else (None, None)
+                        restaurable = True
+                    nota = ""
+                    try:
+                        if not restaurable:
+                            nota = " (NO restaurado: era demasiado grande para guardar una copia)"
+                        elif antes is None:
+                            if p.is_symlink() or p.is_file():
+                                p.unlink()
+                        else:
+                            if p.is_symlink():
+                                p.unlink()
+                            p.parent.mkdir(parents=True, exist_ok=True)
+                            p.write_bytes(antes)
+                            if modo == "100755" and not IS_WIN:
+                                os.chmod(p, 0o755)
+                    except OSError as e:
+                        nota = f" (NO restaurado: {e})"
+                    _vigia_restaurados[clave] = _huella(p)
+                    nombre = f"{top.name}/{rel}"
+                    tocadas.append(nombre + nota)
+                    trozos.append("".join(difflib.unified_diff(
+                        self._texto(antes), self._texto(despues), f"a/{nombre}", f"b/{nombre}"))
+                        or f"--- a/{nombre}\n+++ b/{nombre}\n(sin diff de texto: {h})\n")
+        if not tocadas:
+            return [], None
+        carpeta = ESTADO / "fuera-del-worktree"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        nombre_diff = re.sub(r"[^\w.-]+", "-", self.etiqueta)
+        destino = carpeta / f"{nombre_diff}-{dt.datetime.now():%Y%m%d-%H%M%S}.diff"
+        destino.write_text(f"# El agente ({self.etiqueta}) trabajaba en {self.cwd} y escribió fuera.\n"
+                           f"# Ya se ha deshecho; esto es lo que había escrito.\n\n" + "\n".join(trozos),
+                           encoding="utf-8")
+        log(f"vigía ({self.etiqueta}): escribió fuera de su worktree: {', '.join(tocadas)}. "
+            f"Restaurado; diff en {destino}")
+        return tocadas, destino
+
+
 def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prompt: Path,
                    al_linea=None, solo_lectura: bool = False,
                    cocina: tuple[int, str] | None = None) -> tuple[subprocess.CompletedProcess, dict]:
@@ -2546,12 +2798,28 @@ def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_promp
     `solo_lectura`: modo revisor, sin herramientas de edición ni permisos automáticos.
     `cocina=(issue, papel)`: cada acción del agente va también a issue-N.eventos.jsonl («Cocina abierta»).
     Con estándares en el proyecto, el agente los ve como skills y en AGENTS.md; al terminar se quita la sección de
-    AGENTS.md, así que el worktree queda como estaba (las fotos del revisor y del planificador no cambian)."""
+    AGENTS.md, así que el worktree queda como estaba (las fotos del revisor y del planificador no cambian).
+    Lo que el agente escriba fuera de `cwd` (en el repositorio del lab o en el que contenga su carpeta) se deshace y
+    termina en `FueraDelWorktree` (#142), aunque la ejecución fallara por otra causa: es lo más grave."""
     instalar_estandares(cfg, cwd)
+    etiqueta = f"issue-{cocina[0]}-{cocina[1]}-{nombre}" if cocina else nombre
+    vigia = VigiaFuera(cfg, cwd, etiqueta)
+    r = evid = None
     try:
-        return _invocar_con_cocina(cfg, nombre, cwd, prompt, archivo_prompt, al_linea, solo_lectura, cocina)
+        r, evid = _invocar_con_cocina(cfg, nombre, cwd, prompt, archivo_prompt, al_linea, solo_lectura, cocina)
     finally:
         quitar_estandares(cfg, cwd)
+        tocadas, diff = vigia.revisar()
+        if tocadas:
+            lista = ", ".join(tocadas[:6]) + (f" y {len(tocadas) - 6} más" if len(tocadas) > 6 else "")
+            raise FueraDelWorktree(
+                f"El agente {nombre} escribió fuera de su worktree: {lista}. Ya está deshecho",
+                f"El diff de lo que escribió está en estado/fuera-del-worktree/{diff.name}. Ejecuta "
+                "`python coordinador.py diagnostico`: si avisa de worktrees dentro de otro repositorio, deja "
+                "`carpeta_worktrees` vacía (o pon una carpeta fuera de cualquier repo) y ejecuta `reanudar`.",
+                # culpa (reintento y escalado) solo del autor: un revisor o un planificador no gastan sus intentos
+                f"Diff: {diff}", r=r, evid=evid, culpa=bool(cocina) and cocina[1] == "autor")
+    return r, evid
 
 
 def _invocar_con_cocina(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prompt: Path,
@@ -2592,7 +2860,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         cmd = ag["bin"] + ["run", *aislado, "--model", modelo] + \
             (args_opencode_solo_lectura(extra) if solo_lectura else extra) + \
             ["--file", str(archivo_prompt), "Sigue exactamente las instrucciones del archivo adjunto."]
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], env=entorno_limpio(),
+        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], env=entorno_opencode(),
                                 al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
         ok2, detalle2 = ollama_disponible(cfg)
@@ -3389,6 +3657,19 @@ class Procesador:
             p, i = d / f"{sello}-{paso}-{i}.log", i + 1
         p.write_text(contenido, encoding="utf-8")
         return p
+
+    @contextlib.contextmanager
+    def _log_si_fuera(self, issue: int, paso: str):
+        """El agente escribió fuera de su worktree (#142): su log se guarda igual y va en la evidencia del bloqueo."""
+        try:
+            yield
+        except FueraDelWorktree as b:
+            if b.r is not None:
+                logp = self._log_archivo(issue, paso, redactar(
+                    f"CMD: {b.r.args}\nCODIGO: {b.r.returncode}\nEVIDENCIA: {json.dumps(b.evid)}\n"
+                    f"--- STDOUT ---\n{b.r.stdout}\n--- STDERR ---\n{b.r.stderr}"))
+                b.evidencia = f"{b.evidencia} · Log: {logp}"
+            raise
 
     def _marcar(self, con, issue: int, paso: str, t0: float) -> None:
         fila = obtener(con, self.repo, issue)
@@ -4271,11 +4552,11 @@ class Procesador:
         plan_previo = bool((json.loads(f["tiempos"] or "{}").get("plan") or {}).get("subtareas"))
         if not paso_hecho(f, "worktree") and not f["pr_numero"] \
                 and (plan_previo or toca_planificar(self.cfg, datos, self.cola.nombre)):
-            progreso_iniciar(numero, agente, WORKTREES / f"issue-{numero}-plan")
+            progreso_iniciar(numero, agente, carpeta_worktrees(self.cfg) / f"issue-{numero}-plan")
             return self.planificar(con, numero, titulo, datos, agente)
 
         rama = f["rama"] or f"agente/{agente}/issue-{numero}"
-        wt = Path(f["worktree"]) if f["worktree"] else (WORKTREES / f"issue-{numero}")
+        wt = Path(f["worktree"]) if f["worktree"] else (carpeta_worktrees(self.cfg) / f"issue-{numero}")
         actualizar(con, self.repo, numero, agente=agente, titulo=titulo, rama=rama, worktree=str(wt), causa=None,
                    recuperacion=None, intentos=(f["intentos"] or 0) + 1)
         progreso_iniciar(numero, agente, wt)
@@ -4379,7 +4660,7 @@ class Procesador:
                                         self.cfg["revision"]["rondas_minimas"])
             prompt += prompt_reintento(t.get("fallos_agente") or [], agente,
                                        agente == self.cfg["revision"].get("senior"))
-            with self.turno(numero, agente):
+            with self.turno(numero, agente), self._log_si_fuera(numero, f"agente-{agente}"):
                 r, evid = invocar_agente(self.cfg, agente, wt, prompt, PROMPTS / f"issue-{numero}.md",
                                          al_linea=lambda texto: progreso_actividad(numero, texto),
                                          cocina=(numero, "autor"))
@@ -4573,7 +4854,7 @@ class Procesador:
         p = self.cfg["planificacion"]
         planificador = planificador_de(self.cfg, autor)
         self._paso(numero, "planificar", self.cfg["timeout_agente_s"])
-        wt = WORKTREES / f"issue-{numero}-plan"
+        wt = carpeta_worktrees(self.cfg) / f"issue-{numero}-plan"
         with self.git_lock:
             self.git.run("fetch", "origin", "--prune")
             base = datos["rama_base"] or self.git.rama_por_defecto()
@@ -5508,7 +5789,7 @@ class Procesador:
         log(f"#{numero}: '{agente}' corrige los hallazgos de la revisión {n}")
         prompt = construir_prompt(numero, titulo, datos, agente) + \
             prompt_correccion(rev, meta, agente, self.cfg["revision"]["rondas_minimas"])
-        with self.turno(numero, agente):
+        with self.turno(numero, agente), self._log_si_fuera(numero, f"correccion-{n}-{agente}"):
             r, evid = invocar_agente(self.cfg, agente, wt, prompt, PROMPTS / f"issue-{numero}-correccion-{n}.md",
                                      al_linea=lambda texto: progreso_actividad(numero, texto),
                                      cocina=(numero, "autor"))
@@ -6020,6 +6301,18 @@ def cmd_diagnostico(_a) -> None:
     if cfg:
         clon = PD / cfg["clon_local"]
         print(f"\nClon local: {clon} {'(existe)' if (clon / '.git').exists() else '(NO existe)'}")
+        print(f"Worktrees de las tareas: {carpeta_worktrees(cfg)}"
+              + ("" if cfg.get("carpeta_worktrees") else " (automática)"))
+        avisos = worktrees_en_otro_repo(cfg, clon)
+        for wt, repo in avisos:
+            print(f"  ⚠ worktrees dentro de otro repositorio: {wt} está dentro de {repo}. OpenCode busca hacia arriba la "
+                  "carpeta `.git`, salta el worktree (su `.git` es un archivo) y trabajaría en ese repositorio.")
+        if avisos:
+            print("    Arreglo: deja `carpeta_worktrees` vacía en el config.json (automática: fuera de cualquier repo) o "
+                  "pon una carpeta fuera de todos. Las tareas en curso siguen en su worktree; el vigía deshace lo que "
+                  "un agente escriba fuera (docs/limitaciones.md).")
+        else:
+            print("  worktrees fuera de otros repositorios: ✓")
         oc = LAB / "opencode.json"
         print(f"opencode.json del laboratorio: {'existe' if oc.exists() else 'NO existe'}; modelo local configurado: "
               f"{(cfg['agentes'].get('local') or {}).get('modelo')}")

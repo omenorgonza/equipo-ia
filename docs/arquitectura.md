@@ -30,8 +30,9 @@ equipo-ia-lab/
 - **`repo-plantilla/`**: lo que se instala en cada repo gestionado: `.github/workflows/` (ver
   [Mantenimiento](mantenimiento.md#workflows-de-github-actions)) y `.equipo-ia/` (`tablero_lib.py`,
   `mantenimiento.py`, `mantenimiento.json`, `sincronizar.py`, `aviso_critico.py`, `plantilla-propuesta.md`).
-- **`proyectos/<nombre>/`**: `config.json`, `estado/` (registro, logs, prompts, progreso), `worktrees/` y `repo/`
-  de cada proyecto. Queda fuera de git.
+- **`proyectos/<nombre>/`**: `config.json`, `estado/` (registro, logs, prompts, progreso) y `repo/` de cada
+  proyecto. Queda fuera de git. Los worktrees de sus tareas, normalmente fuera del lab (ver
+  [Dónde viven los worktrees](#dónde-viven-los-worktrees)).
 - **`ensayo.py`, `ensayo_tablero.py`, `pruebas-dobles/`**: ensayos y dobles de GitHub, agentes y Ollama (ver
   [CI y pruebas](ci-y-pruebas.md)).
 
@@ -43,13 +44,37 @@ equipo-ia-lab/
   coordinador.py      diagnóstico, una-vez, vigilar, parar, estado, reanudar, probar, configurar-local
   ensayo.py           fases 3-4: preparar-repo, crear-issues, caida-tras-push, unicidad, integrar, ollama-caida
   config.json         configuración de confianza (repo, autor, agentes, comandos de prueba)
-  opencode.json       modelo y permisos de OpenCode; se hereda en worktrees/ y estado/pruebas/
+  opencode.json       modelo y permisos de OpenCode; se le pasa a cada OpenCode (OPENCODE_CONFIG)
   plantillas/         issue form, plantilla para Codex, contrato del piloto, opencode v1/v2
   repo/               clon del repositorio de ensayo        (se crea)
   worktrees/issue-N   un worktree y una rama por tarea      (se crea)
   estado/             registro.db, logs/issue-N, prompts, ensayo-resultados.json
   pruebas-dobles/     gh/claude/opencode/Ollama falsos para probar el coordinador sin red
 ```
+
+## Dónde viven los worktrees
+
+Un worktree tiene un **archivo** `.git`, no una carpeta. Si vive dentro de otro repositorio (el lab es un repo
+git), OpenCode busca hacia arriba la carpeta `.git`, salta el worktree y toma el lab como proyecto: escribe en
+`coordinador.py` del lab en vez de en la tarea (#142). Por eso:
+
+- **`carpeta_worktrees`** en `config.json` (vacía por defecto): automática. Si `proyectos/<nombre>/worktrees` está
+  dentro de otro repositorio, los worktrees van a `<carpeta del lab>-worktrees/<nombre>/issue-N`, junto al lab (p. ej.
+  `30 Proyectos/equipo-ia-lab-worktrees/equipo-ia/issue-N`). Con una ruta (absoluta, o relativa a la carpeta del
+  proyecto) manda esa. Las tareas que ya tenían worktree siguen en el suyo.
+- OpenCode recibe `opencode.json` y `.opencode/` del lab con `OPENCODE_CONFIG` y `OPENCODE_CONFIG_DIR`: ya no
+  dependen de que el worktree esté debajo del lab.
+- **Vigía**: mientras trabaja un agente (autor, revisor, planificador o `probar`), el coordinador vigila con
+  `git status` el repositorio del lab y el que contenga la carpeta del agente. Lo que cambie en ellos se deshace
+  (se vuelve a HEAD, o a la copia de antes si el archivo ya tenía cambios tuyos) y el diff se guarda en
+  `estado/fuera-del-worktree/`. La tarea falla con «escribió fuera de su worktree»; si era el autor, cuenta como
+  fallo suyo (reintento y escalado). No se vigila lo que el coordinador escribe a la vez: `lecciones/`, `estado/`,
+  los worktrees, `proyectos/`, `.opencode/` ni la configuración local.
+- **`diagnostico`** avisa de «worktrees dentro de otro repositorio» (la carpeta configurada y los worktrees que el
+  clon tiene registrados) y de cómo arreglarlo.
+
+Si editas a mano un archivo versionado del lab **mientras** trabaja un agente, el vigía también lo deshace: el diff
+queda en `estado/fuera-del-worktree/` para recuperarlo.
 
 ## Pasos del coordinador
 

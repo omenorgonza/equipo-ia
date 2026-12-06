@@ -26,7 +26,21 @@ def raiz_git() -> Path:
     import subprocess as _sp
     r = _sp.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else Path.cwd()
+
+
+def raiz_hacia_arriba() -> Path:
+    """Como el OpenCode del fallo #142: busca hacia arriba una CARPETA `.git` y toma ese directorio como proyecto. El
+    `.git` de un worktree es un archivo, así que lo salta; sin ninguna carpeta `.git` encima, se queda donde está."""
+    aqui = Path.cwd().resolve()
+    return next((d for d in (aqui, *aqui.parents) if (d / ".git").is_dir()), aqui)
+
+
 if "--file" in a:
+    if os.environ.get("FAKE_OPENCODE_EXIGE_CONFIG") == "1" \
+            and not Path(os.environ.get("OPENCODE_CONFIG") or "/nonexistent").is_file():
+        # #142: con el worktree fuera del lab, OpenCode solo ve opencode.json si el coordinador se lo pasa
+        print("OPENCODE SIN opencode.json DEL LABORATORIO (OPENCODE_CONFIG)", file=sys.stderr)
+        sys.exit(6)
     prompt = Path(a[a.index("--file") + 1]).read_text(encoding="utf-8")
     if os.environ.get("FAKE_AGENTE_TURNOS"):  # cada invocación de opencode: modelo, --standalone, inicio y fin
         import time as _t
@@ -259,6 +273,17 @@ elif "Escribe las pruebas" in prompt:
         "if __name__ == '__main__':\n    unittest.main()\n")
 elif "Crea el archivo docs/" in prompt:
     import re as _re
+    # #142: FAKE_AGENTE_FUERA=<ruta relativa> hace que el autor escriba además ahí, aunque salga del worktree (p. ej.
+    # ../../../coordinador.py, la raíz del lab). Solo por variable de entorno del ensayo, nunca desde el texto de la
+    # issue (la marca [COLA:…] sí sale del texto y por eso no admite `..`).
+    fuera = os.environ.get("FAKE_AGENTE_FUERA")
+    if fuera and not Path(fuera).is_absolute():
+        destino_fuera = Path(fuera)
+        previo_fuera = destino_fuera.read_text(encoding="utf-8") if destino_fuera.exists() else ""
+        destino_fuera.write_text(previo_fuera + "# escrito por el agente desde su worktree\n", encoding="utf-8")
+    # #142: FAKE_OPENCODE_BUSCA_RAIZ=1 (solo opencode): trabaja en la raíz que encuentra hacia arriba
+    if "--file" in a and os.environ.get("FAKE_OPENCODE_BUSCA_RAIZ") == "1":
+        os.chdir(raiz_hacia_arriba())
     ruta = _re.search(r"Crea el archivo (docs/\S+?\.md)", prompt).group(1)
     Path(ruta).parent.mkdir(parents=True, exist_ok=True)
     # Guion de fallos del autor (marca [FALLO:…] del objetivo): fuera1 (escribe fuera de alcance la primera vez),
