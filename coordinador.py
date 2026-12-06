@@ -2564,14 +2564,31 @@ def repo_que_contiene(ruta: Path, incluida: bool = True) -> Path | None:
 def carpeta_worktrees(cfg: dict) -> Path:
     """Carpeta de los worktrees de las tareas. `carpeta_worktrees` en el config (absoluta o relativa a la carpeta del
     proyecto) manda; vacía, `<proyecto>/worktrees` si no está dentro de otro repositorio y, si lo está (lo normal: el
-    lab es un repo git), `<carpeta del lab>-worktrees/<proyecto>` junto al laboratorio."""
+    lab es un repo git), `<carpeta del lab>-worktrees/<proyecto>` junto al laboratorio. Si esa carpeta hermana también
+    cae dentro de un repositorio (el lab vive dentro de otro repo), se sube: `<ese repo>-worktrees/<lab>/<proyecto>`
+    junto a él, hasta quedar fuera de cualquier repositorio."""
     propia = str(cfg.get("carpeta_worktrees") or "").strip()
     if propia:
         p = Path(os.path.expandvars(os.path.expanduser(propia)))
         return p if p.is_absolute() else PD / p
-    if repo_que_contiene(WORKTREES) is None:
+    repo = repo_que_contiene(WORKTREES)
+    if repo is None:
         return WORKTREES
-    return LAB.parent / f"{LAB.name}-worktrees" / (PROYECTO or LAB.name)
+    lab = Path(os.path.abspath(LAB))
+    candidata = WORKTREES
+    for _ in range(64):  # cada vuelta sube al menos un nivel: termina en la raíz del disco
+        repo = Path(os.path.abspath(repo))
+        if repo.parent == repo:
+            break  # un repositorio en la raíz del disco: no hay sitio fuera; diagnostico avisará
+        try:
+            rel = lab.relative_to(repo).parts
+        except ValueError:
+            rel = (lab.name,)
+        candidata = repo.parent.joinpath(f"{repo.name}-worktrees", *rel, PROYECTO or lab.name)
+        repo = repo_que_contiene(candidata)
+        if repo is None:
+            return candidata
+    return candidata
 
 
 def worktrees_en_otro_repo(cfg: dict, clon: Path | None = None) -> list[tuple[Path, Path]]:
@@ -2628,7 +2645,8 @@ class FueraDelWorktree(Bloqueo):
 
 LIMITE_COPIA_VIGIA = 5 * 1024 * 1024   # archivos con cambios previos más grandes: se vigilan, pero no se copian
 _vigia_lock = threading.Lock()
-_vigia_restaurados: dict[str, str | None] = {}  # ruta → huella que dejó una restauración (otro vigía no la deshace)
+# ruta → huella (o ("indice", ruta) → entrada del índice) que dejó una restauración: otro vigía no la deshace
+_vigia_restaurados: dict = {}
 
 
 def _huella(p: Path) -> str | None:
@@ -2677,7 +2695,9 @@ class VigiaFuera:
 
     def _git(self, top: Path, *args: str) -> subprocess.CompletedProcess:
         # --no-optional-locks: mirar no toma el index.lock del lab (Óscar puede estar usando git a la vez)
-        return ejecutar(self.cfg["git_bin"] + ["--no-optional-locks", *args], cwd=top, timeout=120)
+        # --literal-pathspecs: una ruta con `*` o `?` es esa ruta, no un patrón
+        return ejecutar(self.cfg["git_bin"] + ["--no-optional-locks", "--literal-pathspecs", *args], cwd=top,
+                        timeout=120)
 
     def _sucios(self, top: Path) -> list[str] | None:
         r = self._git(top, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
@@ -2700,7 +2720,74 @@ class VigiaFuera:
                     copias[rel] = p.read_bytes()
             except OSError:
                 pass
-        return {"huellas": huellas, "copias": copias}
+        preparados = self._preparados(top)
+        indice = {rel: self._entrada_indice(top, rel) for rel in preparados} if preparados is not None else None
+        return {"huellas": huellas, "copias": copias, "indice": indice}
+
+    # --- índice: un `git add` del agente en el repo del lab no puede quedar preparado para el próximo commit
+    def _preparados(self, top: Path) -> list[str] | None:
+        """Rutas cuyo índice difiere de HEAD (lo que entraría en el próximo commit), sin las excluidas. None si no se
+        puede saber (p. ej. un repositorio sin commits)."""
+        r = self._git(top, "diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
+        if r.returncode != 0:
+            return None
+        return [e for e in (r.stdout or "").split("\0") if e
+                and not any(_dentro_de(top / e, x) for x in self.excluir)]
+
+    def _entrada_indice(self, top: Path, rel: str) -> tuple[tuple[str, str], ...] | None:
+        """((modo, objeto), …) de `rel` en el índice (varias si hay conflicto); vacío si no está; None si no se lee."""
+        r = self._git(top, "ls-files", "--stage", "-z", "--", rel)
+        if r.returncode != 0:
+            return None
+        entradas = []
+        for e in (r.stdout or "").split("\0"):
+            meta, _, ruta = e.partition("\t")
+            campos = meta.split()
+            if ruta == rel and len(campos) == 3:
+                entradas.append((campos[0], campos[1]))
+        return tuple(entradas)
+
+    def _entrada_head(self, top: Path, rel: str) -> tuple[tuple[str, str], ...] | None:
+        r = self._git(top, "ls-tree", "-z", "HEAD", "--", rel)
+        if r.returncode != 0:
+            return None
+        campos = (r.stdout or "").split("\0")[0].split(None, 3)
+        if len(campos) < 4 or campos[1] != "blob":
+            return ()
+        return ((campos[0], campos[2]),)
+
+    def _blob(self, top: Path, objeto: str) -> bytes | None:
+        r = subprocess.run(resolver_bin(self.cfg["git_bin"] + ["--no-optional-locks", "cat-file", "blob", objeto]),
+                           cwd=str(top), capture_output=True, timeout=120)
+        return r.stdout if r.returncode == 0 and len(r.stdout) <= LIMITE_COPIA_VIGIA else None
+
+    def _restaurar_indice(self, top: Path, rel: str, antes: tuple[tuple[str, str], ...]) -> str:
+        """Deja la entrada de `rel` en el índice como estaba. Devuelve una nota si no se pudo."""
+        git = self.cfg["git_bin"]
+        r = ejecutar(git + ["update-index", "--force-remove", "--", rel], cwd=top, timeout=120)  # y sus conflictos
+        if r.returncode == 0 and antes:
+            modo, objeto = antes[0]
+            r = ejecutar(git + ["update-index", "--add", "--cacheinfo", f"{modo},{objeto},{rel}"], cwd=top, timeout=120)
+        return "" if r.returncode == 0 else f" (índice NO restaurado: {(r.stderr or '').strip()[:200]})"
+
+    @staticmethod
+    def _ruta_segura(top: Path, p: Path) -> bool:
+        """¿Restaurar `p` escribe dentro de `top`? Ninguna carpeta entre `top` y `p` puede ser un enlace simbólico (el
+        agente pudo cambiar `docs/` por un enlace a otra carpeta: escribir `docs/README.md` saldría del repositorio)."""
+        try:
+            rel = Path(os.path.abspath(p)).relative_to(os.path.abspath(top))
+        except ValueError:
+            return False
+        d = Path(os.path.abspath(top))
+        for parte in rel.parts[:-1]:
+            d = d / parte
+            if d.is_symlink():
+                return False
+            if d.exists() and not d.is_dir():
+                return False
+        if d.exists() and not _dentro_de(os.path.realpath(d), os.path.realpath(top)):
+            return False
+        return True
 
     def _en_head(self, top: Path, rel: str) -> tuple[bytes, str] | None:
         """(contenido, modo) de `rel` en HEAD, o None si no está versionado."""
@@ -2720,6 +2807,34 @@ class VigiaFuera:
             return [f"(binario, {len(datos)} bytes)\n"]
         return datos.decode("utf-8", errors="replace").splitlines(keepends=True)
 
+    def _revisar_indice(self, top: Path, foto: dict, tocadas: list[str], trozos: list[str]) -> None:
+        """Lo que el agente dejó preparado (`git add`) en el índice del repositorio vigilado vuelve a como estaba. Como
+        con los archivos, solo se mira lo que ahora difiere de HEAD: un commit de Óscar no se deshace."""
+        import difflib
+        if foto.get("indice") is None:
+            return  # no se pudo leer al empezar (repositorio sin commits): no hay con qué comparar
+        ahora = self._preparados(top)
+        if ahora is None:
+            log(f"vigía ({self.etiqueta}): no puedo releer el índice de {top}")
+            return
+        for rel in ahora:
+            actual = self._entrada_indice(top, rel)
+            antes = foto["indice"][rel] if rel in foto["indice"] else self._entrada_head(top, rel)
+            if actual is None or antes is None or actual == antes:
+                continue
+            clave = ("indice", str(top / rel))
+            if _vigia_restaurados.get(clave) == actual:
+                continue  # lo dejó así otro vigía al restaurar
+            nota = self._restaurar_indice(top, rel, antes)
+            _vigia_restaurados[clave] = self._entrada_indice(top, rel)
+            nombre = f"{top.name}/{rel}"
+            tocadas.append(f"{nombre} (preparado en el índice de git){nota}")
+            previo = self._blob(top, antes[0][1]) if antes else None
+            nuevo = self._blob(top, actual[0][1]) if actual else None
+            trozos.append("".join(difflib.unified_diff(
+                self._texto(previo), self._texto(nuevo), f"a/{nombre} (índice)", f"b/{nombre} (índice)"))
+                or f"--- a/{nombre} (índice)\n+++ b/{nombre} (índice)\n(sin diff de texto: {antes} → {actual})\n")
+
     def revisar(self) -> tuple[list[str], Path | None]:
         """Deshace lo escrito fuera y devuelve (rutas tocadas, archivo con el diff)."""
         import difflib
@@ -2732,7 +2847,9 @@ class VigiaFuera:
                     continue
                 # Solo lo que ahora tiene cambios: un archivo que vuelve a estar como en HEAD puede ser un commit, un
                 # pull o un `git stash` de Óscar, y eso no se toca.
-                for rel in dict.fromkeys(ahora):
+                # De fuera hacia dentro: un enlace o archivo nuevo que el agente puso en lugar de una carpeta se quita
+                # antes de restaurar lo que había debajo.
+                for rel in sorted(dict.fromkeys(ahora), key=lambda x: (len(Path(x).parts), x)):
                     p = top / rel
                     h = _huella(p)
                     clave = str(p)
@@ -2758,6 +2875,8 @@ class VigiaFuera:
                     try:
                         if not restaurable:
                             nota = " (NO restaurado: era demasiado grande para guardar una copia)"
+                        elif not self._ruta_segura(top, p):
+                            nota = " (NO restaurado: una carpeta de su ruta es ahora un enlace o sale del repositorio)"
                         elif antes is None:
                             if p.is_symlink() or p.is_file():
                                 p.unlink()
@@ -2776,6 +2895,7 @@ class VigiaFuera:
                     trozos.append("".join(difflib.unified_diff(
                         self._texto(antes), self._texto(despues), f"a/{nombre}", f"b/{nombre}"))
                         or f"--- a/{nombre}\n+++ b/{nombre}\n(sin diff de texto: {h})\n")
+                self._revisar_indice(top, foto, tocadas, trozos)
         if not tocadas:
             return [], None
         carpeta = ESTADO / "fuera-del-worktree"

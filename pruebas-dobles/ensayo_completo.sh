@@ -5146,6 +5146,79 @@ assert (wt / "propio.txt").exists() and diff and diff.is_file()
 assert C.VigiaFuera(cfg, wt, "issue-0-ensayo").revisar() == ([], None)  # sin cambios: nada que hacer
 PY
 
+# 2 bis. Índice de git y enlaces simbólicos: la restauración no deja un `git add` del agente preparado en el lab ni
+# escribe a través de una carpeta que el agente cambió por un enlace
+VIGIA_AJENO="$S/vigia-ajeno"; rm -rf "$VIGIA_AJENO"; mkdir -p "$VIGIA_AJENO"
+VIGIA_AJENO="$VIGIA_AJENO" EQUIPO_IA_PROYECTO=demo python3 - <<'PY' \
+  && ok "vigía: deshace también lo que el agente preparó en el índice del lab y no restaura a través de un enlace en una carpeta padre" \
+  || mal "vigía: índice de git y enlaces en carpetas padre"
+import os, shutil, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ".")
+import coordinador as C
+cfg = C.cargar_config()
+wt = Path("proyectos/demo/worktrees/vigia-142b").resolve(); wt.mkdir(parents=True, exist_ok=True)
+git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True)
+# índice: el agente modifica coordinador.py y lo prepara con git add
+coord = Path("coordinador.py").read_bytes()
+v = C.VigiaFuera(cfg, wt, "issue-0-indice")
+Path("coordinador.py").write_bytes(coord + b"# del agente\n"); assert git("add", "coordinador.py").returncode == 0
+tocadas, diff = v.revisar()
+assert Path("coordinador.py").read_bytes() == coord, "coordinador.py no restaurado"
+assert git("diff", "--cached", "--name-only").stdout.strip() == "", git("diff", "--cached").stdout[-2000:]
+assert any("índice" in t for t in tocadas), tocadas
+assert "+# del agente" in diff.read_text(encoding="utf-8")
+# enlaces: docs/ versionado pasa a ser un enlace a otra carpeta con su propio README.md
+ajeno = Path(os.environ["VIGIA_AJENO"]); (ajeno / "README.md").write_text("propio del destino\n")
+docs = sorted(p for p in Path("docs").glob("*.md"))
+assert docs, "el lab simulado no tiene docs/*.md versionados"
+copia = {p.name: p.read_bytes() for p in docs}
+estado_docs = git("status", "--porcelain", "--untracked-files=all", "--", "docs").stdout
+v = C.VigiaFuera(cfg, wt, "issue-0-enlace")
+apartada = ajeno.parent / "docs-apartada"; shutil.rmtree(apartada, ignore_errors=True)
+os.rename("docs", apartada); os.symlink(ajeno, "docs")
+tocadas, _ = v.revisar()
+# lo que no estaba versionado en docs/ (de pasos anteriores del ensayo) no es cosa del vigía: se devuelve a mano
+for p in apartada.rglob("*"):
+    destino = Path("docs") / p.relative_to(apartada)
+    if p.is_file() and not destino.exists():
+        destino.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(p, destino)
+assert (ajeno / "README.md").read_text() == "propio del destino\n", "la restauración escribió a través del enlace"
+assert sorted(p.name for p in ajeno.iterdir()) == ["README.md"], list(ajeno.iterdir())
+assert not Path("docs").is_symlink() and all(Path("docs", n).read_bytes() == b for n, b in copia.items()), tocadas
+assert git("status", "--porcelain", "--untracked-files=all", "--", "docs").stdout == estado_docs
+# solo la comprobación de ruta: una carpeta padre que es un enlace no es segura
+os.symlink(ajeno, "enlace-142")
+try:
+    assert not C.VigiaFuera._ruta_segura(Path.cwd(), Path("enlace-142/README.md").absolute())
+    assert C.VigiaFuera._ruta_segura(Path.cwd(), Path("docs/README.md").absolute())
+finally:
+    os.unlink("enlace-142")
+PY
+
+# 2 ter. Carpeta automática con el lab dentro de otro repositorio: los worktrees salen también de ese repositorio
+EQUIPO_IA_PROYECTO=demo python3 - "$S/anidado-142" <<'PY' \
+  && ok "carpeta automática: con el lab dentro de otro repositorio, los worktrees quedan fuera de los dos" \
+  || mal "carpeta automática con un repositorio superior"
+import shutil, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ".")
+import coordinador as C
+base = Path(sys.argv[1]); shutil.rmtree(base, ignore_errors=True)
+superior = base / "superior"; lab = superior / "sub" / "lab"
+(lab / "proyectos" / "demo").mkdir(parents=True)
+for d in (superior, lab):
+    assert subprocess.run(["git", "init", "-q", str(d)]).returncode == 0
+C.LAB, C.PROYECTO, C.PD = lab, "demo", lab / "proyectos" / "demo"
+C.WORKTREES = C.PD / "worktrees"
+carpeta = C.carpeta_worktrees({"carpeta_worktrees": ""})
+assert carpeta == base / "superior-worktrees" / "sub" / "lab" / "demo", carpeta
+assert C.repo_que_contiene(carpeta) is None, C.repo_que_contiene(carpeta)
+# sin repositorio superior, la de siempre: junto al lab
+shutil.rmtree(superior / ".git")
+assert C.carpeta_worktrees({"carpeta_worktrees": ""}) == superior / "sub" / "lab-worktrees" / "demo"
+PY
+
 # 3. Diagnóstico: avisa de los worktrees dentro del lab (carpeta_worktrees: "worktrees")
 python3 equipo.py demo diagnostico > "$S.diag-wt-dentro.log" 2>&1 || true
 grep -q "⚠ worktrees dentro de otro repositorio: $PWD/proyectos/demo/worktrees está dentro de $PWD" "$S.diag-wt-dentro.log" \

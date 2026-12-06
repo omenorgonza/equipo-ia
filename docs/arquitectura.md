@@ -60,16 +60,21 @@ git), OpenCode busca hacia arriba la carpeta `.git`, salta el worktree y toma el
 
 - **`carpeta_worktrees`** en `config.json` (vacía por defecto): automática. Si `proyectos/<nombre>/worktrees` está
   dentro de otro repositorio, los worktrees van a `<carpeta del lab>-worktrees/<nombre>/issue-N`, junto al lab (p. ej.
-  `30 Proyectos/equipo-ia-lab-worktrees/equipo-ia/issue-N`). Con una ruta (absoluta, o relativa a la carpeta del
-  proyecto) manda esa. Las tareas que ya tenían worktree siguen en el suyo.
+  `30 Proyectos/equipo-ia-lab-worktrees/equipo-ia/issue-N`). Si esa carpeta también queda dentro de un repositorio
+  (el lab vive dentro de otro repo), sube junto a ese: `<repo>-worktrees/<ruta del lab dentro del repo>/<nombre>`,
+  hasta quedar fuera de cualquier repositorio. Con una ruta (absoluta, o relativa a la carpeta del proyecto) manda
+  esa. Las tareas que ya tenían worktree siguen en el suyo.
 - OpenCode recibe `opencode.json` y `.opencode/` del lab con `OPENCODE_CONFIG` y `OPENCODE_CONFIG_DIR`: ya no
   dependen de que el worktree esté debajo del lab.
 - **Vigía**: mientras trabaja un agente (autor, revisor, planificador o `probar`), el coordinador vigila con
   `git status` el repositorio del lab y el que contenga la carpeta del agente. Lo que cambie en ellos se deshace
-  (se vuelve a HEAD, o a la copia de antes si el archivo ya tenía cambios tuyos) y el diff se guarda en
+  (se vuelve a HEAD, o a la copia de antes si el archivo ya tenía cambios tuyos), también lo que el agente dejara
+  preparado con `git add` en el índice, y el diff se guarda en
   `estado/fuera-del-worktree/`. La tarea falla con «escribió fuera de su worktree»; si era el autor, cuenta como
   fallo suyo (reintento y escalado). No se vigila lo que el coordinador escribe a la vez: `lecciones/`, `estado/`,
-  los worktrees, `proyectos/`, `.opencode/` ni la configuración local.
+  los worktrees, `proyectos/`, `.opencode/` ni la configuración local. La restauración nunca escribe a través de
+  una carpeta que el agente haya cambiado por un enlace simbólico: primero quita el enlace y, si no puede, deja esa
+  ruta sin restaurar (y lo indica).
 - **`diagnostico`** avisa de «worktrees dentro de otro repositorio» (la carpeta configurada y los worktrees que el
   clon tiene registrados) y de cómo arreglarlo.
 
