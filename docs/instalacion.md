@@ -45,8 +45,9 @@ python coordinador.py probar claude    # claude -p crea prueba-claude.txt = LIST
 Ambos deben terminar en `RESULTADO: ACEPTADO`. Si OpenCode es de la generación V1 (la config usa
 `permission`/`bash` en lugar de `permissions`/`shell`), sustituye `opencode.json` por
 `plantillas/opencode.v1.template.json` con el mismo `model`. Si tu versión no tiene `--auto`, quítalo
-de `config.json → agentes.local.args_extra`. `opencode.json` (modelo y permisos de OpenCode) se hereda en
-`worktrees/` y `estado/pruebas/`.
+de `config.json → agentes.local.args_extra`. `opencode.json` (modelo y permisos de OpenCode) y `.opencode/`
+(skills de lecciones) del laboratorio se pasan a cada OpenCode con `OPENCODE_CONFIG` y `OPENCODE_CONFIG_DIR`, esté
+donde esté su worktree (ver [Arquitectura](arquitectura.md#dónde-viven-los-worktrees)).
 
 Quién es quién (TL, senior, junior) está en [Agentes y lecciones](agentes-y-lecciones.md).
 

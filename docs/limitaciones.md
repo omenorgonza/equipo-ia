@@ -13,6 +13,10 @@
   reintentarla con el agente (ver [CI y pruebas](ci-y-pruebas.md#la-ci-del-proyecto-como-juez---prueba-ci)).
 - **Sin relevo entre proveedores**: si Ollama no responde, la tarea local se bloquea; nunca pasa a otro proveedor.
 - **Despliegue simulado** en los proyectos sin servidor todavía (ver [Mantenimiento](mantenimiento.md#despliegue-y-pro)).
+- **Vigía de escrituras fuera del worktree** (#142): solo ve archivos que git muestra (los ignorados, como
+  `config.json`, no) y deshace también lo que edites tú en el lab mientras trabaja un agente (el diff queda en
+  `estado/fuera-del-worktree/`). Un commit hecho por el agente en el lab no se deshace. Ver
+  [Arquitectura](arquitectura.md#dónde-viven-los-worktrees).
 
 ## Problemas resueltos
 

@@ -42,8 +42,12 @@ python3 -c "import json;c=json.load(open('proyectos/demo/config.json'));assert c
 python3 -c "
 import json
 for p in ('proyectos/demo/config.json', 'proyectos/ensayo/config.json'):
-    c = json.load(open(p)); c['diagnosticos'] = {'comprobar_codigo_min': 0}; json.dump(c, open(p, 'w'), indent=2)" \
-  || mal "no pude apagar el aviso de código sin cargar en los proyectos del ensayo"
+    c = json.load(open(p)); c['diagnosticos'] = {'comprobar_codigo_min': 0}
+    # Los worktrees se quedan en proyectos/<p>/worktrees (dentro del lab simulado, que es un repo): el ensayo los
+    # busca ahí y así el vigía de #142 vigila el lab en todas las tareas. La carpeta automática se prueba en la 6 bis.
+    c['carpeta_worktrees'] = 'worktrees'
+    json.dump(c, open(p, 'w'), indent=2)" \
+  || mal "no pude preparar la configuración de los proyectos del ensayo"
 python3 -c "
 import json; import equipo as E
 c=json.load(open('proyectos/demo/config.json')); e=json.load(open('proyectos/ensayo/config.json'))
@@ -5083,6 +5087,198 @@ PY
 else
   cat "$S.estandares.log"; mal "apertura de la PR de estándares"
 fi
+
+echo "== 6 bis. Agentes que escriben fuera de su worktree (#142): vigía, worktrees fuera del lab y diagnóstico"
+# El lab simulado es una copia del repo. En la CI su `.git` es una carpeta; en una copia hecha desde un worktree es un
+# archivo que apunta a otro repo: se rehace como repo propio para que el OpenCode que busca la carpeta `.git` lo vea.
+if [ ! -d .git ]; then
+  rm -f .git && git init -q && git add -A && git commit -qm "lab simulado" \
+    || mal "no pude convertir el lab simulado en un repositorio propio"
+fi
+[ -d .git ] && git ls-files --error-unmatch coordinador.py README.md >/dev/null 2>&1 \
+  && ok "el lab simulado es un repositorio git con coordinador.py versionado" || mal "lab simulado sin repositorio git"
+estado_lab() { git status --porcelain --untracked-files=all | grep -v '^.. lecciones/' || true; }  # lecciones: del coordinador
+LAB_ANTES=$(estado_lab)
+SHA_COORD=$(sha256sum coordinador.py | cut -d' ' -f1)
+
+# 1. Salvaguarda: el autor escribe en la raíz del lab desde su worktree (proyectos/demo/worktrees/issue-N)
+NFU=$(diag_tarea fuera-lab "")
+FAKE_AGENTE_FUERA=../../../../coordinador.py python3 equipo.py demo una-vez > "$S.fuera-lab.log" 2>&1 || true
+NFU="$NFU" SHA_COORD="$SHA_COORD" LAB_ANTES="$LAB_ANTES" LAB_AHORA="$(estado_lab)" python3 - "$S.fuera-lab.log" <<'PY' \
+  && ok "un agente que escribe en ../../../../coordinador.py (raíz del lab): se restaura, se guarda el diff y la tarea falla con «escribió fuera de su worktree»" \
+  || { tail -40 "$S.fuera-lab.log"; mal "salvaguarda de escrituras fuera del worktree"; }
+import glob, hashlib, json, os, sqlite3, sys
+n = os.environ["NFU"]
+assert hashlib.sha256(open("coordinador.py", "rb").read()).hexdigest() == os.environ["SHA_COORD"], "coordinador.py del lab cambiado"
+assert os.environ["LAB_AHORA"] == os.environ["LAB_ANTES"], (os.environ["LAB_ANTES"], os.environ["LAB_AHORA"])
+log = open(sys.argv[1], encoding="utf-8").read()
+assert "escribió fuera de su worktree" in log, log[-3000:]
+diffs = glob.glob(f"proyectos/demo/estado/fuera-del-worktree/issue-{n}-autor-*.diff")
+assert diffs, os.listdir("proyectos/demo/estado")
+d = open(diffs[0], encoding="utf-8").read()
+assert "coordinador.py" in d and "+# escrito por el agente desde su worktree" in d, d[-2000:]
+con = sqlite3.connect("proyectos/demo/estado/registro.db"); con.row_factory = sqlite3.Row
+f = con.execute("SELECT * FROM tareas WHERE repo='oscar/demo-app' AND issue=?", (int(n),)).fetchone()
+# el bloqueo final o, si un escalón posterior la terminó, el intento fallido que queda en el registro
+tiempos = json.dumps(json.loads(f["tiempos"] or "{}"), ensure_ascii=False)
+assert "escribió fuera de su worktree" in (f["causa"] or "") + tiempos, dict(f)
+PY
+
+# 2. Lecciones del coordinador durante la ejecución: no se restauran (lo demás del lab, sí)
+EQUIPO_IA_PROYECTO=demo python3 - <<'PY' && ok "vigía: las lecciones que escribe el coordinador en lecciones/ no se restauran; un archivo del lab sí" \
+  || mal "vigía y lecciones"
+import sys
+from pathlib import Path
+sys.path.insert(0, ".")
+import coordinador as C
+cfg = C.cargar_config()
+wt = Path("proyectos/demo/worktrees/vigia-142").resolve(); wt.mkdir(parents=True, exist_ok=True)
+readme = Path("README.md").read_bytes()
+v = C.VigiaFuera(cfg, wt, "issue-0-ensayo")
+assert C.anadir_leccion("local", "Lección escrita durante la ejecución (#142)", 142)
+(wt / "propio.txt").write_text("trabajo del agente\n")
+Path("README.md").write_bytes(readme + b"tocado\n"); Path("suelto-142.txt").write_text("x\n")
+tocadas, diff = v.revisar()
+assert sorted(t.split("/", 1)[1] for t in tocadas) == ["README.md", "suelto-142.txt"], tocadas
+assert Path("README.md").read_bytes() == readme and not Path("suelto-142.txt").exists()
+assert "Lección escrita durante la ejecución (#142)" in Path("lecciones/local.md").read_text(encoding="utf-8")
+assert (wt / "propio.txt").exists() and diff and diff.is_file()
+assert C.VigiaFuera(cfg, wt, "issue-0-ensayo").revisar() == ([], None)  # sin cambios: nada que hacer
+PY
+
+# 2 bis. Índice de git y enlaces simbólicos: la restauración no deja un `git add` del agente preparado en el lab ni
+# escribe a través de una carpeta que el agente cambió por un enlace
+VIGIA_AJENO="$S/vigia-ajeno"; rm -rf "$VIGIA_AJENO"; mkdir -p "$VIGIA_AJENO"
+VIGIA_AJENO="$VIGIA_AJENO" EQUIPO_IA_PROYECTO=demo python3 - <<'PY' \
+  && ok "vigía: deshace también lo que el agente preparó en el índice del lab y no restaura a través de un enlace en una carpeta padre" \
+  || mal "vigía: índice de git y enlaces en carpetas padre"
+import os, shutil, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ".")
+import coordinador as C
+cfg = C.cargar_config()
+wt = Path("proyectos/demo/worktrees/vigia-142b").resolve(); wt.mkdir(parents=True, exist_ok=True)
+git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True)
+# índice: el agente modifica coordinador.py y lo prepara con git add
+coord = Path("coordinador.py").read_bytes()
+v = C.VigiaFuera(cfg, wt, "issue-0-indice")
+Path("coordinador.py").write_bytes(coord + b"# del agente\n"); assert git("add", "coordinador.py").returncode == 0
+tocadas, diff = v.revisar()
+assert Path("coordinador.py").read_bytes() == coord, "coordinador.py no restaurado"
+assert git("diff", "--cached", "--name-only").stdout.strip() == "", git("diff", "--cached").stdout[-2000:]
+assert any("índice" in t for t in tocadas), tocadas
+assert "+# del agente" in diff.read_text(encoding="utf-8")
+# índice: Óscar tenía preparada una edición de coordinador.py y el agente deja la entrada igual que HEAD (git reset),
+# sin tocar el archivo: el vigía lo detecta y repone lo preparado. La restauración del caso anterior dejó esa misma
+# entrada (la de HEAD) en coordinador.py: por ser anterior a esta foto no puede pasar por obra de otro vigía
+Path("coordinador.py").write_bytes(coord + b"# preparado por Oscar\n"); assert git("add", "coordinador.py").returncode == 0
+preparado = git("ls-files", "--stage", "--", "coordinador.py").stdout
+v = C.VigiaFuera(cfg, wt, "issue-0-reset")
+assert git("reset", "-q", "--", "coordinador.py").returncode == 0
+assert git("diff", "--cached", "--name-only").stdout.strip() == ""
+tocadas, diff = v.revisar()
+assert any("índice" in t for t in tocadas), tocadas
+assert git("ls-files", "--stage", "--", "coordinador.py").stdout == preparado, "lo preparado por Óscar no se repuso"
+assert Path("coordinador.py").read_bytes() == coord + b"# preparado por Oscar\n"
+assert "# preparado por Oscar" in diff.read_text(encoding="utf-8")
+# tras un commit (HEAD cambia) que lo preparado desaparezca es normal: no se deshace
+v = C.VigiaFuera(cfg, wt, "issue-0-commit")
+head = git("rev-parse", "HEAD").stdout.strip()
+assert git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "commit de Oscar").returncode == 0
+assert v.revisar() == ([], None)
+# se deshace el commit sin tocar otros cambios del lab simulado
+assert git("reset", "-q", "--soft", head).returncode == 0 and git("reset", "-q", "--", "coordinador.py").returncode == 0
+Path("coordinador.py").write_bytes(coord)
+assert git("diff", "--cached", "--name-only").stdout.strip() == "" and git("rev-parse", "HEAD").stdout.strip() == head
+# enlaces: docs/ versionado pasa a ser un enlace a otra carpeta con su propio README.md
+ajeno = Path(os.environ["VIGIA_AJENO"]); (ajeno / "README.md").write_text("propio del destino\n")
+docs = sorted(p for p in Path("docs").glob("*.md"))
+assert docs, "el lab simulado no tiene docs/*.md versionados"
+copia = {p.name: p.read_bytes() for p in docs}
+estado_docs = git("status", "--porcelain", "--untracked-files=all", "--", "docs").stdout
+v = C.VigiaFuera(cfg, wt, "issue-0-enlace")
+apartada = ajeno.parent / "docs-apartada"; shutil.rmtree(apartada, ignore_errors=True)
+os.rename("docs", apartada); os.symlink(ajeno, "docs")
+tocadas, _ = v.revisar()
+# lo que no estaba versionado en docs/ (de pasos anteriores del ensayo) no es cosa del vigía: se devuelve a mano
+for p in apartada.rglob("*"):
+    destino = Path("docs") / p.relative_to(apartada)
+    if p.is_file() and not destino.exists():
+        destino.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(p, destino)
+assert (ajeno / "README.md").read_text() == "propio del destino\n", "la restauración escribió a través del enlace"
+assert sorted(p.name for p in ajeno.iterdir()) == ["README.md"], list(ajeno.iterdir())
+assert not Path("docs").is_symlink() and all(Path("docs", n).read_bytes() == b for n, b in copia.items()), tocadas
+assert git("status", "--porcelain", "--untracked-files=all", "--", "docs").stdout == estado_docs
+# solo la comprobación de ruta: una carpeta padre que es un enlace no es segura
+os.symlink(ajeno, "enlace-142")
+try:
+    assert not C.VigiaFuera._ruta_segura(Path.cwd(), Path("enlace-142/README.md").absolute())
+    assert C.VigiaFuera._ruta_segura(Path.cwd(), Path("docs/README.md").absolute())
+finally:
+    os.unlink("enlace-142")
+PY
+
+# 2 ter. Carpeta automática con el lab dentro de otro repositorio: los worktrees salen también de ese repositorio
+EQUIPO_IA_PROYECTO=demo python3 - "$S/anidado-142" <<'PY' \
+  && ok "carpeta automática: con el lab dentro de otro repositorio, los worktrees quedan fuera de los dos" \
+  || mal "carpeta automática con un repositorio superior"
+import shutil, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ".")
+import coordinador as C
+base = Path(sys.argv[1]); shutil.rmtree(base, ignore_errors=True)
+superior = base / "superior"; lab = superior / "sub" / "lab"
+(lab / "proyectos" / "demo").mkdir(parents=True)
+for d in (superior, lab):
+    assert subprocess.run(["git", "init", "-q", str(d)]).returncode == 0
+C.LAB, C.PROYECTO, C.PD = lab, "demo", lab / "proyectos" / "demo"
+C.WORKTREES = C.PD / "worktrees"
+carpeta = C.carpeta_worktrees({"carpeta_worktrees": ""})
+assert carpeta == base / "superior-worktrees" / "sub" / "lab" / "demo", carpeta
+assert C.repo_que_contiene(carpeta) is None, C.repo_que_contiene(carpeta)
+# sin repositorio superior, la de siempre: junto al lab
+shutil.rmtree(superior / ".git")
+assert C.carpeta_worktrees({"carpeta_worktrees": ""}) == superior / "sub" / "lab-worktrees" / "demo"
+PY
+
+# 3. Diagnóstico: avisa de los worktrees dentro del lab (carpeta_worktrees: "worktrees")
+python3 equipo.py demo diagnostico > "$S.diag-wt-dentro.log" 2>&1 || true
+grep -q "⚠ worktrees dentro de otro repositorio: $PWD/proyectos/demo/worktrees está dentro de $PWD" "$S.diag-wt-dentro.log" \
+  && ok "diagnostico avisa de worktrees dentro de otro repositorio" || { grep -i worktree "$S.diag-wt-dentro.log"; mal "diagnostico: worktrees dentro del lab"; }
+
+# 4. Sin el arreglo de raíz, un OpenCode que busca la carpeta .git hacia arriba trabaja en el lab: el vigía lo deshace
+NRA=$(diag_tarea raiz-dentro "")
+FAKE_OPENCODE_BUSCA_RAIZ=1 python3 equipo.py demo una-vez > "$S.raiz-dentro.log" 2>&1 || true
+[ ! -e "docs/raiz-dentro.md" ] && grep -q "escribió fuera de su worktree: .*docs/raiz-dentro.md" "$S.raiz-dentro.log" \
+  && [ "$(estado_lab)" = "$LAB_ANTES" ] \
+  && ok "worktree dentro del lab: el OpenCode que busca la raíz escribe en el lab y el vigía lo deshace" \
+  || { tail -30 "$S.raiz-dentro.log"; mal "OpenCode que busca la raíz con el worktree dentro del lab"; }
+
+# 5. Arreglo de raíz: carpeta_worktrees automática (fuera del lab) → el mismo OpenCode trabaja en su worktree
+config_demo carpeta_worktrees '""'
+NRF=$(diag_tarea raiz-fuera "")
+FAKE_OPENCODE_BUSCA_RAIZ=1 FAKE_OPENCODE_EXIGE_CONFIG=1 python3 equipo.py demo una-vez --detener-tras agente \
+  > "$S.raiz-fuera.log" 2>&1 || true
+NRF="$NRF" LAB_ANTES="$LAB_ANTES" LAB_AHORA="$(estado_lab)" S="$S" python3 - "$S.raiz-fuera.log" <<'PY' \
+  && ok "carpeta automática fuera del lab: el OpenCode que busca la raíz trabaja en su worktree (con el opencode.json del lab) y el lab queda intacto" \
+  || { tail -30 "$S.raiz-fuera.log"; mal "arreglo de raíz: worktrees fuera del lab"; }
+import os, sqlite3, sys
+from pathlib import Path
+n = int(os.environ["NRF"])
+log = open(sys.argv[1], encoding="utf-8").read()
+assert "escribió fuera" not in log and "OPENCODE SIN" not in log, log[-3000:]
+con = sqlite3.connect("proyectos/demo/estado/registro.db"); con.row_factory = sqlite3.Row
+wt = Path(con.execute("SELECT worktree FROM tareas WHERE repo='oscar/demo-app' AND issue=?", (n,)).fetchone()["worktree"])
+assert wt == Path(os.environ["S"]) / "lab-worktrees" / "demo" / f"issue-{n}", wt
+assert (wt / "docs" / "raiz-fuera.md").is_file(), list(wt.rglob("*.md"))[:20]
+assert not Path("docs/raiz-fuera.md").exists()
+assert os.environ["LAB_AHORA"] == os.environ["LAB_ANTES"], os.environ["LAB_AHORA"]
+PY
+python3 equipo.py demo diagnostico > "$S.diag-wt-fuera.log" 2>&1 || true
+grep -q "Worktrees de las tareas: $S/lab-worktrees/demo (automática)" "$S.diag-wt-fuera.log" \
+  && ! grep -q "⚠ worktrees dentro de otro repositorio: $S/lab-worktrees" "$S.diag-wt-fuera.log" \
+  && ok "diagnostico: la carpeta automática queda fuera del lab" || { grep -i worktree "$S.diag-wt-fuera.log"; mal "diagnostico con la carpeta automática"; }
+config_demo restaurar
 
 echo "== 7. Compilación de todo el código"
 python3 -m compileall -q "$ORIG" -x 'proyectos|pruebas-dobles/__pycache__' > /dev/null && ok "compilación" || mal "compilación"
