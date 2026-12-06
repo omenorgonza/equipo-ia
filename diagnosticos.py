@@ -17,6 +17,9 @@ Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor (`diagn
 si no responde a tiempo con una o dos frases sin palabras técnicas, usa la plantilla. `registrar_intento` guarda en
 estado/intentos.json la firma de cada fallo de una tarea y `aplicar_intento` pone la cabecera «2.º intento · mismo
 fallo» (o «fallo distinto») y, si se repite el mismo fallo, deja de recomendar reintentar con el mismo agente.
+`preparar_aviso` hace las dos cosas y `guardar_opciones` la llama: es lo que el coordinador invoca al pausar una
+tarea (`Procesador._bloquear`), justo antes de publicar `seccion`, así que el aviso real ya sale traducido y con su
+intento, y `/opcion N` elige entre las opciones tal como se publicaron. La petición al traductor va redactada.
 
 Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
   codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
@@ -246,6 +249,29 @@ def _cfg_entorno() -> dict:
         if isinstance(v, dict):
             d.update(v)
     return {"diagnosticos": d}
+
+
+def _fusionar(base: dict, encima: dict) -> dict:
+    r = dict(base)
+    for k, v in encima.items():
+        r[k] = _fusionar(r[k], v) if isinstance(v, dict) and isinstance(r.get(k), dict) else v
+    return r
+
+
+def _cfg_disco() -> dict:
+    """Sin config del llamante: equipo.json + config.json del proyecto en curso (EQUIPO_IA_PROYECTO) completos, como
+    los fusiona el coordinador; hace falta `agentes` para lanzar el traductor por su nombre."""
+    lab = Path(__file__).resolve().parent
+    proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
+    r: dict = {}
+    for p in ((lab / "equipo.json") if proyecto else None, (lab / "proyectos" / proyecto if proyecto else lab) / "config.json"):
+        try:
+            v = json.loads(p.read_text(encoding="utf-8")) if p else None
+        except (OSError, ValueError):
+            continue
+        if isinstance(v, dict):
+            r = _fusionar(r, v)
+    return r
 
 
 def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
@@ -522,7 +548,9 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
     return {"caso": caso, "numero": n, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
             "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
             "que_ha_pasado": que_ha_pasado,
-            "perdido": perdido, "si_no_haces_nada": si_no_haces_nada}
+            "perdido": perdido, "si_no_haces_nada": si_no_haces_nada,
+            # #136: extracto (redactado) de la evidencia para el traductor de `preparar_aviso`; no se publica
+            "evidencia": redactar((texto or "")[-MAX_EVIDENCIA:])}
 
 
 TITULOS = {
@@ -586,9 +614,11 @@ def opciones_cortas(opciones: list[dict]) -> list[str]:
 def seccion(diag: dict, cfg: dict | None) -> str:
     """Bloque «Diagnóstico» de un comentario, con la mención al dueño."""
     quien = mencion(cfg)
-    intento = f" · {diag['cabecera']}" if diag.get("cabecera") else ""
-    return (f"\n**Diagnóstico: {diag['titulo']}{intento}**{(' · ' + quien) if quien else ''}\n\n"
-            f"{diag['explicacion']}\n\n"
+    pasado = " ".join(str(diag.get("que_ha_pasado") or "").split())
+    return (f"\n**Diagnóstico: {diag['titulo']}**{(' · ' + quien) if quien else ''}\n\n"
+            + (f"**{diag['cabecera']}**\n\n" if diag.get("cabecera") else "")
+            + (f"**Qué ha pasado:** {pasado}\n\n" if pasado else "")
+            + f"{diag['explicacion']}\n\n"
             f"**Qué hacer** (árbol de soluciones):\n{arbol(diag['opciones'])}\n\n{ayuda_movil(diag['opciones'])}\n")
 
 
@@ -596,29 +626,54 @@ def seccion(diag: dict, cfg: dict | None) -> str:
 
 _PROHIBIDAS_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, PALABRAS_PROHIBIDAS)) + r")\b", re.I)
 MAX_TRADUCCION = 400   # caracteres: «Qué ha pasado» es un par de frases, no un informe
+MAX_EVIDENCIA = 3000   # caracteres del final de la evidencia que ve el traductor
+# Fin de frase: signos de cierre seguidos de espacio, del final, de un signo de apertura o de una mayúscula
+# («¿Se detuvo?¡Sí!Terminó.» son tres frases; «3.5» y «p.ej» no cortan).
+_FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
+
+
+def redactar(texto) -> str:
+    """Quita credenciales de un texto antes de que salga del equipo (al traductor, que puede ser un proveedor
+    remoto). Mismos patrones que `coordinador.redactar` más los genéricos (password=, secret:, usuario:clave@…)."""
+    t = str(texto or "")
+    t = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", "[clave privada]",
+               t, flags=re.S)
+    t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
+    t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
+    t = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}", "eyJ…", t)
+    t = re.sub(r"(gh[pousr]_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
+    t = re.sub(r"(github_pat_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
+    t = re.sub(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b", r"\1…", t)
+    t = re.sub(r"\bxox[abprs]-[A-Za-z0-9-]{8,}", "xox…", t)
+    t = re.sub(r"(Bearer|Basic|Token)(\s+)[A-Za-z0-9._~+/=:-]{6,}", r"\1\2***", t, flags=re.I)
+    t = re.sub(r"(://[^/\s:@]+:)[^@\s/]+@", r"\1***@", t)                         # usuario:clave@host
+    t = re.sub(r"((?:[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w-]*)"
+               r"[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}]+", r"\1***", t, flags=re.I)
+    return t
 
 
 def texto_sencillo_valido(texto) -> bool:
-    """¿Vale `texto` para «Qué ha pasado»? Una o dos frases en un solo párrafo, sin Markdown de bloque ni palabras
-    técnicas prohibidas."""
+    """¿Vale `texto` para «Qué ha pasado»? Una o dos frases en un solo párrafo, sin Markdown, enlaces, menciones ni
+    palabras técnicas prohibidas."""
     if not isinstance(texto, str):
         return False
     t = texto.strip()
-    if not t or len(t) > MAX_TRADUCCION or "\n" in t or "`" in t or t.startswith(("#", "|", "-", "*", ">")):
+    if not t or len(t) > MAX_TRADUCCION or "\n" in t or "\r" in t or t.startswith(("#", "|", "-", "*", ">")):
         return False
-    if _PROHIBIDAS_RE.search(t):
+    if any(c in t for c in "`<>@[]|") or "://" in t or "www." in t.lower() or _PROHIBIDAS_RE.search(t):
         return False
     if not re.search(r"[.!?…]$", t):
         return False
-    frases = [f for f in re.split(r"(?<=[.!?…])\s+", t) if f.strip()]
-    return 1 <= len(frases) <= 2 and all(re.search(r"\w", f) for f in frases)
+    trozos = [f for f in _FIN_FRASE.split(t) if f.strip()]
+    return 1 <= len(trozos) <= 2 and len(_FIN_FRASE.findall(t)) <= 2 and all(re.search(r"\w", f) for f in trozos)
 
 
 def peticion_traductor(diag: dict, evidencia: str = "") -> str:
-    """Lo que recibe el traductor: el caso, la causa técnica, un extracto de la evidencia y las reglas del texto."""
-    extracto = (evidencia or "").strip()
-    if len(extracto) > 3000:
-        extracto = extracto[-3000:]
+    """Lo que recibe el traductor: el caso, la causa técnica, un extracto de la evidencia y las reglas del texto.
+    Todo lo que viene del fallo pasa por `redactar`: el traductor puede ser un proveedor remoto."""
+    extracto = redactar(evidencia).strip()
+    if len(extracto) > MAX_EVIDENCIA:
+        extracto = extracto[-MAX_EVIDENCIA:]
     return "\n".join([
         "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
         "Responde SOLO con una o dos frases cortas en un único párrafo, sin Markdown, sin comillas ni código.",
@@ -627,8 +682,8 @@ def peticion_traductor(diag: dict, evidencia: str = "") -> str:
         f"Ejemplo del tono: {diag.get('que_ha_pasado') or ''}",
         "",
         f"Tipo de fallo: {diag.get('caso') or 'otro'}",
-        f"Causa técnica: {diag.get('causa') or ''}",
-        f"Primer error: {diag.get('primer_error') or ''}",
+        f"Causa técnica: {redactar(diag.get('causa'))}",
+        f"Primer error: {redactar(diag.get('primer_error'))}",
         "Evidencia (extracto):",
         extracto,
     ])
@@ -724,17 +779,39 @@ def con_traduccion(diag: dict, evidencia: str = "", traductor=None, cfg: dict | 
 # --------------------------------------------------------------------------- intentos por firma (#136)
 
 INTENTOS = "intentos.json"   # estado/intentos.json: fallos de cada tarea, con su firma, mientras no termine bien
+MAX_FALLOS = 20              # fallos que se guardan por tarea (el contador `total` sigue aunque se descarten)
+
+
+# Solo se quitan los números que cambian de un intento a otro sin cambiar el fallo. Los demás (códigos HTTP o de
+# salida, valores esperados…) distinguen fallos y se conservan: «HTTP 401» y «HTTP 503» son fallos distintos.
+_VOLATILES = (
+    (re.compile(r"\(?\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?\)?"), " "),             # fechas y horas
+    (re.compile(r"\b\d{1,2}:\d\d(?::\d\d(?:[.,]\d+)?)?\b"), "<hora>"),                            # 14:05:33
+    (re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b", re.I), "<sha>"),        # SHA, hashes
+    (re.compile(r"\b\d{7,}\b"), "<id>"),                                                          # ids, epoch
+    (re.compile(r"#\d+"), "#<n>"),                                                                # PR o issue
+    (re.compile(r"\b\d+\.[ªºa]"), "<n>.ª"),                                                        # «por 2.ª vez»
+    (re.compile(r"(\.\w{1,6}):\d+(?::\d+)?"), r"\1:<n>"),                                         # archivo.py:12:5
+    (re.compile(r"\b(l[ií]neas?|lines?|ln|pid|ronda|rondas|round|intento|attempt|run|job|step|paso|puerto|port)"
+                r"(\s*[:=#]?\s*)\d+", re.I), r"\1\2<n>"),                                         # línea 12, pid 99
+    (re.compile(r"\b\d+(\s*(?:rondas?|rounds?|hallazgos?(?:\(s\))?|intentos?|attempts?|veces|times))\b", re.I),
+     r"<n>\1"),                                                                                   # 3 rondas
+    (re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|secs|seconds?|segundos?|min|mins|minutos?|h|horas?|hours?)\b",
+                re.I), "<t>"),                                                                    # duraciones
+    (re.compile(r"/tmp/[^\s'\"]+|\b(?:tmp|temp)[\w.-]*\d[\w.-]*", re.I), "<tmp>"),                # temporales
+)
 
 
 def _normalizar(texto: str) -> str:
-    t = re.sub(r"\(?\d{4}-\d\d-\d\d[T ][\d:.]+Z?\)?", " ", str(texto or ""))   # marcas de tiempo
-    t = re.sub(r"\b[0-9a-f]{7,40}\b", "#", t, flags=re.I)                   # SHA y similares
-    t = re.sub(r"\d+", "#", t)                                              # números de línea, PID, rondas…
+    t = str(texto or "")
+    for patron, cambio in _VOLATILES:
+        t = patron.sub(cambio, t)
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
 def firma_fallo(diag: dict) -> str:
-    """Firma de un fallo: caso + causa normalizada + detalle (sin horas, SHA ni números que cambian entre intentos)."""
+    """Firma de un fallo: caso + causa normalizada + detalle. Normalizar quita lo que cambia entre intentos del mismo
+    fallo (horas, SHA, número de línea, PID, rondas, duraciones, rutas temporales) y conserva el resto."""
     return huella(diag.get("caso") or "otro", _normalizar(diag.get("causa") or ""),
                   _normalizar(diag.get("detalle") or diag.get("primer_error") or ""))
 
@@ -747,19 +824,26 @@ def registrar_intento(estado: Path, numero: int, diag: dict, vez: str | None = N
     with _lock:
         d = _leer(Path(estado) / INTENTOS)
         tarea = d.get(str(numero))
-        fallos = tarea.get("fallos") if isinstance(tarea, dict) else None
+        tarea = tarea if isinstance(tarea, dict) else {}
+        fallos = tarea.get("fallos")
         fallos = [f for f in fallos if isinstance(f, dict)] if isinstance(fallos, list) else []
+        # El número de intento sale del contador `total`, no de la lista (que solo guarda los últimos MAX_FALLOS)
+        total = tarea.get("total")
+        total = max(total, len(fallos)) if isinstance(total, int) and not isinstance(total, bool) else len(fallos)
         if vez is not None and fallos and fallos[-1].get("vez") == vez:
             ultimo = fallos[-1]
-            previo = fallos[-2].get("firma") if len(fallos) > 1 else None
-            return {"intento": len(fallos), "mismo": None if previo is None else previo == ultimo.get("firma"),
-                    "firma": ultimo.get("firma")}
+            intento = ultimo.get("intento") if isinstance(ultimo.get("intento"), int) else total
+            mismo = ultimo.get("mismo") if "mismo" in ultimo else (
+                None if len(fallos) < 2 else fallos[-2].get("firma") == ultimo.get("firma"))
+            return {"intento": intento, "mismo": mismo, "firma": ultimo.get("firma")}
         previo = fallos[-1].get("firma") if fallos else None
-        fallos.append({"firma": firma, "caso": diag.get("caso") or "otro", "vez": vez,
-                       "cuando": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        d[str(numero)] = {"fallos": fallos[-20:], "total": len(fallos)}
+        mismo = None if previo is None else previo == firma
+        total += 1
+        fallos.append({"firma": firma, "caso": diag.get("caso") or "otro", "vez": vez, "intento": total,
+                       "mismo": mismo, "cuando": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        d[str(numero)] = {"fallos": fallos[-MAX_FALLOS:], "total": total}
         _escribir(Path(estado) / INTENTOS, d)
-    return {"intento": len(fallos), "mismo": None if previo is None else previo == firma, "firma": firma}
+    return {"intento": total, "mismo": mismo, "firma": firma}
 
 
 def olvidar_intentos(estado: Path, numero: int) -> None:
@@ -814,6 +898,27 @@ def aplicar_intento(diag: dict, info: dict | None) -> dict:
     return diag
 
 
+def preparar_aviso(estado: Path, numero: int, diag: dict, *, vez: str | None = None, traductor=None,
+                   cfg: dict | None = None) -> dict:
+    """Deja `diag` listo para publicarse: anota el fallo en el registro de intentos (cabecera y recomendada según
+    se repita o no) y pide «Qué ha pasado» al traductor (con la plantilla de respaldo). Una sola vez por `diag`:
+    cada pausa del coordinador crea su propio diagnóstico, así que cada pausa cuenta como un intento.
+    `vez`: identifica el fallo si se puede registrar más de una vez. `cfg`: sin ella, la de disco del proyecto en
+    curso. Nunca lanza: si algo falla, el aviso sale con la plantilla y sin cabecera."""
+    if diag.get("preparado"):
+        return diag
+    diag["preparado"] = True
+    try:
+        aplicar_intento(diag, registrar_intento(Path(estado), numero, diag, vez=vez))
+    except Exception:  # noqa: BLE001 — sin registro, el aviso sale igual
+        diag.setdefault("cabecera", "")
+    try:
+        con_traduccion(diag, diag.get("evidencia") or "", traductor, cfg if cfg is not None else _cfg_disco())
+    except Exception:  # noqa: BLE001
+        pass
+    return diag
+
+
 # --------------------------------------------------------------------------- responder desde el móvil (#59)
 
 MOVIL = "movil.json"   # estado/movil.json: opciones del último diagnóstico de cada tarea y comentarios ya atendidos
@@ -864,7 +969,10 @@ def lista_opciones(opciones: list[dict]) -> str:
 
 
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
-    """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar)."""
+    """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar).
+    El coordinador la llama al pausar la tarea, antes de publicar el aviso: aquí se registra el intento y se traduce
+    «Qué ha pasado» (`preparar_aviso`), así que las opciones guardadas ya llevan la recomendada del intento."""
+    preparar_aviso(estado, numero, diag)   # fuera de `_lock`: registrar_intento también lo toma
     with _lock:
         d = _leer(estado / MOVIL)
         d.setdefault("opciones", {})[f"issue-{numero}"] = {
@@ -1311,19 +1419,40 @@ def _escribir(p: Path, d: dict) -> None:
     os.replace(tmp, p)
 
 
+def _intentos_tarea(estado: Path, clave: str) -> int | None:
+    """Fallos registrados (#136) de la tarea de `clave` («issue-N»); None si la clave no es de una tarea."""
+    m = re.fullmatch(r"issue-(\d+)", clave or "")
+    if not m:
+        return None
+    t = _leer(Path(estado) / INTENTOS).get(m.group(1))
+    total = t.get("total") if isinstance(t, dict) else None
+    return total if isinstance(total, int) and not isinstance(total, bool) else 0
+
+
 def ya_avisado(estado: Path, clave: str, h: str) -> bool:
+    """¿Ya se publicó este aviso? Misma huella que el último comentario y, en una tarea, sin un fallo nuevo
+    registrado desde entonces (#136): un 2.º fallo igual tras reanudar se avisa, con su «2.º intento · mismo fallo»."""
     with _lock:
-        return (_leer(estado / MEMORIA).get(clave) or "") == h
+        d = _leer(estado / MEMORIA)
+        if (d.get(clave) or "") != h:
+            return False
+        ahora = _intentos_tarea(estado, clave)
+        antes = d.get(clave + "@intento")
+        return ahora is None or not isinstance(antes, int) or ahora <= antes
 
 
 def recordar(estado: Path, clave: str, h: str | None) -> None:
-    """Guarda la huella del último comentario de `clave` (None la olvida)."""
+    """Guarda la huella del último comentario de `clave` (None la olvida) y, en una tarea, cuántos fallos llevaba."""
     with _lock:
         d = _leer(estado / MEMORIA)
         if h is None:
             d.pop(clave, None)
+            d.pop(clave + "@intento", None)
         else:
             d[clave] = h
+            n = _intentos_tarea(estado, clave)
+            if n is not None:
+                d[clave + "@intento"] = n
         _escribir(estado / MEMORIA, d)
 
 
