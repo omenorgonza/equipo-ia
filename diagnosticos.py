@@ -339,7 +339,8 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
     caso = clasificar(causa, texto)
     n = numero
     detalle = ""
-    primer_error = primera_linea_error(texto)
+    redactado = redactar(texto or "")   # #136: lo que sale hacia el traductor (o al aviso) va sin credenciales
+    primer_error = primera_linea_error(redactado)
     si_no_haces_nada = "La tarea seguirá en pausa hasta que alguien la reanude."
     if caso == "ci-rojo":
         detalle = primer_error
@@ -549,8 +550,9 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
             "que_ha_pasado": que_ha_pasado,
             "perdido": perdido, "si_no_haces_nada": si_no_haces_nada,
-            # #136: extracto (redactado) de la evidencia para el traductor de `preparar_aviso`; no se publica
-            "evidencia": redactar((texto or "")[-MAX_EVIDENCIA:])}
+            # #136: extracto de la evidencia para el traductor de `preparar_aviso`; no se publica. Se redacta el texto
+            # ENTERO y después se corta: cortar antes podría quitar la cabecera de una clave y dejar su cuerpo
+            "evidencia": redactado[-MAX_EVIDENCIA:]}
 
 
 TITULOS = {
@@ -630,6 +632,8 @@ MAX_EVIDENCIA = 3000   # caracteres del final de la evidencia que ve el traducto
 # Fin de frase: signos de cierre seguidos de espacio, del final, de un signo de apertura o de una mayúscula
 # («¿Se detuvo?¡Sí!Terminó.» son tres frases; «3.5» y «p.ej» no cortan).
 _FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
+# Una «palabra» de 16 o más caracteres de letras ASCII, cifras, _ o - que mezcla letras y cifras: un token o clave
+_PARECE_SECRETO = re.compile(r"(?<![\w-])(?=[\w-]*[A-Za-z])(?=[\w-]*\d)[A-Za-z0-9_-]{16,}(?![\w-])")
 
 
 def redactar(texto) -> str:
@@ -638,6 +642,10 @@ def redactar(texto) -> str:
     t = str(texto or "")
     t = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", "[clave privada]",
                t, flags=re.S)
+    # Final de una clave cuya cabecera quedó fuera (log ya recortado): fuera también las líneas Base64 de antes
+    if "-----END " in t:
+        t = re.sub(r"(?:^[ \t]*[A-Za-z0-9+/=]+[ \t]*\r?\n)*[^\n]*-----END [A-Z ]*PRIVATE KEY-----", "[clave privada]",
+                   t, flags=re.M)
     t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
     t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
     t = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}", "eyJ…", t)
@@ -663,6 +671,10 @@ def texto_sencillo_valido(texto) -> bool:
     if any(c in t for c in "`<>@[]|") or "://" in t or "www." in t.lower() or _PROHIBIDAS_RE.search(t):
         return False
     if not re.search(r"[.!?…]$", t):
+        return False
+    # Sin credenciales: el texto se publica en la issue. Si `redactar` cambiaría algo, o hay una ristra larga de
+    # letras y cifras con pinta de token, no vale (se usa la plantilla en vez de publicar el valor)
+    if redactar(t) != t or _PARECE_SECRETO.search(t):
         return False
     trozos = [f for f in _FIN_FRASE.split(t) if f.strip()]
     return 1 <= len(trozos) <= 2 and len(_FIN_FRASE.findall(t)) <= 2 and all(re.search(r"\w", f) for f in trozos)
@@ -788,11 +800,13 @@ _VOLATILES = (
     (re.compile(r"\(?\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?\)?"), " "),             # fechas y horas
     (re.compile(r"\b\d{1,2}:\d\d(?::\d\d(?:[.,]\d+)?)?\b"), "<hora>"),                            # 14:05:33
     (re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b", re.I), "<sha>"),        # SHA, hashes
-    (re.compile(r"\b\d{7,}\b"), "<id>"),                                                          # ids, epoch
+    # Un número largo suelto NO se quita: puede ser el valor de una aserción («1000000 is 2000000»). Solo los que
+    # una palabra marca como identificador (id 123, build=9, epoch 1700000000…), aquí y en la regla de «línea 12».
     (re.compile(r"#\d+"), "#<n>"),                                                                # PR o issue
     (re.compile(r"\b\d+\.[ªºa]"), "<n>.ª"),                                                        # «por 2.ª vez»
     (re.compile(r"(\.\w{1,6}):\d+(?::\d+)?"), r"\1:<n>"),                                         # archivo.py:12:5
-    (re.compile(r"\b(l[ií]neas?|lines?|ln|pid|ronda|rondas|round|intento|attempt|run|job|step|paso|puerto|port)"
+    (re.compile(r"\b(l[ií]neas?|lines?|ln|pid|ronda|rondas|round|intento|attempt|run|job|step|paso|puerto|port"
+                r"|id|run_id|job_id|build|build_id|timestamp|epoch)"
                 r"(\s*[:=#]?\s*)\d+", re.I), r"\1\2<n>"),                                         # línea 12, pid 99
     (re.compile(r"\b\d+(\s*(?:rondas?|rounds?|hallazgos?(?:\(s\))?|intentos?|attempts?|veces|times))\b", re.I),
      r"<n>\1"),                                                                                   # 3 rondas
@@ -898,11 +912,49 @@ def aplicar_intento(diag: dict, info: dict | None) -> dict:
     return diag
 
 
+PROGRESO = "progreso.json"   # estado/progreso.json: tareas en curso del coordinador (pid, inicio de cada ejecución)
+
+
+def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
+    """Identificador de la ejecución de la tarea que está en marcha en ESTE proceso («pid:inicio»), según el
+    progreso que vuelca el coordinador al empezar a trabajar en ella; None si no hay ninguna (p. ej. un bloqueo por
+    conflictos tras integrar otra PR, que ocurre sin que la tarea se ejecute)."""
+    try:
+        d = json.loads((Path(estado) / PROGRESO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get("pid") != os.getpid() or not isinstance(d.get("tareas"), dict):
+        return None
+    e = d["tareas"].get(str(numero))
+    if not isinstance(e, dict) or e.get("pid") != os.getpid():
+        return None
+    inicio = e.get("inicio_tarea_ts") or e.get("inicio_tarea")
+    return f"{os.getpid()}:{inicio}" if inicio else None
+
+
+def vez_del_fallo(estado: Path, numero: int, diag: dict) -> str:
+    """Qué identifica este fallo en el registro de intentos: la ejecución en curso de la tarea y su firma. Dos pausas
+    con el mismo fallo en la misma ejecución, o sin ninguna ejecución entre medias (la tarea no ha vuelto a
+    trabajar), son el mismo fallo y no suman otro intento; tras reanudar, la ejecución nueva lo distingue."""
+    firma = firma_fallo(diag)
+    run = ejecucion_en_curso(estado, numero)
+    if run:
+        return f"ejecucion:{run}:{firma}"
+    # Sin ejecución en curso: si el último fallo anotado es este mismo, es una repetición de esa pausa (su `vez`)
+    with _lock:
+        tarea = _leer(Path(estado) / INTENTOS).get(str(numero))
+    fallos = tarea.get("fallos") if isinstance(tarea, dict) else None
+    ultimo = fallos[-1] if isinstance(fallos, list) and fallos and isinstance(fallos[-1], dict) else {}
+    if ultimo.get("firma") == firma and isinstance(ultimo.get("vez"), str):
+        return ultimo["vez"]
+    return f"sin-ejecucion:{firma}"
+
+
 def preparar_aviso(estado: Path, numero: int, diag: dict, *, vez: str | None = None, traductor=None,
                    cfg: dict | None = None) -> dict:
     """Deja `diag` listo para publicarse: anota el fallo en el registro de intentos (cabecera y recomendada según
-    se repita o no) y pide «Qué ha pasado» al traductor (con la plantilla de respaldo). Una sola vez por `diag`:
-    cada pausa del coordinador crea su propio diagnóstico, así que cada pausa cuenta como un intento.
+    se repita o no) y pide «Qué ha pasado» al traductor (con la plantilla de respaldo). Una sola vez por `diag`;
+    una pausa repetida con la misma `vez` no suma otro intento (`guardar_opciones` la calcula con `vez_del_fallo`).
     `vez`: identifica el fallo si se puede registrar más de una vez. `cfg`: sin ella, la de disco del proyecto en
     curso. Nunca lanza: si algo falla, el aviso sale con la plantilla y sin cabecera."""
     if diag.get("preparado"):
@@ -971,8 +1023,14 @@ def lista_opciones(opciones: list[dict]) -> str:
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
     """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar).
     El coordinador la llama al pausar la tarea, antes de publicar el aviso: aquí se registra el intento y se traduce
-    «Qué ha pasado» (`preparar_aviso`), así que las opciones guardadas ya llevan la recomendada del intento."""
-    preparar_aviso(estado, numero, diag)   # fuera de `_lock`: registrar_intento también lo toma
+    «Qué ha pasado» (`preparar_aviso`), así que las opciones guardadas ya llevan la recomendada del intento.
+    Volver a pausar por el mismo fallo sin haber vuelto a trabajar en la tarea no cuenta como otro intento
+    (ver `vez_del_fallo`)."""
+    try:
+        vez = vez_del_fallo(Path(estado), numero, diag)
+    except Exception:  # noqa: BLE001 — sin identificador, como antes: cada pausa cuenta
+        vez = None
+    preparar_aviso(estado, numero, diag, vez=vez)   # fuera de `_lock`: registrar_intento también lo toma
     with _lock:
         d = _leer(estado / MOVIL)
         d.setdefault("opciones", {})[f"issue-{numero}"] = {

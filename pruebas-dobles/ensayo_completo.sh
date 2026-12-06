@@ -2513,6 +2513,22 @@ D.traducir(dt, f"export API_KEY=hunter2secreto\nhttps://ana:contraseña1@ejemplo
 for secreto in (token, clave, "hunter2secreto", "contraseña1", "abcdefgh12345"):
     assert secreto not in peticiones[-1], (secreto, peticiones[-1])
 assert token not in dt["evidencia"] and clave not in dt["evidencia"]
+# Una clave PEM con tanto texto detrás que el corte del extracto cae dentro de su cuerpo: se redacta ANTES de cortar
+cuerpo_pem = "\n".join("MIIEv" + f"{i:03d}" + "QkFTRTY0Y3VlcnBvZGVsYWNsYXZlcHJpdmFkYQ" for i in range(40))
+pem = f"-----BEGIN RSA PRIVATE KEY-----\n{cuerpo_pem}\n-----END RSA PRIVATE KEY-----\n"
+log_pem = "inicio\n" + pem + "AssertionError: el total no coincide\n" + "relleno del log\n" * 140
+assert len(log_pem) - log_pem.index("MIIEv") > D.MAX_EVIDENCIA > len(log_pem) - log_pem.index("-----END")
+dp = D.diagnosticar("CI en rojo: FAILURE", 3, log_pem, cfg={})
+peticiones.clear()
+D.con_traduccion(dp, dp["evidencia"], simulado, {})
+assert "QkFTRTY0Y3VlcnBvZGVsYWNsYXZlcHJpdmFkYQ" not in dp["evidencia"] and "MIIEv" not in peticiones[-1], peticiones[-1]
+# …y también si el log llega ya recortado sin la cabecera de la clave
+assert "MIIEv" not in D.redactar(log_pem[log_pem.index("MIIEv020"):])
+# La respuesta del traductor se publica: si trae una credencial, no vale y sale la plantilla
+for con_secreto in (f"La comprobación falló al usar la clave {token}.",
+                    "La comprobación falló con la clave Xk29dLq83Zm1Pw7Rt5Yb.",
+                    "Falló al conectar con password=hunter2secreto."):
+    assert D.traducir(d, "log", lambda _: con_secreto, {}) == plantilla, con_secreto
 cfg_rapido = {"diagnosticos": {"traductor_timeout_s": 1}}
 t0 = time.time()
 assert D.traducir(d, "log", lento, cfg_rapido) == plantilla and time.time() - t0 < 2.5
@@ -2606,6 +2622,13 @@ assert v1["detalle"] != v2["detalle"] and D.firma_fallo(v1) == D.firma_fallo(v2)
 r1 = D.diagnosticar("Revisión entre agentes: 3 rondas agotadas con 1 hallazgo(s)", 11, "", cfg={})
 r2 = D.diagnosticar("Revisión entre agentes: 4 rondas agotadas con 2 hallazgo(s)", 11, "", cfg={})
 assert D.firma_fallo(r1) == D.firma_fallo(r2)
+# Los números largos de una aserción son valores, no ids: dos aserciones distintas son fallos distintos
+g1 = ci("Failed asserting that 1000000 is 2000000.", 14); g2 = ci("Failed asserting that 3000000 is 2000000.", 14)
+assert D.firma_fallo(g1) != D.firma_fallo(g2)
+D.registrar_intento(estado, 14, g1, vez="g1")
+ig = D.registrar_intento(estado, 14, g2, vez="g2")
+assert ig["mismo"] is False and D.aplicar_intento(g2, ig)["cabecera"] == "2.º intento · fallo distinto", ig
+assert D.firma_fallo(ci("Error en build 1234567: falló", 14)) == D.firma_fallo(ci("Error en build 7654321: falló", 14))
 
 # El contador no depende de los fallos guardados (solo los últimos MAX_FALLOS) ni retrocede al repetir la vez
 for i in range(1, 23):
@@ -2621,11 +2644,36 @@ D.marcar_pausa(estado, 13, desde="2026-01-01T10:00:00Z")
 D.preparar_aviso(estado, 13, p1, traductor=lambda _: "Una comprobación encontró un total que no cuadra.", cfg={})
 assert p1["que_ha_pasado"] == "Una comprobación encontró un total que no cuadra." and p1["cabecera"] == ""
 D.preparar_aviso(estado, 13, p1, cfg={})                                        # una sola vez por diagnóstico
+import os
+def ejecutar(n, inicio):   # como progreso_iniciar del coordinador: la tarea vuelve a trabajar (ejecución nueva)
+    (estado / D.PROGRESO).write_text(json.dumps({"pid": os.getpid(), "tareas": {str(n): {
+        "pid": os.getpid(), "inicio_tarea_ts": inicio}}}))
+def parar():               # como progreso_quitar: la ejecución termina
+    (estado / D.PROGRESO).write_text(json.dumps({"pid": os.getpid(), "tareas": {}}))
+ejecutar(13, 1000.5)
 p2 = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 13).", 13)
 D.marcar_pausa(estado, 13, desde="2026-01-01T11:00:00Z")
 D.guardar_opciones(estado, 13, p2)
 assert p2["cabecera"] == "2.º intento · mismo fallo", p2["cabecera"]
 assert [o["titulo"] for o in D.leer_opciones(estado, 13) if o["recomendada"]] == ["Cambiar de agente"]
+# Volver a pausar por lo mismo en la misma ejecución, o sin ejecutar la tarea entre medias, no es otro intento
+p2b = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 13).", 13)
+D.guardar_opciones(estado, 13, p2b)
+assert p2b["intento"]["intento"] == 2 and p2b["cabecera"] == "2.º intento · mismo fallo", p2b["intento"]
+parar()
+s1 = ci("Failed asserting that 5 is 6.", 15); D.guardar_opciones(estado, 15, s1)
+s2 = ci("Failed asserting that 5 is 6.", 15); D.guardar_opciones(estado, 15, s2)
+assert s2["intento"]["intento"] == 1 and s2["cabecera"] == "", s2["intento"]
+assert [o["titulo"] for o in D.leer_opciones(estado, 15) if o["recomendada"]] == ["Reintentar con el agente"]
+s3 = ci("Failed asserting that 7 is 6.", 15); D.guardar_opciones(estado, 15, s3)   # sin ejecutar, pero distinto
+assert s3["cabecera"] == "2.º intento · fallo distinto", s3["intento"]
+ejecutar(15, 2000.0)       # tras reanudar, la tarea vuelve a trabajar y falla igual: ahora sí es otro intento
+s4 = ci("Failed asserting that 7 is 6.", 15); D.guardar_opciones(estado, 15, s4)
+assert s4["cabecera"] == "3.º intento · mismo fallo", s4["intento"]
+(estado / D.PROGRESO).write_text(json.dumps({"pid": os.getpid() + 1, "tareas": {"15": {"pid": os.getpid() + 1,
+                                                                                    "inicio_tarea_ts": 3.0}}}))
+assert D.ejecucion_en_curso(estado, 15) is None                     # progreso de otro proceso: no cuenta
+parar()
 
 # Un aviso ya publicado no se repite… salvo que la tarea haya vuelto a fallar desde entonces (nuevo intento)
 D.recordar(estado, "issue-13", "h13")
@@ -2670,21 +2718,31 @@ try:
     def fallo(linea):
         return C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #11)", f"`reanudar {n} --desde agente`",
                          f"t\tRun\tBudgetTest: Failed asserting that 90 is 100 (línea {linea}). {token}")
-    p._bloquear(con, n, fallo(12))
+    def ejecucion(b):   # como `procesar`: la tarea trabaja (progreso en curso), falla y se bloquea
+        C.progreso_iniciar(n, "claude", d / f"wt-{n}")
+        try:
+            p._bloquear(con, n, b)
+        finally:
+            C.progreso_quitar(n)
+    ejecucion(fallo(12))
     primero = [c for m, c in p.gh.com if m == n]
     assert len(primero) == 1, p.gh.com
     assert "**Qué ha pasado:** Una comprobación automática encontró un total que no cuadra." in primero[0], primero[0]
     assert "intento ·" not in primero[0] and "- ⭐ **A. Reintentar con el agente** (recomendada)" in primero[0], primero[0]
     assert token not in (d / "peticion").read_text(encoding="utf-8")
-    # 2.º fallo igual (misma huella que el aviso anterior, como tras `reanudar` por terminal): se avisa otra vez
-    p._bloquear(con, n, fallo(15))
+    # El mismo Bloqueo procesado otra vez sin que la tarea haya vuelto a trabajar: ni otro intento ni otro aviso
+    p._bloquear(con, n, fallo(12))
+    assert len([c for m, c in p.gh.com if m == n]) == 1, p.gh.com
+    assert [o["titulo"] for o in C.D.leer_opciones(C.ESTADO, n) if o["recomendada"]] == ["Reintentar con el agente"]
+    # 2.º fallo igual tras volver a trabajar (misma huella que el aviso anterior, como tras `reanudar` por terminal)
+    ejecucion(fallo(15))
     segundo = [c for m, c in p.gh.com if m == n]
     assert len(segundo) == 2, p.gh.com
     assert "**Diagnóstico: CI en rojo**" in segundo[1] and "\n**2.º intento · mismo fallo**\n" in segundo[1], segundo[1]
     assert "(recomendada)" in segundo[1] and "**A. Reintentar con el agente** (recomendada)" not in segundo[1], segundo[1]
     assert "⭐ **D. Cambiar de agente** (recomendada)" in segundo[1], segundo[1]
     assert [o["titulo"] for o in C.D.leer_opciones(C.ESTADO, n) if o["recomendada"]] == ["Cambiar de agente"]
-    p._bloquear(con, n, C.Bloqueo("Pruebas fallidas: código 1", f"`reanudar {n}`", "FAILED test_x"))
+    ejecucion(C.Bloqueo("Pruebas fallidas: código 1", f"`reanudar {n}`", "FAILED test_x"))
     tercero = [c for m, c in p.gh.com if m == n]
     assert len(tercero) == 3 and "\n**3.º intento · fallo distinto**\n" in tercero[2], tercero[-1]
 finally:
@@ -2786,18 +2844,26 @@ casos = {9801: (C.Bloqueo("Error de red persistente", "Comprueba la conexión y 
                 "**Diagnóstico: Dependencias pendientes**", "- ⭐ **A. Esperar a las dependencias** (recomendada)"),
          9803: (C.Bloqueo("Pruebas fallidas: código 1", "Revisa la salida y ejecuta `reanudar`.", "FAILED test_x"),
                 "**Diagnóstico: Pruebas fallidas**", "- ⭐ **A. Reintentar con el agente** (recomendada)")}
+def en_ejecucion(n, b):   # como `procesar`: la tarea trabaja (progreso en curso), falla y se bloquea
+    C.progreso_iniciar(n, "claude", C.ESTADO / f"wt-{n}")
+    try:
+        p._bloquear(con, n, b)
+    finally:
+        C.progreso_quitar(n)
 for n, (b, titulo, rec) in casos.items():
-    p._bloquear(con, n, b)
+    en_ejecucion(n, b)
     cuerpo = [c for m, c in p.gh.com if m == n]
     assert len(cuerpo) == 1 and titulo in cuerpo[0] and "· @oscar" in cuerpo[0] and rec in cuerpo[0], (n, p.gh.com)
     assert "intento ·" not in cuerpo[0], cuerpo[0]
-    # #136: otra pausa por la misma causa es un 2.º intento: se avisa otra vez, con su cabecera
-    p._bloquear(con, n, b)
+    # #136: otra pausa por la misma causa tras volver a trabajar es un 2.º intento: se avisa otra vez, con su cabecera
+    en_ejecucion(n, b)
     cuerpo = [c for m, c in p.gh.com if m == n]
     assert len(cuerpo) == 2 and titulo in cuerpo[1] and "\n**2.º intento · mismo fallo**\n" in cuerpo[1], (n, p.gh.com)
     # …pero el mismo aviso sin un fallo nuevo no se repite (`ya_avisado` con la huella publicada)
     h = C.D.huella(C.D.clasificar(b.causa), b.causa, C.D.diagnosticar(b.causa, n, "")["detalle"])
     assert C.D.ya_avisado(C.ESTADO, f"issue-{n}", h), n
+    p._bloquear(con, n, b)   # el mismo Bloqueo otra vez, sin volver a trabajar: ni 3.er intento ni otro aviso
+    assert len([c for m, c in p.gh.com if m == n]) == 2, (n, p.gh.com)
 # CI en rojo con un token en la aserción: el comentario cita el error, pero redactado
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 p._bloquear(con, 9804, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "`reanudar 9804 --desde agente`",
