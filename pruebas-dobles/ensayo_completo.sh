@@ -2382,6 +2382,55 @@ assert op[0]["recomendada"] and op[0]["titulo"] == "Primero, desbloquea #10 (tar
 assert D.bloqueos_mutuos({"5": {"tras": 6}, "6": {"tras": 5}}, {}) == []  # cola circular sin pausas: sin aviso
 PY
 
+python3 - <<'PY' && ok "aviso sencillo para los diez diagnósticos" || mal "aviso sencillo"
+import re
+import diagnosticos as D
+
+casos = {
+    "ci-rojo": "CI en rojo: FAILURE",
+    "conflictos": "PR con conflictos",
+    "rondas-agotadas": "Revisión sin más rondas",
+    "index-lock": "Unable to create '/ejemplo/index.lock': File exists",
+    "push": "No pude subir la rama",
+    "cuota": "Cuota agotada",
+    "red": "Error de red",
+    "dependencias": "Dependencias pendientes",
+    "pruebas": "Pruebas fallidas",
+    "otro": "Fallo imprevisto",
+}
+assert set(casos) == set(D.PLANTILLAS_AVISO)
+prohibidas = re.compile(r"\b(?:" + "|".join(map(re.escape, D.PALABRAS_PROHIBIDAS)) + r")\b", re.I)
+error = "AssertionError: el total no coincide"
+for caso, causa in casos.items():
+    d = D.diagnosticar(causa, 3, error, cfg={})
+    assert d["caso"] == caso
+    pasado = d["que_ha_pasado"]
+    assert pasado and not prohibidas.search(pasado), (caso, pasado)
+    assert d["perdido"] and d["si_no_haces_nada"]
+    opciones = d["opciones"]
+    assert all(o["hace"] and o["cuesta"] and o["riesgo"] for o in opciones)
+    visible, tecnico = D.render_aviso(d).split("<details>")
+    partes = ["### Qué ha pasado", "### ¿Se ha perdido algo?", "| Opción | Qué hace | Cuesta | Riesgo |",
+              "### Si no haces nada"]
+    posiciones = [visible.index(p) for p in partes]
+    assert posiciones == sorted(posiciones) and posiciones[0] == 0
+    assert all(d[k] in visible for k in ("que_ha_pasado", "perdido", "si_no_haces_nada"))
+    assert visible.count("⭐ (recomendada)") == 1
+    assert len([linea for linea in visible.splitlines() if linea.startswith("| ")]) == len(opciones) + 2
+    assert causa in tecnico and causa not in visible and tecnico.rstrip().endswith("</details>")
+    assert all(o["como"] in tecnico and o["como"] not in visible for o in opciones)
+    if caso == "ci-rojo":
+        assert error in tecnico and error not in visible
+    if caso == "index-lock":
+        assert "/ejemplo/index.lock" in tecnico and "/ejemplo/index.lock" not in visible
+
+cuota = D.diagnosticar(casos["cuota"], 3, extra={"reanudar_en": "14:05"})
+assert "14:05" in cuota["si_no_haces_nada"]
+lock = D.diagnosticar(casos["index-lock"], 3,
+                      extra={"index_lock": "/ejemplo/index.lock", "arreglar_solos": True})
+assert "volverá a comprobar" in lock["si_no_haces_nada"]
+PY
+
 python3 - "$S.ps" <<'PY' && ok "notificación de Windows: solo si existe powershell.exe; sin él (o apagada), no se intenta y no da error" || mal "notificación de Windows"
 import os, sys, time
 from pathlib import Path

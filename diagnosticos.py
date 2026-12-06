@@ -92,12 +92,42 @@ def mencion(cfg: dict | None) -> str:
 
 # --------------------------------------------------------------------------- catálogo
 
-def _op(titulo: str, como: str, recomendada: bool = False, si_no: str = "", accion: dict | None = None) -> dict:
+PALABRAS_PROHIBIDAS = ("CI", "log", "git", "FAILURE", "index.lock", "worktree", "push", "rama", "merge")
+
+PLANTILLAS_AVISO = {
+    "ci-rojo": ("Una comprobación del proyecto falló después de enviar los cambios.",
+                "Los cambios enviados siguen guardados."),
+    "conflictos": ("Esta tarea y otra cambiaron la misma parte del proyecto. Hace falta decidir cómo combinar los cambios.",
+                   "Las dos versiones siguen guardadas."),
+    "rondas-agotadas": ("El asistente intentó corregir el trabajo varias veces. Todavía quedan problemas por resolver.",
+                        "El trabajo hecho hasta ahora sigue guardado."),
+    "index-lock": ("La tarea no pudo guardar los cambios porque el lugar donde se guardan estaba ocupado.",
+                   "El bloqueo impidió guardar los últimos cambios en el historial. Pueden seguir en los archivos de trabajo."),
+    "push": ("El equipo intentó enviar los cambios al proyecto compartido y el envío falló.",
+             "Los cambios siguen guardados en el equipo que hizo el trabajo."),
+    "cuota": ("El asistente alcanzó su límite de uso y tuvo que parar.",
+              "El límite no borra el trabajo guardado. Puede haber quedado trabajo a medias."),
+    "red": ("El equipo no pudo comunicarse con un servicio que necesitaba para continuar.",
+            "El fallo de conexión no borra el trabajo guardado. Puede haber quedado algún paso a medias."),
+    "dependencias": ("Esta tarea necesita que otras tareas estén listas antes de poder continuar.",
+                     "La espera no borra trabajo."),
+    "pruebas": ("Una comprobación de la tarea falló en el equipo que hizo los cambios.",
+                "El fallo de la comprobación no borra los cambios."),
+    "otro": ("La tarea se paró por un problema que el equipo no ha podido identificar.",
+             "Todavía no sabemos si se ha perdido trabajo."),
+}
+
+
+def _op(titulo: str, como: str, recomendada: bool = False, si_no: str = "", accion: dict | None = None,
+        *, aviso: tuple[str, str, str] | None = None) -> dict:
     """Una opción del árbol. `accion`: lo que hace el coordinador si Óscar la elige desde la issue con `/opcion N`
     (#59): {"tipo": "reanudar", "desde": paso|None}, {"tipo": "aceptar"} (`--aceptar-revision`), {"tipo": "agente"}
     (pide `/agente X`), {"tipo": "esperar"} (no se toca nada) o {"tipo": "manual"} (la hace Óscar a mano)."""
-    return {"titulo": titulo, "como": como, "recomendada": recomendada, "si_no": si_no,
-            "accion": dict(accion or {"tipo": "manual"})}
+    opcion = {"titulo": titulo, "como": como, "recomendada": recomendada, "si_no": si_no,
+              "accion": dict(accion or {"tipo": "manual"})}
+    if aviso is not None:
+        opcion["hace"], opcion["cuesta"], opcion["riesgo"] = aviso
+    return opcion
 
 
 def _reanudar(desde: str | None = None) -> dict:
@@ -261,26 +291,37 @@ def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: 
 
 def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = None,
                  cfg: dict | None = None) -> dict:
-    """{caso, titulo, explicacion, detalle, opciones[]} para la causa de un Bloqueo. `texto`: la evidencia (log).
+    """Diagnóstico técnico y contenido del aviso para la causa de un Bloqueo. `texto`: la evidencia (log).
     `extra`: datos que el coordinador ya conoce (p. ej. {"reanudar_en": "14:05"}; ver `arreglo_index_lock`).
     `cfg`: config del proyecto (sin ella, la de disco del proyecto en curso) para saber si hay arreglos solos."""
     extra = extra or {}
     caso = clasificar(causa, texto)
     n = numero
     detalle = ""
+    primer_error = primera_linea_error(texto)
+    si_no_haces_nada = "La tarea seguirá en pausa hasta que alguien la reanude."
     if caso == "ci-rojo":
-        detalle = primera_linea_error(texto)
+        detalle = primer_error
         explicacion = ("La CI del proyecto ha fallado en la PR. "
                        + (f"El primer error del log es: `{detalle}`. " if detalle else "")
                        + "Suele ser un fallo pequeño (una línea en una prueba) que el agente corrige con el log.")
         opciones = [
             _op("Reintentar con el agente", f"«Reintentar con el agente» en el panel o `reanudar {n} --desde agente`: "
                 "recibe el extracto del log de la CI.", True, "si vuelve a fallar en lo mismo, pasa a B",
-                _reanudar("agente")),
+                _reanudar("agente"),
+                aviso=("Pide al asistente que intente resolver el fallo.",
+                       "Una nueva intervención del asistente.",
+                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
             _op("Corregir tú la línea", f"Arregla la línea en la rama de la PR (o en el worktree), súbela y "
-                f"`reanudar {n} --desde ci`.", accion=_reanudar("ci")),
+                f"`reanudar {n} --desde ci`.", accion=_reanudar("ci"),
+                aviso=("Tú corriges el fallo y pides que se vuelva a comprobar.",
+                       "Tiempo para revisar y corregir el cambio.",
+                       "La corrección puede causar otro fallo.")),
             _op("Relanzar la CI", f"Si el fallo es intermitente (red, runner), «Re-run failed jobs» en GitHub y "
-                f"`reanudar {n} --desde ci`.", accion=_reanudar("ci")),
+                f"`reanudar {n} --desde ci`.", accion=_reanudar("ci"),
+                aviso=("Vuelve a ejecutar las comprobaciones.",
+                       "Una espera mientras se ejecutan.",
+                       "Si el fallo es del cambio, volverá a aparecer.")),
         ]
     elif caso == "conflictos":
         explicacion = ("La PR choca con la rama base: alguien ha integrado antes cambios en los mismos archivos. "
@@ -289,10 +330,19 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         opciones = [
             _op("Reintentar con el agente", f"«Reintentar con el agente» o `reanudar {n} --desde agente`: parte de la "
                 "base actualizada y recibe los archivos en conflicto y sus cambios anteriores.", True,
-                "si el resultado mezcla mal las dos versiones, pasa a B", _reanudar("agente")),
+                "si el resultado mezcla mal las dos versiones, pasa a B", _reanudar("agente"),
+                aviso=("Pide al asistente que intente resolver el fallo.",
+                       "Una nueva intervención del asistente.",
+                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
             _op("Resolver tú el conflicto", "En el worktree: `git merge origin/<base>`, resuelve, confirma y sube; "
-                f"después `reanudar {n} --desde ci`.", accion=_reanudar("ci")),
-            _op("Rehacer la tarea", "Cierra la PR y vuelve a poner la tarjeta en To Do: empieza desde la base actual."),
+                f"después `reanudar {n} --desde ci`.", accion=_reanudar("ci"),
+                aviso=("Tú combinas los cambios y pides que se compruebe el resultado.",
+                       "Tiempo para comparar y combinar las dos versiones.",
+                       "Puedes omitir algún cambio al combinarlas.")),
+            _op("Rehacer la tarea", "Cierra la PR y vuelve a poner la tarjeta en To Do: empieza desde la base actual.",
+                aviso=("Empieza la tarea de nuevo con la versión actual del proyecto.",
+                       "Repetir el trabajo de la tarea.",
+                       "La nueva versión puede dejar fuera parte del trabajo anterior.")),
         ]
     elif caso == "rondas-agotadas":
         segunda = "sin más rondas" in causa or bool(re.search(r"por \d+\.ª vez", causa))
@@ -301,18 +351,32 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         aceptar = _op("Aceptar el código tal cual", f"`reanudar {n} --aceptar-revision`: pasa a Review con los "
                       "hallazgos pendientes a la vista en la PR y decides tú al revisarla.", segunda,
                       # «Replantear la tarea» es la B la 2.ª vez (sin «Otra vuelta») y la C la 1.ª
-                      f"si algún hallazgo es grave, pasa a {'B' if segunda else 'C'}", ACEPTAR)
+                      f"si algún hallazgo es grave, pasa a {'B' if segunda else 'C'}", ACEPTAR,
+                      aviso=("Deja el trabajo listo para que tú lo revises con los problemas pendientes a la vista.",
+                             "Tiempo de revisión manual.",
+                             "Los problemas siguen presentes y podrían pasar inadvertidos en la revisión."))
         agente = _op("Otra vuelta con el agente", f"`reanudar {n} --desde agente`: el agente recibe los hallazgos.",
-                     not segunda, "si vuelve a agotar las rondas, pasa a B", _reanudar("agente"))
+                     not segunda, "si vuelve a agotar las rondas, pasa a B", _reanudar("agente"),
+                     aviso=("Pide al asistente otra corrección con los problemas detectados.",
+                            "Otra ronda de corrección y revisión.",
+                            "Pueden quedar problemas pendientes."))
         opciones = ([aceptar] if segunda else [agente, aceptar]) + [
             _op("Replantear la tarea", f"Divídela o concreta sus criterios (o ponle `revision:laxa`) y `reanudar {n}`.",
-                accion=_reanudar())]
+                accion=_reanudar(),
+                aviso=("Permite precisar o dividir el encargo y volver a intentarlo.",
+                       "Tiempo para ajustar el encargo y repetir parte del trabajo.",
+                       "La tarea puede necesitar más de un intento."))]
     elif caso == "index-lock":
         ruta = ruta_index_lock(causa) or ruta_index_lock(texto)
         detalle = ruta
         retirar = _op("Retirarlo tú", f"Comprueba que no hay ningún git en marcha en ese repo, borra el archivo y "
-                      f"`reanudar {n}`.", accion=_reanudar())
+                      f"`reanudar {n}`.", accion=_reanudar(),
+                      aviso=("Comprueba que nadie está guardando cambios, retira el archivo de bloqueo y continúa.",
+                             "Una comprobación manual.",
+                             "Si alguien sigue guardando cambios, retirarlo puede interrumpir su trabajo."))
         if arreglo_index_lock(causa, n, extra, cfg):
+            si_no_haces_nada = ("El equipo volverá a comprobar si puede quitar el bloqueo y continuar. "
+                                "Si no puede hacerlo con seguridad, la tarea seguirá en pausa.")
             explicacion = ("Git no pudo escribir porque existe un `index.lock`"
                            + (f" (`{ruta}`)" if ruta else "")
                            + ": un git anterior se cortó y dejó el cerrojo. Si es viejo y el coordinador comprueba "
@@ -321,7 +385,10 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             opciones = [
                 _op("Esperar al ciclo siguiente", "Si el cerrojo es viejo y ningún git lo usa, se retira solo y la "
                     "tarea sigue.", True, "si el aviso sigue (hay un git abierto o no se puede comprobar), pasa a B",
-                    ESPERAR),
+                    ESPERAR,
+                    aviso=("Deja que el equipo compruebe si puede quitar el bloqueo y continuar.",
+                           "Esperar a la próxima comprobación.",
+                           "La tarea seguirá en pausa si el equipo no puede quitar el bloqueo con seguridad.")),
                 retirar,
             ]
         else:
@@ -336,30 +403,49 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             retirar["si_no"] = "si el cerrojo vuelve a aparecer, pasa a B"
             opciones = [
                 retirar,
-                _op("Revisar el log y reanudar", f"Si el cerrojo ya no existe, `reanudar {n}`.", accion=_reanudar()),
+                _op("Revisar el log y reanudar", f"Si el cerrojo ya no existe, `reanudar {n}`.", accion=_reanudar(),
+                    aviso=("Comprueba qué impide continuar y vuelve a intentarlo cuando se resuelva.",
+                           "Tiempo para revisar el fallo.",
+                           "El fallo puede repetirse si la causa sigue presente.")),
             ]
     elif caso == "push":
         explicacion = ("El push de la rama devolvió un error (p. ej. «fatal error in commit_refs»). A menudo GitHub ya "
                        "ha recibido la rama: el coordinador lo comprueba y, si está, sigue solo. Esta vez la rama no "
                        "está en GitHub.")
         opciones = [
-            _op("Reanudar", f"`reanudar {n}`: repite el push.", True, "si vuelve a fallar, pasa a B", _reanudar()),
+            _op("Reanudar", f"`reanudar {n}`: repite el push.", True, "si vuelve a fallar, pasa a B", _reanudar(),
+                aviso=("Vuelve a intentar enviar el trabajo.",
+                       "Un nuevo intento de envío.",
+                       "El envío puede volver a fallar.")),
             _op("Revisar la sesión de GitHub", "`gh auth status` y permisos de escritura del repo; después "
-                f"`reanudar {n}`.", accion=_reanudar()),
+                f"`reanudar {n}`.", accion=_reanudar(),
+                aviso=("Comprueba que tu cuenta tiene permiso para enviar el trabajo y vuelve a intentarlo.",
+                       "Tiempo para comprobar el acceso.",
+                       "La tarea seguirá en pausa si el acceso sigue fallando.")),
         ]
     elif caso == "cuota":
         # Solo se promete la reanudación automática si el coordinador la ha programado (`reanudar_en`). Con
         # diagnosticos.arreglar_solos desactivado no la hay: la tarea sigue en pausa hasta que alguien la reanude.
         cuando = extra.get("reanudar_en") or ""
         if cuando:
+            si_no_haces_nada = f"La tarea se reanudará sola a las {cuando}."
             explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). "
                            f"La tarea se reanuda sola a las {cuando}.")
             opciones = [
                 _op("Esperar", f"No hagas nada: se reanuda sola a las {cuando}.", True, "si corre prisa, pasa a B",
-                    ESPERAR),
+                    ESPERAR,
+                    aviso=("Deja que la tarea continúe a la hora prevista.",
+                           "Esperar a que se renueve el uso disponible.",
+                           "La tarea se retrasa hasta esa hora.")),
                 _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel, `agente {n} <otro>` o `/agente "
-                    f"<otro>` en la issue) y `reanudar {n}`.", accion=AGENTE),
-                _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado.", accion=_reanudar()),
+                    f"<otro>` en la issue) y `reanudar {n}`.", accion=AGENTE,
+                    aviso=("Encarga la continuación a otro asistente.",
+                           "Elegir otro asistente y gastar parte de su uso disponible.",
+                           "El nuevo asistente puede tardar en retomar el trabajo.")),
+                _op("Reanudar ya", f"`reanudar {n}` si sabes que la cuota ya se ha renovado.", accion=_reanudar(),
+                    aviso=("Intenta continuar de inmediato.",
+                           "Un nuevo intento.",
+                           "Volverá a pararse si el uso disponible aún no se ha renovado.")),
             ]
         else:
             explicacion = ("El agente se ha quedado sin cuota de uso (no se activa uso de pago). No hay reanudación "
@@ -367,34 +453,61 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                            "pausa hasta que la reanudes.")
             opciones = [
                 _op("Reanudar cuando se renueve la cuota", "Cuando pase la hora de renovación que indica el CLI, "
-                    f"`reanudar {n}` (o «Reanudar» en el panel).", True, "si corre prisa, pasa a B", _reanudar()),
+                    f"`reanudar {n}` (o «Reanudar» en el panel).", True, "si corre prisa, pasa a B", _reanudar(),
+                    aviso=("Tú vuelves a iniciar la tarea cuando haya uso disponible.",
+                           "Esperar a la renovación y volver para reanudar.",
+                           "Si reanudas antes de tiempo, la tarea volverá a pararse.")),
                 _op("Cambiar de agente", f"Cambia el agente de la tarjeta (panel, `agente {n} <otro>` o `/agente "
-                    f"<otro>` en la issue) y `reanudar {n}`.", accion=AGENTE),
+                    f"<otro>` en la issue) y `reanudar {n}`.", accion=AGENTE,
+                    aviso=("Encarga la continuación a otro asistente.",
+                           "Elegir otro asistente y gastar parte de su uso disponible.",
+                           "El nuevo asistente puede tardar en retomar el trabajo.")),
             ]
     elif caso == "red":
         explicacion = "GitHub o el proveedor del agente no responden (red). No es un fallo de la tarea."
-        opciones = [_op("Reanudar", f"Comprueba la conexión y `reanudar {n}`.", True, accion=_reanudar())]
+        opciones = [_op("Reanudar", f"Comprueba la conexión y `reanudar {n}`.", True, accion=_reanudar(),
+                        aviso=("Comprueba la conexión y vuelve a intentar la tarea.",
+                               "Una comprobación y un nuevo intento.",
+                               "Puede volver a fallar si el servicio sigue sin responder."))]
     elif caso == "dependencias":
         explicacion = "La tarea depende de otras que aún no están en Review ni cerradas."
         opciones = [_op("Esperar a las dependencias", "Cuando estén en Review o cerradas, vuelve a ponerla en To Do "
-                        f"o `reanudar {n}`.", True, accion=_reanudar())]
+                        f"o `reanudar {n}`.", True, accion=_reanudar(),
+                        aviso=("Espera a que estén listas las tareas anteriores y vuelve a iniciar esta.",
+                               "Esperar a que avancen las otras tareas.",
+                               "Si se retrasan, esta tarea también se retrasa."))]
     elif caso == "pruebas":
         explicacion = "Las pruebas locales de la tarea han fallado."
         opciones = [
             _op("Reintentar con el agente", f"`reanudar {n} --desde agente`: recibe la salida de las pruebas.", True,
-                "si las pruebas no pueden ejecutarse (comando no encontrado), pasa a B", _reanudar("agente")),
+                "si las pruebas no pueden ejecutarse (comando no encontrado), pasa a B", _reanudar("agente"),
+                aviso=("Pide al asistente que intente resolver el fallo.",
+                       "Una nueva intervención del asistente.",
+                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
             _op("Revisar el comando de pruebas", f"Revisa `pruebas` en el config.json y `reanudar {n}`.",
-                accion=_reanudar()),
+                accion=_reanudar(),
+                aviso=("Comprueba cómo se lanzan las pruebas y vuelve a intentarlo.",
+                       "Tiempo para revisar cómo se ejecutan.",
+                       "Las pruebas pueden seguir fallando si el problema está en el cambio.")),
         ]
     else:
         explicacion = "Fallo sin diagnóstico automático: revisa la evidencia local."
         opciones = [
             _op("Revisar el log y reanudar", f"Mira la evidencia y `reanudar {n}`.", True,
-                "si el fallo es del código del agente, pasa a B", _reanudar()),
-            _op("Reintentar con el agente", f"`reanudar {n} --desde agente`.", accion=_reanudar("agente")),
+                "si el fallo es del código del agente, pasa a B", _reanudar(),
+                aviso=("Comprueba qué impide continuar y vuelve a intentarlo cuando se resuelva.",
+                       "Tiempo para revisar el fallo.",
+                       "El fallo puede repetirse si la causa sigue presente.")),
+            _op("Reintentar con el agente", f"`reanudar {n} --desde agente`.", accion=_reanudar("agente"),
+                aviso=("Pide al asistente que intente resolver el fallo.",
+                       "Una nueva intervención del asistente.",
+                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
         ]
+    que_ha_pasado, perdido = PLANTILLAS_AVISO[caso]
     return {"caso": caso, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
-            "detalle": detalle, "opciones": opciones}
+            "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
+            "que_ha_pasado": que_ha_pasado,
+            "perdido": perdido, "si_no_haces_nada": si_no_haces_nada}
 
 
 TITULOS = {
@@ -404,6 +517,33 @@ TITULOS = {
     "otro": "Fallo sin diagnóstico automático", "bloqueo-mutuo": "Bloqueo mutuo en la cola",
     "codigo-sin-cargar": "Coordinador con código sin cargar", "equipo-parado": "Equipo parado con tareas en To Do",
 }
+
+
+def render_aviso(diag: dict) -> str:
+    """Monta en Markdown el aviso sencillo de un diagnóstico."""
+    opciones = diag["opciones"]
+    tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
+    for letra, opcion in zip(LETRAS, opciones):
+        marca = " ⭐ (recomendada)" if opcion["recomendada"] else ""
+        celdas = (f"{letra}. {opcion['titulo']}{marca}", opcion["hace"], opcion["cuesta"], opcion["riesgo"])
+        tabla.append("| " + " | ".join(" ".join(celda.splitlines()).replace("|", r"\|") for celda in celdas) + " |")
+    detalle = [f"Causa: {diag['causa']}", diag["explicacion"]]
+    # La explicación de CI ya trae el primer error.
+    if diag["primer_error"] and diag["caso"] != "ci-rojo":
+        detalle.append(f"Primer error: {diag['primer_error']}")
+    if diag["detalle"] and diag["detalle"] != diag["primer_error"]:
+        detalle.append(diag["detalle"])
+    for letra, opcion in zip(LETRAS, opciones):
+        detalle.append(f"{letra}. {opcion['como']}")
+        if opcion["si_no"]:
+            detalle.append(opcion["si_no"])
+    tecnico = "\n".join(f"    {linea}" for bloque in detalle for linea in bloque.splitlines())
+    return "\n".join([
+        "### Qué ha pasado", "", diag["que_ha_pasado"], "",
+        "### ¿Se ha perdido algo?", "", diag["perdido"], "",
+        *tabla, "", "### Si no haces nada", "", diag["si_no_haces_nada"], "",
+        "<details>", "<summary>Detalles técnicos</summary>", "", tecnico, "", "</details>", "",
+    ])
 
 
 def arbol(opciones: list[dict]) -> str:
