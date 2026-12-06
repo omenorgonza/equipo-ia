@@ -496,6 +496,13 @@ elif a[:2] == ["repo", "list"]:
     out = [{"nameWithOwner": r, "description": "", "isPrivate": True, "pushedAt": ""} for r in s["repos"]]
 elif a[:2] == ["project", "list"]:
     out = {"projects": list(s["projects"].values())}
+elif a[:2] == ["project", "edit"]:
+    proyecto = s["projects"].get(a[2])
+    titulo = opt(a, "--title")
+    if not proyecto or proyecto["owner"] != opt(a, "--owner") or not titulo:
+        print("fake gh: proyecto o título no válido", file=sys.stderr)
+        sys.exit(1)
+    proyecto["title"] = titulo
 elif a[:2] == ["project", "create"]:
     n = str(len(s["projects"]) + 1)
     s["projects"][n] = {"number": int(n), "title": opt(a, "--title"),
