@@ -2503,54 +2503,63 @@ for t in [None, falla, *malos]:
 for t in ("Se paró. Lo veremos pronto.", "Costó 3.5 minutos más de lo previsto.", "¿Se ha parado? Sí, por un error."):
     assert D.traducir(d, "log", lambda _: t, {}) == t, t
 
-# La petición al traductor va redactada: ni la causa, ni el primer error, ni la evidencia sacan credenciales
+# El filtro de tokens habitual se aplica a la petición (causa, primer error y evidencia)…
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
 clave = "sk-" + "proj-ZZ12345678abcdefgh"
 peticiones.clear()
-dt = D.diagnosticar(f"CI en rojo: FAILURE token={token}", 3, f"t\tRun\tFailed asserting that '{clave}' is ok", cfg={})
-D.traducir(dt, f"export API_KEY=hunter2secreto\nhttps://ana:contraseña1@ejemplo.org/x\nAuthorization: Bearer abcdefgh12345\n{token}",
-           simulado, {})
-for secreto in (token, clave, "hunter2secreto", "contraseña1", "abcdefgh12345"):
+dt = D.diagnosticar(f"CI en rojo: FAILURE api_key={token}", 3, f"t\tRun\tFailed asserting that '{clave}' is ok", cfg={})
+D.traducir(dt, f"Authorization: Bearer abcdefgh12345\n{token}", simulado, {})
+for secreto in (token, clave, "abcdefgh12345"):
     assert secreto not in peticiones[-1], (secreto, peticiones[-1])
-assert token not in dt["evidencia"] and clave not in dt["evidencia"]
-# Una clave PEM con tanto texto detrás que el corte del extracto cae dentro de su cuerpo: se redacta ANTES de cortar
-cuerpo_pem = "\n".join("MIIEv" + f"{i:03d}" + "QkFTRTY0Y3VlcnBvZGVsYWNsYXZlcHJpdmFkYQ" for i in range(40))
-pem = f"-----BEGIN RSA PRIVATE KEY-----\n{cuerpo_pem}\n-----END RSA PRIVATE KEY-----\n"
-log_pem = "inicio\n" + pem + "AssertionError: el total no coincide\n" + "relleno del log\n" * 140
-assert len(log_pem) - log_pem.index("MIIEv") > D.MAX_EVIDENCIA > len(log_pem) - log_pem.index("-----END")
-dp = D.diagnosticar("CI en rojo: FAILURE", 3, log_pem, cfg={})
+# …ENTERA antes de cortar el extracto: un token justo en el borde del corte no deja un trozo sin filtrar
+borde = "x" * 10 + token + "\n" + "r" * 2989          # cortar primero dejaría los 10 últimos caracteres del token
+assert len(borde) - borde.index(token) > D.MAX_EVIDENCIA > len(borde) - borde.index(token) - len(token)
 peticiones.clear()
-D.con_traduccion(dp, dp["evidencia"], simulado, {})
-assert "QkFTRTY0Y3VlcnBvZGVsYWNsYXZlcHJpdmFkYQ" not in dp["evidencia"] and "MIIEv" not in peticiones[-1], peticiones[-1]
-# …y también si el log llega ya recortado sin la cabecera de la clave
-assert "MIIEv" not in D.redactar(log_pem[log_pem.index("MIIEv020"):])
-pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBGVzZWNyZXRvcGdw\n-----END PGP PRIVATE KEY BLOCK-----"
-assert "lQOYBGVzZWNyZXRvcGdw" not in D.redactar(pgp) and "lQOYBGVzZWNyZXRvcGdw" not in D.redactar(pgp[pgp.index("lQOY"):])
-# La respuesta del traductor se publica: si trae una credencial, no vale y sale la plantilla
-for con_secreto in (f"La comprobación falló al usar la clave {token}.",
-                    "La comprobación falló con la clave Xk29dLq83Zm1Pw7Rt5Yb.",
-                    "Falló al conectar con password=hunter2secreto."):
+D.traducir(d, borde, simulado, {})
+assert token[-10:] not in peticiones[-1], peticiones[-1]
+# …y a la respuesta, que se publica: si trae un token, no vale y sale la plantilla (ni siquiera recortado)
+for con_secreto in (f"La comprobación falló al usar la clave {token}.", f"Falló al conectar con api_key={clave}."):
     assert D.traducir(d, "log", lambda _: con_secreto, {}) == plantilla, con_secreto
+# «TokenTest: Failed…» no es un secreto: el filtro habitual no borra el texto de la aserción
+assert D.filtrar_secretos("TokenTest: Failed asserting that x") == "TokenTest: Failed asserting that x"
 cfg_rapido = {"diagnosticos": {"traductor_timeout_s": 1}}
 t0 = time.time()
 assert D.traducir(d, "log", lento, cfg_rapido) == plantilla and time.time() - t0 < 2.5
 assert D.traducir(d, "log", None, None) == plantilla                 # sin traductor configurado: la plantilla
 assert D.traducir({}, "", falla, {}) == D.PLANTILLAS_AVISO["otro"][0]
 
-# Traductor de config: un comando que lee la petición por stdin y responde en el JSON de `claude -p`
+# Traductor de config: solo un agente LOCAL (proveedor ollama), lanzado como OpenCode: `bin run --model M <petición>`
+import contextlib, io
 dd = Path(sys.argv[1]); dd.mkdir(parents=True, exist_ok=True)
 guion = dd / "traductor.py"
-guion.write_text("import sys, json, os\nsys.stdin.read()\nopen(os.path.join(os.getcwd(), 'rastro'), 'w').write('x')\n"
-                 "print(json.dumps({'result': 'La tarea se paró porque una comprobación encontró un error.'}))\n")
-cfg = {"diagnosticos": {"traductor": [sys.executable, str(guion)], "traductor_timeout_s": 10}}
-assert D.traducir(d, "log", None, cfg) == "La tarea se paró porque una comprobación encontró un error."
+llamado = dd / "llamado"
+guion.write_text("import sys, os\n"
+                 f"open({str(llamado)!r}, 'a', encoding='utf-8').write(' '.join(sys.argv[1:4]) + chr(10))\n"
+                 "assert sys.argv[-1].startswith('Explica en español')\n"
+                 "open(os.path.join(os.getcwd(), 'rastro'), 'w').write('x')\n"
+                 "print('La tarea se paró porque una comprobación encontró un error.')\n")
+def agente(proveedor, **mas):
+    return dict({"proveedor": proveedor, "bin": [sys.executable, str(guion)], "modelo": "ollama/gpt-oss:20b"}, **mas)
+def con(nombre, agentes):
+    return {"agentes": agentes, "diagnosticos": {"traductor": nombre, "traductor_timeout_s": 10}}
+cfg_local = con("gemma", {"gemma": agente("ollama")})
+assert D.traducir(d, "log", None, cfg_local) == "La tarea se paró porque una comprobación encontró un error."
+assert llamado.read_text().split() == ["run", "--standalone", "--model"], llamado.read_text()
 assert not (dd / "rastro").exists() and not Path("rastro").exists()     # corre en una carpeta temporal
-cfg_ag = {"agentes": {"trad": {"bin": [sys.executable], "args": [str(guion)]}},
-          "diagnosticos": {"traductor": "trad"}}
-assert D.traducir(d, "log", None, cfg_ag).startswith("La tarea se paró")
-assert D.traducir(d, "log", None, {"diagnosticos": {"traductor": "no-existe"}}) == plantilla
-assert D.traducir(d, "log", None, {"diagnosticos": {"traductor": ["/no/existe/traductor"]}}) == plantilla
-assert D.traducir(d, "log", None, {"diagnosticos": {"traductor": [sys.executable, "-c", "import sys; sys.exit(3)"]}}) == plantilla
+# Un agente de la nube (claude, codex), uno inactivo o uno que no existe: no se llama, plantilla y aviso en el log
+llamado.unlink()
+for nombre, agentes, motivo in (("claude", {"claude": agente("anthropic"), "gemma": agente("ollama")}, "no es un agente local"),
+                                ("codex", {"codex": agente("codex")}, "no es un agente local"),
+                                ("gemma", {"gemma": agente("ollama", activo=False)}, "desactivado"),
+                                ("no-existe", {"gemma": agente("ollama")}, "no hay ningún agente")):
+    salida = io.StringIO()
+    with contextlib.redirect_stdout(salida):
+        assert D.traducir(d, "log", None, con(nombre, agentes)) == plantilla, nombre
+    assert motivo in salida.getvalue() and "plantilla" in salida.getvalue(), (nombre, salida.getvalue())
+    assert not llamado.exists(), nombre
+assert D.traducir(d, "log", None, con("gemma", {"gemma": dict(agente("ollama"), bin=["/no/existe/opencode"])})) == plantilla
+assert D.traducir(d, "log", None, con("gemma", {"gemma": dict(agente("ollama"), bin=[sys.executable, "-c", "import sys; sys.exit(3)"])})) == plantilla
+assert D.config({"diagnosticos": {"traductor": ["un", "comando"]}})["traductor"] == ""      # ya no hay comandos sueltos
 assert D.config({"diagnosticos": {"traductor": 7, "traductor_timeout_s": "x"}})["traductor"] == ""
 assert D.config({})["traductor_timeout_s"] == 30
 
@@ -2694,9 +2703,10 @@ os.environ["EQUIPO_IA_PROYECTO"] = "demo"
 import coordinador as C
 d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
 guion = d / "traductor.py"
-guion.write_text("import sys, json\npeticion = sys.stdin.read()\n"
+guion.write_text("import sys\npeticion = sys.argv[-1]\n"   # como OpenCode: `run --model M <petición>`
                  f"open({str(d / 'peticion')!r}, 'w', encoding='utf-8').write(peticion)\n"
-                 "print(json.dumps({'result': 'Una comprobación automática encontró un total que no cuadra.'}))\n")
+                 "print('Una comprobación automática encontró un total que no cuadra.')\n")
+traductor_local = {"proveedor": "ollama", "bin": [sys.executable, str(guion)], "modelo": "ollama/gemma3:12b"}
 class GH:
     def __init__(self): self.com = []
     def comentar(self, n, cuerpo): self.com.append((n, cuerpo))
@@ -2704,12 +2714,13 @@ class Cola:
     def bloquear(self, *a): pass
     def desbloquear(self, *a): pass
 cfg = C.cargar_config()
-cfg["diagnosticos"] = dict(cfg.get("diagnosticos") or {}, traductor=[sys.executable, str(guion)], traductor_timeout_s=20)
+cfg["diagnosticos"] = dict(cfg.get("diagnosticos") or {}, traductor="traductor-local", traductor_timeout_s=20)
 # preparar_aviso lee la config de disco (el coordinador no se la pasa): el traductor va en el config del proyecto
 ruta_cfg = C.PD / "config.json"
 original = ruta_cfg.read_text(encoding="utf-8")
 en_disco = json.loads(original)
-en_disco["diagnosticos"] = dict(en_disco.get("diagnosticos") or {}, traductor=[sys.executable, str(guion)],
+en_disco["agentes"] = dict(en_disco.get("agentes") or {}, **{"traductor-local": traductor_local})
+en_disco["diagnosticos"] = dict(en_disco.get("diagnosticos") or {}, traductor="traductor-local",
                                 traductor_timeout_s=20)
 ruta_cfg.write_text(json.dumps(en_disco, ensure_ascii=False, indent=2), encoding="utf-8")
 try:

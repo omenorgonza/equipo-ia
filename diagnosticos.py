@@ -13,13 +13,15 @@ y la subida de la rama):
 Desde el móvil (#59): el dueño responde al aviso de la issue con `/opcion N` (o `/agente X`) y el coordinador aplica
 esa opción en el ciclo siguiente y contesta (`Procesador.ordenes_movil`). Cada opción lleva su `accion`.
 
-Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor (`diagnosticos.traductor`, o una función) y,
-si no responde a tiempo con una o dos frases sin palabras técnicas, usa la plantilla. `registrar_intento` guarda en
+Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor (`diagnosticos.traductor`: solo un agente
+local de Ollama, así los logs no salen del PC; o una función) y, si no responde a tiempo con una o dos frases sin
+palabras técnicas, usa la plantilla. `registrar_intento` guarda en
 estado/intentos.json la firma de cada fallo de una tarea y `aplicar_intento` pone la cabecera «2.º intento · mismo
 fallo» (o «fallo distinto») y, si se repite el mismo fallo, deja de recomendar reintentar con el mismo agente.
 `preparar_aviso` hace las dos cosas y `guardar_opciones` la llama: es lo que el coordinador invoca al pausar una
 tarea (`Procesador._bloquear`), justo antes de publicar `seccion`, así que el aviso real ya sale traducido y con su
-intento, y `/opcion N` elige entre las opciones tal como se publicaron. La petición al traductor va redactada.
+intento, y `/opcion N` elige entre las opciones tal como se publicaron. La petición y la respuesta del traductor
+pasan por `filtrar_secretos`, como el resto de logs.
 
 Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
   codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
@@ -50,8 +52,8 @@ DEFECTOS = {
     "espera_cuota_min": 60,       # sin hora de renovación en el aviso del CLI, se reanuda tras esta espera
     "comprobar_codigo_min": 10,   # cada cuánto `vigilar` trae origin/main del laboratorio (0 apaga ese aviso)
     "dueno": "",                  # a quién mencionar (vacío: el primero de autores_autorizados)
-    "traductor": "",              # quién redacta «Qué ha pasado» (#136): "" = la plantilla; nombre de un agente de
-                                  # `agentes` o un comando en lista (recibe la petición por la entrada estándar)
+    "traductor": "",              # quién redacta «Qué ha pasado» (#136): "" = la plantilla; nombre de un agente
+                                  # LOCAL de `agentes` (proveedor "ollama"); uno de la nube se ignora con un aviso
     "traductor_timeout_s": 30,    # tiempo máximo del traductor; si se pasa, se usa la plantilla
 }
 _lock = threading.Lock()
@@ -85,12 +87,7 @@ def config(cfg: dict | None) -> dict:
         r[k] = _entero(d.get(k, DEFECTOS[k]), DEFECTOS[k])
     r["dueno"] = str(d.get("dueno") or "").strip().lstrip("@")
     t = d.get("traductor")
-    if isinstance(t, str):
-        r["traductor"] = t.strip()
-    elif isinstance(t, list) and t and all(isinstance(x, str) and x for x in t):
-        r["traductor"] = list(t)
-    else:
-        r["traductor"] = ""
+    r["traductor"] = t.strip() if isinstance(t, str) else ""
     return r
 
 
@@ -339,8 +336,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
     caso = clasificar(causa, texto)
     n = numero
     detalle = ""
-    redactado = redactar(texto or "")   # #136: lo que sale hacia el traductor (o al aviso) va sin credenciales
-    primer_error = primera_linea_error(redactado)
+    primer_error = primera_linea_error(texto)
     si_no_haces_nada = "La tarea seguirá en pausa hasta que alguien la reanude."
     if caso == "ci-rojo":
         detalle = primer_error
@@ -550,9 +546,9 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
             "que_ha_pasado": que_ha_pasado,
             "perdido": perdido, "si_no_haces_nada": si_no_haces_nada,
-            # #136: extracto de la evidencia para el traductor de `preparar_aviso`; no se publica. Se redacta el texto
-            # ENTERO y después se corta: cortar antes podría quitar la cabecera de una clave y dejar su cuerpo
-            "evidencia": redactado[-MAX_EVIDENCIA:]}
+            # #136: evidencia para el traductor de `preparar_aviso`; no se publica. Entera: `peticion_traductor` la
+            # filtra y después la corta (cortar antes podría partir un secreto y dejar una parte sin filtrar)
+            "evidencia": texto or ""}
 
 
 TITULOS = {
@@ -628,37 +624,31 @@ def seccion(diag: dict, cfg: dict | None) -> str:
 
 _PROHIBIDAS_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, PALABRAS_PROHIBIDAS)) + r")\b", re.I)
 MAX_TRADUCCION = 400   # caracteres: «Qué ha pasado» es un par de frases, no un informe
-MAX_EVIDENCIA = 3000   # caracteres del final de la evidencia que ve el traductor
+MAX_EVIDENCIA = 3000   # caracteres del final de la evidencia (ya filtrada) que ve el traductor
 # Fin de frase: signos de cierre seguidos de espacio, del final, de un signo de apertura o de una mayúscula
 # («¿Se detuvo?¡Sí!Terminó.» son tres frases; «3.5» y «p.ej» no cortan).
 _FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
-# Una «palabra» de 16 o más caracteres de letras ASCII, cifras, _ o - que mezcla letras y cifras: un token o clave
-_PARECE_SECRETO = re.compile(r"(?<![\w-])(?=[\w-]*[A-Za-z])(?=[\w-]*\d)[A-Za-z0-9_-]{16,}(?![\w-])")
 
 
-def redactar(texto) -> str:
-    """Quita credenciales de un texto antes de que salga del equipo (al traductor, que puede ser un proveedor
-    remoto). Mismos patrones que `coordinador.redactar` más los genéricos (password=, secret:, usuario:clave@…)."""
+def filtrar_secretos(texto) -> str:
+    """El filtro de tokens habitual de los logs (los mismos patrones que `coordinador.redactar`; este módulo no
+    importa el coordinador). El traductor es local: la petición y la respuesta no salen del PC, pero se filtran
+    igual que cualquier otro log."""
     t = str(texto or "")
-    # (también las de PGP: «-----BEGIN PGP PRIVATE KEY BLOCK-----»)
-    t = re.sub(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)",
-               "[clave privada]", t, flags=re.S)
-    # Final de una clave cuya cabecera quedó fuera (log ya recortado): fuera también las líneas Base64 de antes
-    if "-----END " in t:
-        t = re.sub(r"(?:^[ \t]*[A-Za-z0-9+/=]+[ \t]*\r?\n)*[^\n]*-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----",
-                   "[clave privada]", t, flags=re.M)
     t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
     t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
+    t = re.sub(r"((?:access|refresh|id)_token|api_key|OPENAI_API_KEY|CODEX_API_KEY)([\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+",
+               r"\1\2***", t, flags=re.I)
     t = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}", "eyJ…", t)
     t = re.sub(r"(gh[pousr]_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
     t = re.sub(r"(github_pat_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
-    t = re.sub(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b", r"\1…", t)
-    t = re.sub(r"\bxox[abprs]-[A-Za-z0-9-]{8,}", "xox…", t)
-    t = re.sub(r"(Bearer|Basic|Token)(\s+)[A-Za-z0-9._~+/=:-]{6,}", r"\1\2***", t, flags=re.I)
-    t = re.sub(r"(://[^/\s:@]+:)[^@\s/]+@", r"\1***@", t)                         # usuario:clave@host
-    t = re.sub(r"((?:[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w-]*)"
-               r"[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}]+", r"\1***", t, flags=re.I)
-    return t
+    t = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", r"\1***", t, flags=re.I)
+    return re.sub(r"(Token:\s*)\S+", r"\1***", t)
+
+
+def _log(msg: str) -> None:
+    """Aviso en el log del coordinador (mismo formato que `coordinador.log`)."""
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 def texto_sencillo_valido(texto) -> bool:
@@ -673,9 +663,9 @@ def texto_sencillo_valido(texto) -> bool:
         return False
     if not re.search(r"[.!?…]$", t):
         return False
-    # Sin credenciales: el texto se publica en la issue. Si `redactar` cambiaría algo, o hay una ristra larga de
-    # letras y cifras con pinta de token, no vale (se usa la plantilla en vez de publicar el valor)
-    if redactar(t) != t or _PARECE_SECRETO.search(t):
+    # La respuesta pasa por el filtro habitual: el texto se publica en la issue y, si trae un token, no vale (se usa
+    # la plantilla en vez de publicar el valor, ni siquiera recortado)
+    if filtrar_secretos(t) != t:
         return False
     trozos = [f for f in _FIN_FRASE.split(t) if f.strip()]
     return 1 <= len(trozos) <= 2 and len(_FIN_FRASE.findall(t)) <= 2 and all(re.search(r"\w", f) for f in trozos)
@@ -683,10 +673,9 @@ def texto_sencillo_valido(texto) -> bool:
 
 def peticion_traductor(diag: dict, evidencia: str = "") -> str:
     """Lo que recibe el traductor: el caso, la causa técnica, un extracto de la evidencia y las reglas del texto.
-    Todo lo que viene del fallo pasa por `redactar`: el traductor puede ser un proveedor remoto."""
-    extracto = redactar(evidencia).strip()
-    if len(extracto) > MAX_EVIDENCIA:
-        extracto = extracto[-MAX_EVIDENCIA:]
+    Lo que viene del fallo pasa por `filtrar_secretos`, como cualquier log; la evidencia se filtra ENTERA y después
+    se corta, para no partir un token y dejar un trozo sin filtrar."""
+    extracto = filtrar_secretos(evidencia).strip()[-MAX_EVIDENCIA:]
     return "\n".join([
         "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
         "Responde SOLO con una o dos frases cortas en un único párrafo, sin Markdown, sin comillas ni código.",
@@ -695,8 +684,8 @@ def peticion_traductor(diag: dict, evidencia: str = "") -> str:
         f"Ejemplo del tono: {diag.get('que_ha_pasado') or ''}",
         "",
         f"Tipo de fallo: {diag.get('caso') or 'otro'}",
-        f"Causa técnica: {redactar(diag.get('causa'))}",
-        f"Primer error: {redactar(diag.get('primer_error'))}",
+        f"Causa técnica: {filtrar_secretos(diag.get('causa'))}",
+        f"Primer error: {filtrar_secretos(diag.get('primer_error'))}",
         "Evidencia (extracto):",
         extracto,
     ])
@@ -704,14 +693,6 @@ def peticion_traductor(diag: dict, evidencia: str = "") -> str:
 
 def _limpiar_respuesta(salida: str) -> str:
     t = (salida or "").strip()
-    try:
-        j = json.loads(t)
-    except ValueError:
-        j = None
-    if isinstance(j, dict) and isinstance(j.get("result"), str):   # claude -p --output-format json
-        t = j["result"].strip()
-    elif isinstance(j, str):
-        t = j.strip()
     if len(t) >= 2 and t[0] in "\"'«“" and t[-1] in "\"'»”":
         t = t[1:-1].strip()
     return t
@@ -719,35 +700,44 @@ def _limpiar_respuesta(salida: str) -> str:
 
 def traductor_de_config(cfg: dict | None):
     """Traductor configurado en `diagnosticos.traductor`, como función `peticion -> texto`, o None si no hay.
-    Un nombre de agente usa su `bin` + `args` de `agentes`; una lista es el comando tal cual. La petición va por la
-    entrada estándar y el proceso corre en una carpeta temporal vacía (PWD incluida): no puede tocar ningún proyecto."""
+    Solo vale un agente LOCAL activo de `agentes` (proveedor "ollama", p. ej. gpt-oss o Gemma): así los logs nunca
+    salen del PC. Un agente de la nube (claude, codex…), uno inactivo o uno que no existe se ignora con un aviso en el
+    log y se usa la plantilla. Se lanza como el coordinador lanza a OpenCode (`bin run --model <modelo> <petición>`),
+    en una carpeta temporal vacía (PWD incluida): no puede tocar ningún proyecto."""
     c = config(cfg)
-    t = c["traductor"]
-    if isinstance(t, list):
-        cmd = list(t)
-    elif t:
-        ag = ((cfg or {}).get("agentes") or {}).get(t)
-        if not isinstance(ag, dict) or ag.get("activo") is False:
-            return None
-        binario, args = ag.get("bin"), ag.get("args") or []
-        if isinstance(binario, str):
-            binario = [binario]
-        if not (isinstance(binario, list) and binario and isinstance(args, list)):
-            return None
-        cmd = [str(x) for x in binario + args]
-    else:
+    nombre = c["traductor"]
+    if not nombre:
         return None
+    ag = ((cfg or {}).get("agentes") or {}).get(nombre)
+    if not isinstance(ag, dict):
+        _log(f"diagnosticos.traductor = «{nombre}»: no hay ningún agente con ese nombre; uso la plantilla.")
+        return None
+    if ag.get("proveedor") != "ollama":
+        _log(f"diagnosticos.traductor = «{nombre}»: no es un agente local (proveedor «{ag.get('proveedor')}»); "
+             "el traductor solo admite agentes locales (ollama) para que los logs no salgan del PC. Uso la plantilla.")
+        return None
+    if ag.get("activo") is False:
+        _log(f"diagnosticos.traductor = «{nombre}»: el agente local está desactivado; uso la plantilla.")
+        return None
+    binario, modelo = ag.get("bin"), ag.get("modelo")
+    if isinstance(binario, str):
+        binario = [binario]
+    if not (isinstance(binario, list) and binario and isinstance(modelo, str) and modelo):
+        _log(f"diagnosticos.traductor = «{nombre}»: al agente local le falta `bin` o `modelo`; uso la plantilla.")
+        return None
+    cmd = [str(x) for x in binario] + ["run"] + (["--standalone"] if ag.get("standalone", True) else []) \
+        + ["--model", modelo]
     limite = c["traductor_timeout_s"] or DEFECTOS["traductor_timeout_s"]
 
-    def traducir_con_comando(peticion: str) -> str:
+    def traducir_con_agente_local(peticion: str) -> str:
         import tempfile
         with tempfile.TemporaryDirectory(prefix="traductor-") as d:
-            r = subprocess.run(cmd, input=peticion, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=limite, cwd=d, env=dict(os.environ, PWD=d))
+            r = subprocess.run(cmd + [peticion], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=limite, cwd=d, env=dict(os.environ, PWD=d))
         if r.returncode != 0:
             raise RuntimeError(f"traductor salió con {r.returncode}")
         return r.stdout
-    return traducir_con_comando
+    return traducir_con_agente_local
 
 
 def traducir(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> str:
