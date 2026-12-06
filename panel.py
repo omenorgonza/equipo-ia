@@ -1,4 +1,4 @@
-"""Panel local del equipo (nombre_equipo de equipo.json; «IA-Team» si no está): http://127.0.0.1:8765 (solo en tu PC).
+"""Panel local de __NOMBRE_EQUIPO__: http://127.0.0.1:8765 (solo en tu PC).
 
 Muestra todos los proyectos, lo que requiere tu atención, el estado de cada tablero y un resumen del
 README; permite arrancar/parar el equipo de un proyecto, reintentar tareas y dar de alta proyectos.
@@ -51,6 +51,10 @@ def nombre_equipo(cfg: dict | None = None) -> str:
             pass
     v = cfg.get("nombre_equipo") if isinstance(cfg, dict) else None
     return v.strip() if isinstance(v, str) and v.strip() else NOMBRE_EQUIPO_DEFECTO
+
+
+# El docstring del módulo dice el nombre configurado (nombre_equipo de equipo.json), no uno fijo.
+__doc__ = (__doc__ or "").replace("__NOMBRE_EQUIPO__", nombre_equipo())
 
 
 def cacheado(clave: str, ttl: int, fn, forzar=False):
