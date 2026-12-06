@@ -129,7 +129,9 @@
     "index_lock_viejo_s": 120,
     "espera_cuota_min": 60,
     "comprobar_codigo_min": 10,
-    "dueno": ""
+    "dueno": "",
+    "traductor": "",
+    "traductor_timeout_s": 30
   },
   "revision": {
     "rondas_minimas": 2,

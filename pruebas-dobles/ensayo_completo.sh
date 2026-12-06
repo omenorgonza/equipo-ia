@@ -2468,6 +2468,118 @@ lock = D.diagnosticar(casos["index-lock"], 3,
 assert "volverá a comprobar" in lock["si_no_haces_nada"]
 PY
 
+python3 - "$S.traductor" <<'PY' && ok "traductor de «Qué ha pasado» con la plantilla de respaldo (#136)" || mal "traductor de avisos"
+import json, sys, time
+from pathlib import Path
+import diagnosticos as D
+
+d = D.diagnosticar("CI en rojo: FAILURE", 3, "AssertionError: el total no coincide", cfg={})
+plantilla = d["que_ha_pasado"]
+bueno = "Una comprobación automática encontró que un total no coincide. Hay que corregir ese cálculo."
+peticiones = []
+def simulado(peticion):
+    peticiones.append(peticion)
+    return bueno
+assert D.traducir(d, "AssertionError: el total no coincide", simulado, {}) == bueno
+assert "AssertionError: el total no coincide" in peticiones[0] and "CI en rojo: FAILURE" in peticiones[0]
+visible = D.render_aviso(D.con_traduccion(dict(d), "log", simulado, {})).split("<details>")[0]
+assert visible.split("### Qué ha pasado")[1].split("###")[0].strip() == bueno, visible
+
+def falla(_):
+    raise RuntimeError("sin red")
+def lento(_):
+    time.sleep(3)
+    return bueno
+malos = [lambda _: "", lambda _: None, lambda _: 42,
+         lambda _: "El git de la rama falló.",                          # palabras prohibidas
+         lambda _: "Primera frase. Segunda frase. Tercera frase.",      # más de dos frases
+         lambda _: "Una línea.\nOtra línea.", lambda _: "Sin punto final",
+         lambda _: "### Qué ha pasado", lambda _: "x" * 500 + "."]
+for t in [None, falla, *malos]:
+    assert D.traducir(d, "log", t, {}) == plantilla, t
+cfg_rapido = {"diagnosticos": {"traductor_timeout_s": 1}}
+t0 = time.time()
+assert D.traducir(d, "log", lento, cfg_rapido) == plantilla and time.time() - t0 < 2.5
+assert D.traducir(d, "log", None, None) == plantilla                 # sin traductor configurado: la plantilla
+assert D.traducir({}, "", falla, {}) == D.PLANTILLAS_AVISO["otro"][0]
+
+# Traductor de config: un comando que lee la petición por stdin y responde en el JSON de `claude -p`
+dd = Path(sys.argv[1]); dd.mkdir(parents=True, exist_ok=True)
+guion = dd / "traductor.py"
+guion.write_text("import sys, json, os\nsys.stdin.read()\nopen(os.path.join(os.getcwd(), 'rastro'), 'w').write('x')\n"
+                 "print(json.dumps({'result': 'La tarea se paró porque una comprobación encontró un error.'}))\n")
+cfg = {"diagnosticos": {"traductor": [sys.executable, str(guion)], "traductor_timeout_s": 10}}
+assert D.traducir(d, "log", None, cfg) == "La tarea se paró porque una comprobación encontró un error."
+assert not (dd / "rastro").exists() and not Path("rastro").exists()     # corre en una carpeta temporal
+cfg_ag = {"agentes": {"trad": {"bin": [sys.executable], "args": [str(guion)]}},
+          "diagnosticos": {"traductor": "trad"}}
+assert D.traducir(d, "log", None, cfg_ag).startswith("La tarea se paró")
+assert D.traducir(d, "log", None, {"diagnosticos": {"traductor": "no-existe"}}) == plantilla
+assert D.traducir(d, "log", None, {"diagnosticos": {"traductor": ["/no/existe/traductor"]}}) == plantilla
+assert D.traducir(d, "log", None, {"diagnosticos": {"traductor": [sys.executable, "-c", "import sys; sys.exit(3)"]}}) == plantilla
+assert D.config({"diagnosticos": {"traductor": 7, "traductor_timeout_s": "x"}})["traductor"] == ""
+assert D.config({})["traductor_timeout_s"] == 30
+
+ej = json.load(open("config.example.json"))["diagnosticos"]
+assert ej["traductor"] == "" and ej["traductor_timeout_s"] == D.DEFECTOS["traductor_timeout_s"], ej
+PY
+
+python3 - "$S.intentos" <<'PY' && ok "intentos por firma: «2.º intento · mismo fallo» cambia la recomendada (#136)" || mal "intentos por firma"
+import sys
+from pathlib import Path
+import diagnosticos as D
+
+estado = Path(sys.argv[1]); estado.mkdir(parents=True, exist_ok=True)
+def ci(error, n=7):
+    return D.diagnosticar("CI en rojo (2026-01-01T10:00:00)", n, f"t\tRun\t{error}", cfg={})
+
+d1 = ci("BudgetTest::testLimite: Failed asserting that 90 is 100 (línea 12).")
+i1 = D.registrar_intento(estado, 7, d1, vez="b1")
+assert i1["intento"] == 1 and i1["mismo"] is None, i1
+D.aplicar_intento(d1, i1)
+assert d1["cabecera"] == "" and not D.render_aviso(d1).startswith("**")
+assert D.registrar_intento(estado, 7, d1, vez="b1")["intento"] == 1      # el mismo fallo no se cuenta dos veces
+
+# 2.º fallo con la misma firma (cambian la hora y los números): mismo fallo → ya no se recomienda reintentar
+d2 = ci("BudgetTest::testLimite: Failed asserting that 91 is 100 (línea 14).")
+d2["causa"] = "CI en rojo (2026-01-02T11:30:00)"
+i2 = D.registrar_intento(estado, 7, d2, vez="b2")
+assert i2["intento"] == 2 and i2["mismo"] is True and i2["firma"] == i1["firma"], (i1, i2)
+rec_antes = next(o for o in d2["opciones"] if o["recomendada"])
+assert rec_antes["accion"] == {"tipo": "reanudar", "desde": "agente"}
+D.aplicar_intento(d2, i2)
+texto = D.render_aviso(d2)
+assert texto.splitlines()[0] == "**2.º intento · mismo fallo**", texto
+recs = [o for o in d2["opciones"] if o["recomendada"]]
+assert len(recs) == 1 and recs[0]["accion"].get("desde") != "agente" and recs[0]["accion"]["tipo"] == "agente", recs
+visible = texto.split("<details>")[0]
+assert visible.count("⭐ (recomendada)") == 1 and "Cambiar de agente ⭐" in visible, visible
+assert "2.º intento · mismo fallo" in D.seccion(d2, {})
+
+# 3.er fallo distinto
+d3 = D.diagnosticar("Pruebas fallidas: unit", 7, "", cfg={})
+i3 = D.registrar_intento(estado, 7, d3, vez="b3")
+assert i3["intento"] == 3 and i3["mismo"] is False, i3
+D.aplicar_intento(d3, i3)
+assert D.render_aviso(d3).startswith("**3.º intento · fallo distinto**")
+assert next(o for o in d3["opciones"] if o["recomendada"])["accion"].get("desde") == "agente"   # distinto: se reintenta
+
+# Otra tarea: 2.º fallo distinto
+a = D.diagnosticar("Pruebas fallidas: unit", 8, "", cfg={})
+D.registrar_intento(estado, 8, a)
+b = D.diagnosticar("PR con conflictos", 8, "", cfg={})
+ib = D.registrar_intento(estado, 8, b)
+assert ib == {"intento": 2, "mismo": False, "firma": D.firma_fallo(b)}, ib
+assert D.aplicar_intento(b, ib)["cabecera"] == "2.º intento · fallo distinto"
+assert (estado / D.INTENTOS).is_file()
+
+# Al terminar bien, la cuenta vuelve a empezar; un estado corrupto no rompe nada
+D.olvidar_intentos(estado, 7)
+assert D.registrar_intento(estado, 7, d1)["intento"] == 1
+(estado / D.INTENTOS).write_text("{roto")
+assert D.registrar_intento(estado, 9, d1)["intento"] == 1
+PY
+
 python3 - "$S.ps" <<'PY' && ok "notificación de Windows: solo si existe powershell.exe; sin él (o apagada), no se intenta y no da error" || mal "notificación de Windows"
 import os, sys, time
 from pathlib import Path

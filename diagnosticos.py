@@ -13,6 +13,11 @@ y la subida de la rama):
 Desde el móvil (#59): el dueño responde al aviso de la issue con `/opcion N` (o `/agente X`) y el coordinador aplica
 esa opción en el ciclo siguiente y contesta (`Procesador.ordenes_movil`). Cada opción lleva su `accion`.
 
+Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor (`diagnosticos.traductor`, o una función) y,
+si no responde a tiempo con una o dos frases sin palabras técnicas, usa la plantilla. `registrar_intento` guarda en
+estado/intentos.json la firma de cada fallo de una tarea y `aplicar_intento` pone la cabecera «2.º intento · mismo
+fallo» (o «fallo distinto») y, si se repite el mismo fallo, deja de recomendar reintentar con el mismo agente.
+
 Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
   codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
                       reiniciar); desaparece al reiniciar con el código al día;
@@ -42,6 +47,9 @@ DEFECTOS = {
     "espera_cuota_min": 60,       # sin hora de renovación en el aviso del CLI, se reanuda tras esta espera
     "comprobar_codigo_min": 10,   # cada cuánto `vigilar` trae origin/main del laboratorio (0 apaga ese aviso)
     "dueno": "",                  # a quién mencionar (vacío: el primero de autores_autorizados)
+    "traductor": "",              # quién redacta «Qué ha pasado» (#136): "" = la plantilla; nombre de un agente de
+                                  # `agentes` o un comando en lista (recibe la petición por la entrada estándar)
+    "traductor_timeout_s": 30,    # tiempo máximo del traductor; si se pasa, se usa la plantilla
 }
 _lock = threading.Lock()
 
@@ -70,9 +78,16 @@ def config(cfg: dict | None) -> dict:
     r = dict(DEFECTOS)
     for k in ("arreglar_solos", "notificar_windows"):
         r[k] = _bool(d.get(k, DEFECTOS[k]), DEFECTOS[k])
-    for k in ("index_lock_viejo_s", "espera_cuota_min", "comprobar_codigo_min"):
+    for k in ("index_lock_viejo_s", "espera_cuota_min", "comprobar_codigo_min", "traductor_timeout_s"):
         r[k] = _entero(d.get(k, DEFECTOS[k]), DEFECTOS[k])
     r["dueno"] = str(d.get("dueno") or "").strip().lstrip("@")
+    t = d.get("traductor")
+    if isinstance(t, str):
+        r["traductor"] = t.strip()
+    elif isinstance(t, list) and t and all(isinstance(x, str) and x for x in t):
+        r["traductor"] = list(t)
+    else:
+        r["traductor"] = ""
     return r
 
 
@@ -504,7 +519,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "El fallo puede repetirse o la corrección puede necesitar revisión.")),
         ]
     que_ha_pasado, perdido = PLANTILLAS_AVISO[caso]
-    return {"caso": caso, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
+    return {"caso": caso, "numero": n, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
             "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
             "que_ha_pasado": que_ha_pasado,
             "perdido": perdido, "si_no_haces_nada": si_no_haces_nada}
@@ -538,7 +553,9 @@ def render_aviso(diag: dict) -> str:
         if opcion["si_no"]:
             detalle.append(opcion["si_no"])
     tecnico = "\n".join(f"    {linea}" for bloque in detalle for linea in bloque.splitlines())
+    cabecera = [f"**{diag['cabecera']}**", ""] if diag.get("cabecera") else []
     return "\n".join([
+        *cabecera,
         "### Qué ha pasado", "", diag["que_ha_pasado"], "",
         "### ¿Se ha perdido algo?", "", diag["perdido"], "",
         *tabla, "", "### Si no haces nada", "", diag["si_no_haces_nada"], "",
@@ -569,8 +586,232 @@ def opciones_cortas(opciones: list[dict]) -> list[str]:
 def seccion(diag: dict, cfg: dict | None) -> str:
     """Bloque «Diagnóstico» de un comentario, con la mención al dueño."""
     quien = mencion(cfg)
-    return (f"\n**Diagnóstico: {diag['titulo']}**{(' · ' + quien) if quien else ''}\n\n{diag['explicacion']}\n\n"
+    intento = f" · {diag['cabecera']}" if diag.get("cabecera") else ""
+    return (f"\n**Diagnóstico: {diag['titulo']}{intento}**{(' · ' + quien) if quien else ''}\n\n"
+            f"{diag['explicacion']}\n\n"
             f"**Qué hacer** (árbol de soluciones):\n{arbol(diag['opciones'])}\n\n{ayuda_movil(diag['opciones'])}\n")
+
+
+# --------------------------------------------------------------------------- traductor (#136)
+
+_PROHIBIDAS_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, PALABRAS_PROHIBIDAS)) + r")\b", re.I)
+MAX_TRADUCCION = 400   # caracteres: «Qué ha pasado» es un par de frases, no un informe
+
+
+def texto_sencillo_valido(texto) -> bool:
+    """¿Vale `texto` para «Qué ha pasado»? Una o dos frases en un solo párrafo, sin Markdown de bloque ni palabras
+    técnicas prohibidas."""
+    if not isinstance(texto, str):
+        return False
+    t = texto.strip()
+    if not t or len(t) > MAX_TRADUCCION or "\n" in t or "`" in t or t.startswith(("#", "|", "-", "*", ">")):
+        return False
+    if _PROHIBIDAS_RE.search(t):
+        return False
+    if not re.search(r"[.!?…]$", t):
+        return False
+    frases = [f for f in re.split(r"(?<=[.!?…])\s+", t) if f.strip()]
+    return 1 <= len(frases) <= 2 and all(re.search(r"\w", f) for f in frases)
+
+
+def peticion_traductor(diag: dict, evidencia: str = "") -> str:
+    """Lo que recibe el traductor: el caso, la causa técnica, un extracto de la evidencia y las reglas del texto."""
+    extracto = (evidencia or "").strip()
+    if len(extracto) > 3000:
+        extracto = extracto[-3000:]
+    return "\n".join([
+        "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
+        "Responde SOLO con una o dos frases cortas en un único párrafo, sin Markdown, sin comillas ni código.",
+        "No uses estas palabras: " + ", ".join(PALABRAS_PROHIBIDAS) + ".",
+        "No digas si se ha perdido trabajo ni qué hacer: solo qué ha pasado.",
+        f"Ejemplo del tono: {diag.get('que_ha_pasado') or ''}",
+        "",
+        f"Tipo de fallo: {diag.get('caso') or 'otro'}",
+        f"Causa técnica: {diag.get('causa') or ''}",
+        f"Primer error: {diag.get('primer_error') or ''}",
+        "Evidencia (extracto):",
+        extracto,
+    ])
+
+
+def _limpiar_respuesta(salida: str) -> str:
+    t = (salida or "").strip()
+    try:
+        j = json.loads(t)
+    except ValueError:
+        j = None
+    if isinstance(j, dict) and isinstance(j.get("result"), str):   # claude -p --output-format json
+        t = j["result"].strip()
+    elif isinstance(j, str):
+        t = j.strip()
+    if len(t) >= 2 and t[0] in "\"'«“" and t[-1] in "\"'»”":
+        t = t[1:-1].strip()
+    return t
+
+
+def traductor_de_config(cfg: dict | None):
+    """Traductor configurado en `diagnosticos.traductor`, como función `peticion -> texto`, o None si no hay.
+    Un nombre de agente usa su `bin` + `args` de `agentes`; una lista es el comando tal cual. La petición va por la
+    entrada estándar y el proceso corre en una carpeta temporal vacía (PWD incluida): no puede tocar ningún proyecto."""
+    c = config(cfg)
+    t = c["traductor"]
+    if isinstance(t, list):
+        cmd = list(t)
+    elif t:
+        ag = ((cfg or {}).get("agentes") or {}).get(t)
+        if not isinstance(ag, dict) or ag.get("activo") is False:
+            return None
+        binario, args = ag.get("bin"), ag.get("args") or []
+        if isinstance(binario, str):
+            binario = [binario]
+        if not (isinstance(binario, list) and binario and isinstance(args, list)):
+            return None
+        cmd = [str(x) for x in binario + args]
+    else:
+        return None
+    limite = c["traductor_timeout_s"] or DEFECTOS["traductor_timeout_s"]
+
+    def traducir_con_comando(peticion: str) -> str:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="traductor-") as d:
+            r = subprocess.run(cmd, input=peticion, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=limite, cwd=d, env=dict(os.environ, PWD=d))
+        if r.returncode != 0:
+            raise RuntimeError(f"traductor salió con {r.returncode}")
+        return r.stdout
+    return traducir_con_comando
+
+
+def traducir(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> str:
+    """Texto de «Qué ha pasado»: el del traductor si devuelve una o dos frases válidas a tiempo; si no (sin
+    traductor, error, tiempo agotado o texto que no vale), la plantilla del caso. Nunca lanza excepciones.
+    `traductor`: función `peticion -> texto` (sin ella, la de `diagnosticos.traductor` del config)."""
+    plantilla = diag.get("que_ha_pasado") or PLANTILLAS_AVISO.get(diag.get("caso") or "otro", PLANTILLAS_AVISO["otro"])[0]
+    try:
+        if traductor is None:
+            traductor = traductor_de_config(cfg)
+        if traductor is None or not callable(traductor):
+            return plantilla
+        limite = config(cfg)["traductor_timeout_s"] or DEFECTOS["traductor_timeout_s"]
+        peticion = peticion_traductor(diag, evidencia)
+        resultado: dict = {}
+
+        def correr() -> None:
+            try:
+                resultado["texto"] = traductor(peticion)
+            except BaseException:  # el hilo nunca debe propagar nada
+                resultado["error"] = True
+        hilo = threading.Thread(target=correr, daemon=True)
+        hilo.start()
+        hilo.join(limite)
+        if hilo.is_alive() or "texto" not in resultado:
+            return plantilla
+        texto = _limpiar_respuesta(resultado["texto"]) if isinstance(resultado["texto"], str) else None
+        return texto if texto_sencillo_valido(texto) else plantilla
+    except Exception:
+        return plantilla
+
+
+def con_traduccion(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> dict:
+    """Pone en `diag["que_ha_pasado"]` el texto de `traducir` y anota en `diag["traducido"]` si vino del traductor."""
+    plantilla = diag.get("que_ha_pasado") or ""
+    texto = traducir(diag, evidencia, traductor, cfg)
+    diag["traducido"] = bool(texto) and texto != plantilla
+    diag["que_ha_pasado"] = texto
+    return diag
+
+
+# --------------------------------------------------------------------------- intentos por firma (#136)
+
+INTENTOS = "intentos.json"   # estado/intentos.json: fallos de cada tarea, con su firma, mientras no termine bien
+
+
+def _normalizar(texto: str) -> str:
+    t = re.sub(r"\(?\d{4}-\d\d-\d\d[T ][\d:.]+Z?\)?", " ", str(texto or ""))   # marcas de tiempo
+    t = re.sub(r"\b[0-9a-f]{7,40}\b", "#", t, flags=re.I)                   # SHA y similares
+    t = re.sub(r"\d+", "#", t)                                              # números de línea, PID, rondas…
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+
+def firma_fallo(diag: dict) -> str:
+    """Firma de un fallo: caso + causa normalizada + detalle (sin horas, SHA ni números que cambian entre intentos)."""
+    return huella(diag.get("caso") or "otro", _normalizar(diag.get("causa") or ""),
+                  _normalizar(diag.get("detalle") or diag.get("primer_error") or ""))
+
+
+def registrar_intento(estado: Path, numero: int, diag: dict, vez: str | None = None) -> dict:
+    """Anota un fallo de la tarea `numero` y devuelve {"intento": N, "mismo": True|False|None, "firma": …}.
+    `mismo` compara con el fallo anterior (None en el primero). `vez` identifica este fallo (p. ej. la hora del
+    Bloqueo): si coincide con el último anotado, no se cuenta otra vez y se devuelve lo ya registrado."""
+    firma = firma_fallo(diag)
+    with _lock:
+        d = _leer(Path(estado) / INTENTOS)
+        tarea = d.get(str(numero))
+        fallos = tarea.get("fallos") if isinstance(tarea, dict) else None
+        fallos = [f for f in fallos if isinstance(f, dict)] if isinstance(fallos, list) else []
+        if vez is not None and fallos and fallos[-1].get("vez") == vez:
+            ultimo = fallos[-1]
+            previo = fallos[-2].get("firma") if len(fallos) > 1 else None
+            return {"intento": len(fallos), "mismo": None if previo is None else previo == ultimo.get("firma"),
+                    "firma": ultimo.get("firma")}
+        previo = fallos[-1].get("firma") if fallos else None
+        fallos.append({"firma": firma, "caso": diag.get("caso") or "otro", "vez": vez,
+                       "cuando": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        d[str(numero)] = {"fallos": fallos[-20:], "total": len(fallos)}
+        _escribir(Path(estado) / INTENTOS, d)
+    return {"intento": len(fallos), "mismo": None if previo is None else previo == firma, "firma": firma}
+
+
+def olvidar_intentos(estado: Path, numero: int) -> None:
+    """La tarea terminó bien (o se rehace desde cero): su cuenta de intentos vuelve a empezar."""
+    with _lock:
+        d = _leer(Path(estado) / INTENTOS)
+        if d.pop(str(numero), None) is not None:
+            _escribir(Path(estado) / INTENTOS, d)
+
+
+def cabecera_intento(info: dict | None) -> str:
+    """«2.º intento · mismo fallo» / «3.º intento · fallo distinto»; vacío en el primer intento."""
+    if not info or not isinstance(info.get("intento"), int) or info["intento"] < 2 or info.get("mismo") is None:
+        return ""
+    return f"{info['intento']}.º intento · {'mismo fallo' if info['mismo'] else 'fallo distinto'}"
+
+
+def _reintenta_mismo_agente(o: dict) -> bool:
+    a = o.get("accion") or {}
+    return a.get("tipo") == "reanudar" and a.get("desde") == "agente"
+
+
+def aplicar_intento(diag: dict, info: dict | None) -> dict:
+    """Añade la cabecera del intento al diagnóstico y, si el fallo se repite igual, deja de recomendar reintentar
+    con el mismo agente: la recomendada pasa a «Cambiar de agente» (se añade al final si no estaba)."""
+    diag["intento"] = dict(info or {})
+    diag["cabecera"] = cabecera_intento(info)
+    if not (info and info.get("mismo") and (info.get("intento") or 0) >= 2):
+        return diag
+    opciones = diag.get("opciones") or []
+    rec = next((o for o in opciones if o.get("recomendada")), None)
+    if rec is None or not _reintenta_mismo_agente(rec):
+        return diag
+    rec["recomendada"] = False
+    rec["si_no"] = f"ya falló {info['intento']} veces seguidas en lo mismo: mejor otra opción"
+    otro = next((o for o in opciones if (o.get("accion") or {}).get("tipo") == "agente"), None)
+    if otro is None:
+        n = diag.get("numero")
+        otro = _op("Cambiar de agente", "Cambia el agente de la tarjeta (panel, `agente N <otro>` o `/agente <otro>` "
+                   "en la issue) y `reanudar N --desde agente`." if n is None else
+                   f"Cambia el agente de la tarjeta (panel, `agente {n} <otro>` o `/agente <otro>` en la issue) y "
+                   f"`reanudar {n} --desde agente`.", accion=AGENTE,
+                   aviso=("Encarga la tarea a otro asistente, porque este ha fallado igual más de una vez.",
+                          "Elegir otro asistente y gastar parte de su uso disponible.",
+                          "El nuevo asistente puede tardar en retomar el trabajo."))
+        if len(opciones) >= len(LETRAS):
+            return diag
+        opciones.append(otro)
+        diag["opciones"] = opciones
+    otro["recomendada"] = True
+    otro["si_no"] = otro.get("si_no") or "si el otro agente también falla, revisa tú el fallo"
+    return diag
 
 
 # --------------------------------------------------------------------------- responder desde el móvil (#59)
