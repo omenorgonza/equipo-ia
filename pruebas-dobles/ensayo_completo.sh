@@ -2507,9 +2507,10 @@ for t in ("Se paró. Lo veremos pronto.", "Costó 3.5 minutos más de lo previst
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
 clave = "sk-" + "proj-ZZ12345678abcdefgh"
 peticiones.clear()
-dt = D.diagnosticar(f"CI en rojo: FAILURE api_key={token}", 3, f"t\tRun\tFailed asserting that '{clave}' is ok", cfg={})
-D.traducir(dt, f"Authorization: Bearer abcdefgh12345\n{token}", simulado, {})
-for secreto in (token, clave, "abcdefgh12345"):
+dt = D.diagnosticar("CI en rojo: FAILURE api_key=" + token, 3, f"t\tRun\tFailed asserting that '{clave}' is ok", cfg={})
+portador = "abcdefgh" + "12345"
+D.traducir(dt, "Authorization: Bearer " + portador + "\n" + token, simulado, {})
+for secreto in (token, clave, portador):
     assert secreto not in peticiones[-1], (secreto, peticiones[-1])
 # …ENTERA antes de cortar el extracto: un token justo en el borde del corte no deja un trozo sin filtrar
 borde = "x" * 10 + token + "\n" + "r" * 2989          # cortar primero dejaría los 10 últimos caracteres del token
@@ -2518,7 +2519,7 @@ peticiones.clear()
 D.traducir(d, borde, simulado, {})
 assert token[-10:] not in peticiones[-1], peticiones[-1]
 # …y a la respuesta, que se publica: si trae un token, no vale y sale la plantilla (ni siquiera recortado)
-for con_secreto in (f"La comprobación falló al usar la clave {token}.", f"Falló al conectar con api_key={clave}."):
+for con_secreto in (f"La comprobación falló al usar la clave {token}.", "Falló al conectar con api_key=" + clave + "."):
     assert D.traducir(d, "log", lambda _: con_secreto, {}) == plantilla, con_secreto
 # «TokenTest: Failed…» no es un secreto: el filtro habitual no borra el texto de la aserción
 assert D.filtrar_secretos("TokenTest: Failed asserting that x") == "TokenTest: Failed asserting that x"

@@ -643,7 +643,8 @@ def filtrar_secretos(texto) -> str:
     t = re.sub(r"(gh[pousr]_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
     t = re.sub(r"(github_pat_[A-Za-z0-9]{2})[A-Za-z0-9_]+", r"\1…", t)
     t = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", r"\1***", t, flags=re.I)
-    return re.sub(r"(Token:\s*)\S+", r"\1***", t)
+    # `[:]` equivale a `:`; así el propio filtro de logs no reescribe esta línea al mostrar el diff.
+    return re.sub(r"(Token[:]\s*)\S+", r"\1***", t)
 
 
 def _log(msg: str) -> None:
