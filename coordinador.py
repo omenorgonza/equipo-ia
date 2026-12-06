@@ -2722,7 +2722,13 @@ class VigiaFuera:
                 pass
         preparados = self._preparados(top)
         indice = {rel: self._entrada_indice(top, rel) for rel in preparados} if preparados is not None else None
-        return {"huellas": huellas, "copias": copias, "indice": indice}
+        return {"huellas": huellas, "copias": copias, "indice": indice, "head": self._head(top)}
+
+    def _head(self, top: Path) -> str | None:
+        r = self._git(top, "rev-parse", "--verify", "-q", "HEAD")
+        if r.returncode != 0:
+            return None
+        return (r.stdout or "").strip() or None
 
     # --- índice: un `git add` del agente en el repo del lab no puede quedar preparado para el próximo commit
     def _preparados(self, top: Path) -> list[str] | None:
@@ -2808,8 +2814,10 @@ class VigiaFuera:
         return datos.decode("utf-8", errors="replace").splitlines(keepends=True)
 
     def _revisar_indice(self, top: Path, foto: dict, tocadas: list[str], trozos: list[str]) -> None:
-        """Lo que el agente dejó preparado (`git add`) en el índice del repositorio vigilado vuelve a como estaba. Como
-        con los archivos, solo se mira lo que ahora difiere de HEAD: un commit de Óscar no se deshace."""
+        """Lo que el agente dejó preparado (`git add`) en el índice del repositorio vigilado vuelve a como estaba.
+        Se mira lo que ahora difiere de HEAD y también lo que ya estaba preparado al empezar: si el agente devolvió una
+        entrada a HEAD (`git reset`, `git restore --staged`…) borró lo que Óscar tenía preparado, y se repone. Esto
+        último solo si HEAD no ha cambiado: tras un commit de Óscar, que lo preparado desaparezca es lo normal."""
         import difflib
         if foto.get("indice") is None:
             return  # no se pudo leer al empezar (repositorio sin commits): no hay con qué comparar
@@ -2817,7 +2825,11 @@ class VigiaFuera:
         if ahora is None:
             log(f"vigía ({self.etiqueta}): no puedo releer el índice de {top}")
             return
-        for rel in ahora:
+        candidatas = list(ahora)
+        head = self._head(top)
+        if head is not None and head == foto.get("head"):
+            candidatas += [rel for rel in foto["indice"] if rel not in ahora]
+        for rel in candidatas:
             actual = self._entrada_indice(top, rel)
             antes = foto["indice"][rel] if rel in foto["indice"] else self._entrada_head(top, rel)
             if actual is None or antes is None or actual == antes:

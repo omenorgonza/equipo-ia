@@ -5168,6 +5168,27 @@ assert Path("coordinador.py").read_bytes() == coord, "coordinador.py no restaura
 assert git("diff", "--cached", "--name-only").stdout.strip() == "", git("diff", "--cached").stdout[-2000:]
 assert any("índice" in t for t in tocadas), tocadas
 assert "+# del agente" in diff.read_text(encoding="utf-8")
+# índice: Óscar tenía preparada una edición de coordinador.py y el agente deja la entrada igual que HEAD (git reset),
+# sin tocar el archivo: el vigía lo detecta y repone lo preparado
+Path("coordinador.py").write_bytes(coord + b"# preparado por Oscar\n"); assert git("add", "coordinador.py").returncode == 0
+preparado = git("ls-files", "--stage", "--", "coordinador.py").stdout
+v = C.VigiaFuera(cfg, wt, "issue-0-reset")
+assert git("reset", "-q", "--", "coordinador.py").returncode == 0
+assert git("diff", "--cached", "--name-only").stdout.strip() == ""
+tocadas, diff = v.revisar()
+assert any("índice" in t for t in tocadas), tocadas
+assert git("ls-files", "--stage", "--", "coordinador.py").stdout == preparado, "lo preparado por Óscar no se repuso"
+assert Path("coordinador.py").read_bytes() == coord + b"# preparado por Oscar\n"
+assert "# preparado por Oscar" in diff.read_text(encoding="utf-8")
+# tras un commit (HEAD cambia) que lo preparado desaparezca es normal: no se deshace
+v = C.VigiaFuera(cfg, wt, "issue-0-commit")
+head = git("rev-parse", "HEAD").stdout.strip()
+assert git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "commit de Oscar").returncode == 0
+assert v.revisar() == ([], None)
+# se deshace el commit sin tocar otros cambios del lab simulado
+assert git("reset", "-q", "--soft", head).returncode == 0 and git("reset", "-q", "--", "coordinador.py").returncode == 0
+Path("coordinador.py").write_bytes(coord)
+assert git("diff", "--cached", "--name-only").stdout.strip() == "" and git("rev-parse", "HEAD").stdout.strip() == head
 # enlaces: docs/ versionado pasa a ser un enlace a otra carpeta con su propio README.md
 ajeno = Path(os.environ["VIGIA_AJENO"]); (ajeno / "README.md").write_text("propio del destino\n")
 docs = sorted(p for p in Path("docs").glob("*.md"))
