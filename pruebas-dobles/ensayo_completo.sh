@@ -5374,5 +5374,17 @@ python3 -m compileall -q "$ORIG" -x 'proyectos|pruebas-dobles/__pycache__' > /de
 
 pkill -f fake_ollama.py 2>/dev/null || true
 echo
+# Los agentes heredan PWD del coordinador (el lab): OpenCode toma PWD como carpeta de trabajo y escribía en el lab.
+# Al lanzar en otra carpeta, PWD tiene que ser esa carpeta (ejecutar y ejecutar_en_directo).
+mkdir -p "$S.pwd" && if (cd "$S/lab" && PWD="$S/lab" python3 - "$S.pwd" <<'PY'
+import sys, pathlib, coordinador as C
+d = pathlib.Path(sys.argv[1])
+r = C.ejecutar(["sh", "-c", 'printf %s "$PWD"'], cwd=d)
+assert r.stdout == str(d.resolve()), r.stdout
+crudo = []
+r2 = C.ejecutar_en_directo(["sh", "-c", 'echo "$PWD"'], cwd=d, al_crudo=lambda f, l: crudo.append(l or ""))
+assert str(d.resolve()) in ((r2.stdout or "") + "".join(crudo)), (r2.stdout, crudo)
+PY
+); then ok "los agentes se lanzan con PWD = su carpeta (OpenCode no escribe en el lab)"; else mal "PWD del agente"; fi
 if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO: $FALLOS fallo(s)"; exit 1; fi
 echo "RESULTADO: todo en verde"
