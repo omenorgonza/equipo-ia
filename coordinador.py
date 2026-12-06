@@ -144,7 +144,7 @@ def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-AVISO_PAUSA = "**Tarea en pausa"  # inicio del aviso de Bloqueo en la issue (#59: la pausa se marca por id, no por texto)
+AVISO_PAUSA = "**Tarea en pausa"  # resumen de los detalles del aviso de Bloqueo (#59: la pausa se marca por id, no por texto)
 
 
 def _paginas_json(out: str | None) -> list:
@@ -4128,22 +4128,57 @@ class Procesador:
             log(f"#{numero}: no pude guardar las opciones del diagnóstico ({_corto(str(e), 160)})")
         try:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
-            if D.ya_avisado(ESTADO, clave, h):  # misma causa que el último aviso: no se repite el comentario
-                log(f"#{numero}: misma causa que el aviso anterior; no repito el comentario")
+            # #137: cada intento se avisa; solo se calla el MISMO fallo procesado otra vez sin un intento nuevo
+            # (`ya_avisado` mira también el registro de intentos de #136)
+            if D.ya_avisado(ESTADO, clave, h):
+                log(f"#{numero}: este mismo fallo ya está avisado en la issue (sin un intento nuevo); no repito el comentario")
                 self._marcar_corte(numero)
                 return
-            aviso = (f"{AVISO_PAUSA} — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
-                     f"- Recuperación: {b.recuperacion}\n- Evidencia local: `{ev}`\n"
-                     + (f"- Cambios conservados en: `{wt}`\n" if wt else "")
-                     + D.seccion(diag, self.cfg)
-                     + (f"\nHistorial de intentos:\n{publicable(b.historial)}\n" if b.historial else ""))
+            aviso = self._aviso_pausa(diag, b, ev, wt)
             self.gh.comentar(numero, aviso)
             D.recordar(ESTADO, clave, h)
             self._marcar_corte(numero, aviso)
             rec = next((o for o in diag["opciones"] if o.get("recomendada")), diag["opciones"][0])
-            D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}", f"Recomendado: {rec['titulo']}", self.cfg)
+            pasado = " ".join(str(diag.get("que_ha_pasado") or "").split())
+            D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}"
+                        + (f" ({diag['cabecera']})" if diag.get("cabecera") else ""),
+                        (f"{pasado} " if pasado else "") + f"Recomendado: {rec['titulo']}", self.cfg)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
+
+    def _aviso_pausa(self, diag: dict, b: Bloqueo, ev, wt) -> str:
+        """Comentario de pausa en la issue (#137). Arriba, en lenguaje sencillo: «Qué ha pasado» (del traductor o la
+        plantilla, con «N.º intento · mismo fallo / fallo distinto» si no es el primero), «¿Se ha perdido algo?», las
+        opciones con coste y riesgo, qué pasa si no se hace nada y cómo elegir desde el móvil. Todo lo técnico (causa,
+        recuperación, evidencia, worktree, árbol de soluciones e historial) va dentro de <details>. Lo que viene del
+        fallo o de un agente pasa por `publicable` (sin secretos, menciones ni enlaces a issues)."""
+        def celda(x) -> str:
+            return " ".join(publicable(x or "").split()).replace("|", r"\|")
+        opciones = diag["opciones"]
+        cab = diag.get("cabecera") or ""
+        pasado = " ".join(publicable(diag.get("que_ha_pasado") or "").split())
+        tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
+        for letra, o in zip(D.LETRAS, opciones):
+            marca = " ⭐ (recomendada)" if o.get("recomendada") else ""
+            tabla.append(f"| {letra}. {celda(o.get('titulo'))}{marca} | {celda(o.get('hace') or '—')} | "
+                         f"{celda(o.get('cuesta') or '—')} | {celda(o.get('riesgo') or '—')} |")
+        quien = D.mencion(self.cfg)
+        tecnico = [f"**Diagnóstico: {diag['titulo']}**" + (f" · {quien}" if quien else ""), "",
+                   f"- Causa: {publicable(b.causa)}", f"- Recuperación: {publicable(b.recuperacion)}",
+                   f"- Evidencia local: `{ev}`"]
+        if wt:
+            tecnico.append(f"- Cambios conservados en: `{wt}`")
+        tecnico += ["", diag["explicacion"], "", "**Qué hacer** (árbol de soluciones):", D.arbol(opciones)]
+        if b.historial:
+            tecnico += ["", "Historial de intentos:", publicable(b.historial)]
+        return "\n".join([
+            "### Qué ha pasado" + (f" · {cab}" if cab else ""), "", pasado, "",
+            "### ¿Se ha perdido algo?", "", diag.get("perdido") or "", "",
+            *tabla, "",
+            "### Si no haces nada", "", diag.get("si_no_haces_nada") or "", "",
+            D.ayuda_movil(opciones), "",
+            "<details>", f"<summary>{AVISO_PAUSA.strip('*')} — detalles técnicos</summary>", "",
+            *tecnico, "", "</details>", ""])
 
     @staticmethod
     def _texto_evidencia(b: Bloqueo) -> str:

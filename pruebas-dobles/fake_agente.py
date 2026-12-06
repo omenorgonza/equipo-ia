@@ -19,6 +19,24 @@ if a[:1] == ["models"]:  # `opencode models`: catálogo de OpenCode (FAKE_OPENCO
         print("Error: failed to start server on port 4096", file=sys.stderr)
         sys.exit(1)
     sys.exit(0)
+if a[:1] == ["run"] and "--file" not in a and len(a) > 1 and a[-1].startswith("Explica en español"):
+    # Traductor de avisos (#136/#137): `opencode run [--standalone] --model M <petición>`, con la petición como último
+    # argumento. Devuelve una frase fija (FAKE_TRADUCTOR_FRASE) y anota cada petición en FAKE_TRADUCTOR_LOG.
+    # FAKE_TRADUCTOR_MODO: falla (sale con error) o tecnico (texto con palabras prohibidas) → el aviso usa la plantilla.
+    if os.environ.get("FAKE_TRADUCTOR_LOG"):
+        with open(os.environ["FAKE_TRADUCTOR_LOG"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({"modelo": a[a.index("--model") + 1] if "--model" in a[:-1] else None,
+                                "cwd": os.getcwd(), "peticion": a[-1]}, ensure_ascii=False) + "\n")
+    modo_tr = os.environ.get("FAKE_TRADUCTOR_MODO", "ok")
+    if modo_tr == "falla":
+        print("Error: el modelo no responde", file=sys.stderr)
+        sys.exit(1)
+    if modo_tr == "tecnico":
+        print("El merge falló en la rama por un index.lock del worktree.")
+        sys.exit(0)
+    print(os.environ.get("FAKE_TRADUCTOR_FRASE",
+                         "El equipo paró la tarea porque una comprobación automática dio un resultado distinto al esperado."))
+    sys.exit(0)
 
 
 def raiz_git() -> Path:
