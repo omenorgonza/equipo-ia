@@ -2524,6 +2524,8 @@ D.con_traduccion(dp, dp["evidencia"], simulado, {})
 assert "QkFTRTY0Y3VlcnBvZGVsYWNsYXZlcHJpdmFkYQ" not in dp["evidencia"] and "MIIEv" not in peticiones[-1], peticiones[-1]
 # …y también si el log llega ya recortado sin la cabecera de la clave
 assert "MIIEv" not in D.redactar(log_pem[log_pem.index("MIIEv020"):])
+pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBGVzZWNyZXRvcGdw\n-----END PGP PRIVATE KEY BLOCK-----"
+assert "lQOYBGVzZWNyZXRvcGdw" not in D.redactar(pgp) and "lQOYBGVzZWNyZXRvcGdw" not in D.redactar(pgp[pgp.index("lQOY"):])
 # La respuesta del traductor se publica: si trae una credencial, no vale y sale la plantilla
 for con_secreto in (f"La comprobación falló al usar la clave {token}.",
                     "La comprobación falló con la clave Xk29dLq83Zm1Pw7Rt5Yb.",

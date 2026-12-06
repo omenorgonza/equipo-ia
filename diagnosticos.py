@@ -640,12 +640,13 @@ def redactar(texto) -> str:
     """Quita credenciales de un texto antes de que salga del equipo (al traductor, que puede ser un proveedor
     remoto). Mismos patrones que `coordinador.redactar` más los genéricos (password=, secret:, usuario:clave@…)."""
     t = str(texto or "")
-    t = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", "[clave privada]",
-               t, flags=re.S)
+    # (también las de PGP: «-----BEGIN PGP PRIVATE KEY BLOCK-----»)
+    t = re.sub(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)",
+               "[clave privada]", t, flags=re.S)
     # Final de una clave cuya cabecera quedó fuera (log ya recortado): fuera también las líneas Base64 de antes
     if "-----END " in t:
-        t = re.sub(r"(?:^[ \t]*[A-Za-z0-9+/=]+[ \t]*\r?\n)*[^\n]*-----END [A-Z ]*PRIVATE KEY-----", "[clave privada]",
-                   t, flags=re.M)
+        t = re.sub(r"(?:^[ \t]*[A-Za-z0-9+/=]+[ \t]*\r?\n)*[^\n]*-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----",
+                   "[clave privada]", t, flags=re.M)
     t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
     t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
     t = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}", "eyJ…", t)
