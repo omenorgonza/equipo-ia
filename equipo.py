@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Equipo IA multiproyecto: un solo equipo instalado, varios proyectos configurados.
+"""Gestión multiproyecto: un solo equipo instalado, varios proyectos configurados.
 
   python3 equipo.py proyectos                       Lista los proyectos y si su coordinador está en marcha
   python3 equipo.py panel [--puerto 8765]           Panel web local (http://127.0.0.1:8765)
@@ -36,6 +36,7 @@ import tablero_lib as T  # noqa: E402
 os.environ.pop("EQUIPO_IA_PROYECTO", None)
 import coordinador as C  # noqa: E402  (sin proyecto: solo utilidades)
 
+CLAVES_COMPARTIDAS = (*C.CLAVES_COMPARTIDAS, "nombre_equipo")
 NOMBRE_OK = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 REPO_OK = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 NUESTROS_WORKFLOWS = ("tablero-pr.yml", "tablero-issue.yml", "mantenimiento.yml", "despliegue.yml", "aviso-critico.yml")
@@ -53,7 +54,7 @@ def equipo_cfg() -> dict:
     if EQUIPO_JSON.exists():
         return json.loads(EQUIPO_JSON.read_text(encoding="utf-8"))
     base = json.loads((LAB / "config.example.json").read_text(encoding="utf-8"))
-    return {k: v for k, v in base.items() if k in C.CLAVES_COMPARTIDAS}
+    return {k: v for k, v in base.items() if k in CLAVES_COMPARTIDAS}
 
 
 def gh_bin() -> list[str]:
@@ -338,7 +339,8 @@ jobs:
 
 
 def andamiaje(clon: Path, nombre: str, stack: str, descripcion: str, url_tablero: str) -> None:
-    (clon / "README.md").write_text(f"# {nombre}\n\n{descripcion}\n\n> Proyecto gestionado por el Equipo IA. "
+    nombre_equipo = C.nombre_equipo(equipo_cfg())
+    (clon / "README.md").write_text(f"# {nombre}\n\n{descripcion}\n\n> Proyecto gestionado por {nombre_equipo}. "
                                     f"Tablero: {url_tablero}\n", encoding="utf-8")
     (clon / ".gitignore").write_text("__pycache__/\n*.pyc\n.env\nnode_modules/\nvendor/\n", encoding="utf-8")
     (clon / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
@@ -501,13 +503,14 @@ def instalar_en_repo(repo: str, clon: Path, tablero: dict, checks: list[str], wo
         if not directo:
             git("checkout", rama_def, cwd=clon, comprobar=False)
         return None
-    git("commit", "-m", "Equipo IA: tablero, mantenimiento programado, Done/PRO y Dependabot", cwd=clon)
+    nombre_equipo = C.nombre_equipo(equipo_cfg())
+    git("commit", "-m", f"{nombre_equipo}: tablero, mantenimiento programado, Done/PRO y Dependabot", cwd=clon)
     if directo:
         git("push", "-u", "origin", "HEAD", cwd=clon)
         log(f"{repo}: instalación subida a {git('rev-parse', '--abbrev-ref', 'HEAD', cwd=clon)}")
         return None
     git("push", "-f", "-u", "origin", "equipo-ia/instalacion", cwd=clon)
-    cuerpo = ("Instala el **Equipo IA** en este repositorio. No cambia código de la aplicación.\n\n"
+    cuerpo = (f"Instala **{nombre_equipo}** en este repositorio. No cambia código de la aplicación.\n\n"
               "- `.equipo-ia/`: mantenimiento semanal, sincronización Done/PRO y aviso crítico.\n"
               "- `.github/workflows/`: tablero-pr, tablero-issue, mantenimiento, despliegue (simulado) y aviso-critico.\n"
               "- `.github/ISSUE_TEMPLATE/tarea-agente.yml` y `dependabot.yml` (si no existía).\n\n"
@@ -519,7 +522,7 @@ def instalar_en_repo(repo: str, clon: Path, tablero: dict, checks: list[str], wo
         url = existente[0]["url"]
     else:
         url = gh("pr", "create", "--repo", repo, "--head", "equipo-ia/instalacion", "--base", rama_def,
-                 "--title", "Equipo IA: instalación del tablero y el mantenimiento", "--body-file", "-",
+                 "--title", f"{nombre_equipo}: instalación del tablero y el mantenimiento", "--body-file", "-",
                  stdin_text=cuerpo).strip()
     git("checkout", rama_def, cwd=clon, comprobar=False)
     log(f"{repo}: PR de instalación {url}")
@@ -627,8 +630,9 @@ def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None 
     """Propone los estándares en el repositorio principal desde su rama por defecto."""
     meta, elegidas, variables = cargar_perfil(plantilla, opciones or [])
     estandares, raiz_perfil = archivos_perfil(plantilla, variables)
-    repo = cfg_proyecto(nombre)["repo"]
-    titulo = f"Equipo IA: estándares de desarrollo ({plantilla.name})"
+    cfg = cfg_proyecto(nombre)
+    repo = cfg["repo"]
+    titulo = f"{C.nombre_equipo(cfg)}: estándares de desarrollo ({plantilla.name})"
     rama = f"equipo-ia/estandares-{plantilla.name}"
     with tempfile.TemporaryDirectory(prefix="equipo-ia-estandares-") as temporal:
         raiz = Path(temporal)
@@ -750,7 +754,7 @@ def crear_proyecto(nombre: str, repos: list[str], crear_repos: bool, stack: str,
     log("Creando el tablero del proyecto")
     plantilla = plantilla_tablero()
     log(f"Plantilla del tablero: {plantilla}" if plantilla else "Sin plantilla: habrá que crear las vistas a mano")
-    r = script(nombre, "tablero.py", "crear", "--titulo", f"Equipo IA · {nombre}",
+    r = script(nombre, "tablero.py", "crear", "--titulo", f"{C.nombre_equipo(ecfg)} · {nombre}",
                *(["--plantilla", plantilla] if plantilla else []), capturar=True)
     if r.returncode != 0:
         raise RuntimeError("tablero.py crear: " + (r.stderr or r.stdout)[-500:])
@@ -862,9 +866,9 @@ def migrar(nombre: str = "ensayo") -> None:
     if (pd / "config.json").exists():
         sys.exit(f"Ya existe proyectos/{nombre}.")
     cfg = json.loads(viejo.read_text(encoding="utf-8"))
-    compartido = {k: v for k, v in cfg.items() if k in C.CLAVES_COMPARTIDAS}
+    compartido = {k: v for k, v in cfg.items() if k in CLAVES_COMPARTIDAS}
     compartido["pruebas_comunes"] = {}
-    propio = {k: v for k, v in cfg.items() if k not in C.CLAVES_COMPARTIDAS}
+    propio = {k: v for k, v in cfg.items() if k not in CLAVES_COMPARTIDAS}
     propio.setdefault("repos", [propio.get("repo")])
     propio.setdefault("color", color_por_defecto(nombre))
     pd.mkdir(parents=True, exist_ok=True)
