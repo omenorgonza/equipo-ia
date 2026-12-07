@@ -208,8 +208,11 @@ Desde el móvil, responde al aviso de la issue con `/opcion N`: [Responder desde
 No hace falta preguntar por el chat: el equipo **avisa solo**. Cuando una tarea se pausa, el coordinador comenta en
 la issue (mencionando al dueño, el primero de `autores_autorizados` o `diagnosticos.dueno`) con:
 
-- la **causa en lenguaje claro** (por ejemplo, la primera línea del log de la CI que falla);
-- un **árbol de soluciones**: A, B, C… con la recomendada marcada con ⭐ y, en cada una, a dónde ir si no funciona.
+- **qué ha pasado** en lenguaje sencillo y **si se ha perdido algo**;
+- una **tabla de opciones** A, B, C… con qué hace cada una, cuánto cuesta y su riesgo, con la recomendada marcada
+  con ⭐, y qué pasa **si no haces nada**;
+- plegados al final, los **detalles técnicos** (causa exacta, log y árbol de soluciones con a dónde ir si una opción
+  no funciona). Ejemplo completo y cómo leerlo: [Cómo leer el aviso](#cómo-leer-el-aviso).
 
 El mismo comentario **no se repite** mientras la causa no cambie (una tarea que vuelve a pausarse por lo mismo solo
 actualiza el campo Bloqueo). El panel muestra el diagnóstico y las opciones junto a cada tarjeta bloqueada y, en
@@ -255,12 +258,122 @@ Ajustes en el `config.json` del proyecto (todos opcionales):
   "index_lock_viejo_s": 120,     // edad mínima para retirar un index.lock (y sin ningún git en su worktree)
   "espera_cuota_min": 60,        // reanudación sin cuota si el CLI no dice la hora
   "comprobar_codigo_min": 10,    // cada cuánto se mira origin/main (0 apaga el aviso de código sin cargar)
-  "dueno": ""                    // a quién mencionar (vacío: el primero de autores_autorizados)
+  "dueno": "",                   // a quién mencionar (vacío: el primero de autores_autorizados)
+  "traductor": "",               // quién redacta «Qué ha pasado»: vacío = la plantilla; o un agente LOCAL de «agentes»
+  "traductor_timeout_s": 30      // segundos máximos del traductor; si se pasa o su texto no vale, la plantilla
 }
+```
+
+**El traductor** (`traductor`, `traductor_timeout_s`): redacta el «Qué ha pasado» del aviso a partir de la causa y un
+extracto del log. Solo admite un agente activo de `agentes` con proveedor `ollama` (p. ej. gpt-oss o Gemma). El
+equipo **no comprueba dónde corre ese Ollama**: el extracto filtrado va a la dirección que tenga configurada. Si
+apunta a tu PC, los logs no salen de él; si apunta a un servidor de la red o de internet, el extracto se envía allí,
+así que usa solo un Ollama en el que confíes. El traductor se lanza desde una carpeta temporal vacía para que no
+arranque dentro de un proyecto, pero eso **no lo aísla**: el proceso conserva los permisos de tu usuario y podría
+leer otros archivos si el programa lo intentara. Un agente
+de la nube (`claude`, `codex`), uno desactivado, uno que no existe o uno sin `bin`/`modelo` se ignora con un aviso en
+el log y se usa la plantilla. Si tarda más de `traductor_timeout_s` segundos o su respuesta no vale (más de dos
+frases, Markdown, enlaces, menciones o palabras técnicas como «CI», «git» o «rama»), también se usa la plantilla. La
+petición y la respuesta pasan por el filtro de secretos. Por ejemplo, con un agente `gemma` de proveedor `ollama`
+definido en `agentes`:
+
+```jsonc
+"diagnosticos": { "traductor": "gemma", "traductor_timeout_s": 30 }
 ```
 
 Los avisos vigentes están en `proyectos/<p>/estado/avisos.json` y las huellas de los comentarios ya publicados en
 `estado/diagnosticos.json` (bórralo para que el equipo vuelva a avisar de todo).
+
+### Cómo leer el aviso
+
+El comentario «Tarea en pausa» empieza por lo que necesitas para decidir, en lenguaje sencillo, y deja lo técnico
+plegado al final. Ejemplo completo (una CI en rojo que vuelve a fallar igual tras reintentar con el agente), tal
+como queda escrito en la issue:
+
+```markdown
+### Qué ha pasado · 2.º intento · mismo fallo
+
+Una comprobación del proyecto falló después de enviar los cambios.
+
+### ¿Se ha perdido algo?
+
+Los cambios enviados siguen guardados.
+
+| Opción | Qué hace | Cuesta | Riesgo |
+| --- | --- | --- | --- |
+| A. Reintentar con el agente | Pide al asistente que intente resolver el fallo. | Una nueva intervención del asistente. | El fallo puede repetirse o la corrección puede necesitar revisión. |
+| B. Corregir tú la línea | Tú corriges el fallo y pides que se vuelva a comprobar. | Tiempo para revisar y corregir el cambio. | La corrección puede causar otro fallo. |
+| C. Relanzar la CI | Vuelve a ejecutar las comprobaciones. | Una espera mientras se ejecutan. | Si el fallo es del cambio, volverá a aparecer. |
+| D. Cambiar de agente ⭐ (recomendada) | Encarga la tarea a otro asistente, porque este ha fallado igual más de una vez. | Elegir otro asistente y gastar parte de su uso disponible. | El nuevo asistente puede tardar en retomar el trabajo. |
+
+### Si no haces nada
+
+La tarea seguirá en pausa hasta que alguien la reanude.
+
+📱 **Desde el móvil**: responde con un comentario que empiece por la orden (`/opcion 1` = A, `/opcion 2` = B, `/opcion 3` = C, `/opcion 4` = D); `/agente <nombre>` cambia de agente y reanuda. Solo cuenta lo que escribe el dueño del proyecto.
+
+<details>
+<summary>Tarea en pausa — detalles técnicos</summary>
+
+**Diagnóstico: CI en rojo** · @dueno
+
+- Causa: CI en rojo en la PR
+- Recuperación: reanudar 42 --desde agente
+- Evidencia local: `proyectos/demo/logs/issue-42-ci.log`
+- Cambios conservados en: `../equipo-ia-lab-worktrees/demo/issue-42`
+
+La CI del proyecto ha fallado en la PR. El primer error del log es: `AssertionError: 3 != 4`. Suele ser un fallo pequeño (una línea en una prueba) que el agente corrige con el log.
+
+**Qué hacer** (árbol de soluciones):
+- **A. Reintentar con el agente**: «Reintentar con el agente» en el panel o `reanudar 42 --desde agente`: recibe el extracto del log de la CI.
+  - ↳ ya falló 2 veces seguidas en lo mismo: mejor otra opción
+- **B. Corregir tú la línea**: arregla la línea en la rama de la PR (o en el worktree), súbela y `reanudar 42 --desde ci`.
+- **C. Relanzar la CI**: si el fallo es intermitente, «Re-run failed jobs» en GitHub y `reanudar 42 --desde ci`.
+- ⭐ **D. Cambiar de agente** (recomendada): cambia el agente de la tarjeta (panel, `agente 42 <otro>` o `/agente <otro>` en la issue) y `reanudar 42 --desde agente`.
+  - ↳ si el otro agente también falla, revisa tú el fallo
+
+</details>
+```
+
+Cómo se lee, de arriba abajo:
+
+- **Qué ha pasado**: una o dos frases sin jerga. Las escribe el traductor (`diagnosticos.traductor`, ver los ajustes
+  de arriba) o, si no hay traductor o su texto no vale, una plantilla fija para cada tipo de fallo.
+- **¿Se ha perdido algo?**: si el trabajo hecho sigue guardado (casi siempre sí: en la rama, la PR o el worktree).
+- **Tabla de opciones**: cada fila es una salida, con **Qué hace**, lo que **Cuesta** (tu tiempo, otra vuelta del
+  agente, una espera…) y su **Riesgo**. La ⭐ es la recomendada.
+- **Si no haces nada**: qué pasará solo (seguir en pausa, reanudarse a una hora, volver a comprobarse…).
+- **Detalles técnicos** (el desplegable `<details>`): la causa exacta, el paso desde el que se reanuda, el log, la
+  carpeta con los cambios, el árbol de soluciones con «si no funciona» y, si lo hay, el historial de intentos. Solo
+  hace falta abrirlo para investigar a fondo. Lo que viene del fallo pasa por el filtro de secretos y no puede
+  cerrar el desplegable antes de tiempo.
+
+**«N.º intento · mismo fallo» o «fallo distinto».** El equipo apunta la firma de cada fallo de la tarea en
+`estado/intentos.json`. En el primer fallo el título es solo «Qué ha pasado»; desde el segundo, lleva detrás:
+
+- **2.º intento · mismo fallo**: tras reanudar, la tarea ha vuelto a fallar exactamente igual. Reintentar con el
+  mismo agente deja de ser la recomendada: la ⭐ pasa a **Cambiar de agente** (se añade a la tabla si no estaba) y
+  la opción de reintentar indica «ya falló 2 veces seguidas en lo mismo». Cambia de agente o corrígelo tú.
+- **2.º intento · fallo distinto**: esta vez se ha registrado un fallo diferente al anterior. **No significa que el
+  anterior se haya resuelto**: puede que el nuevo fallo haya ocurrido antes de llegar a ese punto (por ejemplo, si
+  falla la instalación de dependencias, la prueba que falló antes ni siquiera se ha vuelto a ejecutar). La
+  recomendada es la habitual para el tipo de fallo nuevo (normalmente, reintentar con el agente); cuando se arregle,
+  el fallo anterior puede volver a aparecer.
+
+El número sube con cada fallo después de volver a trabajar en la tarea (3.º, 4.º…). Si la tarea vuelve a pausarse
+por lo mismo sin haber trabajado entre medias (por ejemplo, al reprocesar un bloqueo que sigue en pausa), no cuenta
+como otro intento ni se repite el aviso.
+
+**Cómo elegir una opción:**
+
+- **Desde el panel**: en «Requiere tu atención», la tarjeta bloqueada muestra el diagnóstico y las opciones (la ⭐
+  primero). Los botones **Reintentar con el agente** y **Reanudar** aplican esas opciones. Para cambiar de agente,
+  elige otro en el desplegable Agente de la tarjeta y pulsa «Reintentar con el agente». Las opciones que haces tú
+  (corregir una línea, relanzar la CI en GitHub) se hacen fuera del panel y después se pulsa «Reanudar».
+- **Desde la issue (también en el móvil)**: responde al aviso con `/opcion N`, donde N es la posición en la tabla
+  (`/opcion 1` = A, `/opcion 2` = B…; `/opcion A` también vale). En el ejemplo, `/opcion 4` elige cambiar de agente
+  y el equipo te contesta pidiendo el nombre: responde `/agente codex`. Reglas y detalles en
+  [Responder desde el móvil](#responder-desde-el-móvil).
 
 ## Responder desde el móvil
 
