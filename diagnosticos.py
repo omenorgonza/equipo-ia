@@ -1146,24 +1146,139 @@ PATRON_EPOCH = re.compile(r"\|(\d{10})\b")
 PATRON_EN = re.compile(r"(?:try again|retry|resets?|renew\w*)\s+in\s+(\d+)\s*(s|sec\w*|m|min\w*|h|hours?)\b", re.I)
 
 
-def hora_cuota(texto: str, ahora_ts: float, espera_min: int) -> float:
-    """Momento (epoch) en que se reanuda una tarea sin cuota: la hora que da el CLI («…|1700000000» de Claude,
-    «try again in 2 hours»…) si es futura; si no, ahora + espera_min."""
+def renovacion_cuota(texto: str, ahora: float) -> float | None:
+    """Momento (epoch, con un minuto de margen) en que se renueva la cuota según el aviso del CLI: «…|1700000000»
+    de Claude (si es futuro y en menos de una semana) o «try again in 2 hours»/«resets in 30 min»…; None si el
+    aviso no trae hora («Try again later.»)."""
     for m in reversed(list(PATRON_EPOCH.finditer(texto or ""))):
         ts = float(m.group(1))
-        if ahora_ts < ts < ahora_ts + 7 * 86400:
+        if ahora < ts < ahora + 7 * 86400:
             return ts + 60  # un minuto de margen
     m = PATRON_EN.search(texto or "")
     if m:
         n, u = int(m.group(1)), m.group(2).lower()
         seg = n * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1)
-        return ahora_ts + seg + 60
-    return ahora_ts + max(1, espera_min) * 60
+        return ahora + seg + 60
+    return None
+
+
+def hora_cuota(texto: str, ahora_ts: float, espera_min: int) -> float:
+    """Momento (epoch) en que se reanuda una tarea sin cuota: la hora que da el CLI («…|1700000000» de Claude,
+    «try again in 2 hours»…) si es futura; si no, ahora + espera_min."""
+    ts = renovacion_cuota(texto, ahora_ts)
+    return ts if ts is not None else ahora_ts + max(1, espera_min) * 60
 
 
 def hora_local(ts: float) -> str:
     return time.strftime("%H:%M", time.localtime(ts)) if time.localtime(ts)[:3] == time.localtime()[:3] \
         else time.strftime("%d/%m %H:%M", time.localtime(ts))
+
+
+# Cuotas por servicio (#158): qué motor se ha quedado sin cuota, de qué servicio, cuándo se renueva y cuántas veces
+# se ha reintentado sin saber la hora. Todo recibe `ahora` para poder probarlo con un reloj simulado.
+CUOTAS = "cuotas.json"   # estado/cuotas.json: {motor: {servicio, papel, desde, renueva, hora_conocida, intentos,
+#                                                         avisado_sin_cuota, avisado_disponible}}
+ESPERAS_SIN_HORA = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a partir de ahí siempre 4 h
+SERVICIOS = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
+_CERROJO_CUOTAS = threading.Lock()
+
+
+def servicio_de(agente: str, cfg: dict | None = None) -> str:
+    """Servicio cuya cuota consume el agente: «Claude (Pro)» si su proveedor o su CLI es claude, «Codex (ChatGPT
+    Plus)» si es codex y, si es otro (Ollama…), el propio nombre del agente."""
+    ag = ((cfg or {}).get("agentes") or {}).get(agente)
+    ag = ag if isinstance(ag, dict) else {}
+    candidatos = [ag.get("proveedor")]
+    binario = ag.get("bin")
+    binario = binario[0] if isinstance(binario, list) and binario else binario
+    if isinstance(binario, str) and binario.strip():
+        candidatos.append(re.sub(r"\.(exe|cmd|bat)$", "", Path(binario.strip()).name.lower()))
+    if not ag:
+        candidatos.append(agente)
+    for c in candidatos:
+        if isinstance(c, str) and c.strip().lower() in SERVICIOS:
+            return SERVICIOS[c.strip().lower()]
+    return agente
+
+
+def espera_sin_hora(n_intento: int) -> int:
+    """Segundos hasta el reintento n (1, 2, 3…) cuando el aviso del CLI no dice cuándo se renueva la cuota."""
+    n = max(1, int(n_intento or 1))
+    return ESPERAS_SIN_HORA[min(n, len(ESPERAS_SIN_HORA)) - 1]
+
+
+def leer_cuotas(estado: Path) -> dict:
+    """Contenido de estado/cuotas.json (solo las entradas con forma de registro de cuota)."""
+    return {k: v for k, v in _leer(Path(estado) / CUOTAS).items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def registrar_sin_cuota(estado: Path, motor: str, servicio: str, papel: str, texto: str, ahora: float) -> dict:
+    """Anota en estado/cuotas.json que `motor` se ha quedado sin cuota. Si el aviso trae hora, `renueva` es esa hora;
+    si no, el reintento sigue las esperas crecientes (30 min, 1 h, 2 h, 4 h…). Si el motor ya estaba sin cuota
+    conserva `desde` y suma un intento. Devuelve la entrada guardada."""
+    renueva = renovacion_cuota(texto, ahora)
+    with _CERROJO_CUOTAS:
+        cuotas = leer_cuotas(estado)
+        previa = cuotas.get(motor) or {}
+        intentos = previa.get("intentos")
+        intentos = (intentos if isinstance(intentos, int) and not isinstance(intentos, bool) and intentos > 0
+                    else 0) + 1
+        conocida = renueva is not None
+        if not conocida:
+            renueva = ahora + espera_sin_hora(intentos)
+        desde = previa.get("desde") if isinstance(previa.get("desde"), (int, float)) else ahora
+        entrada = {"servicio": servicio, "papel": papel, "desde": desde, "renueva": renueva,
+                   "hora_conocida": conocida, "intentos": intentos,
+                   # el aviso se repite si cambia la hora prevista; el de «ya hay cuota» queda pendiente
+                   "avisado_sin_cuota": bool(previa.get("avisado_sin_cuota")) and previa.get("renueva") == renueva,
+                   "avisado_disponible": False}
+        cuotas[motor] = entrada
+        _escribir(Path(estado) / CUOTAS, cuotas)
+    return dict(entrada)
+
+
+def motor_sin_cuota(estado: Path, motor: str, ahora: float) -> bool:
+    """True si `motor` sigue sin cuota (registrado y aún no ha llegado su hora de renovación o de reintento)."""
+    e = leer_cuotas(estado).get(motor)
+    if not e:
+        return False
+    renueva = e.get("renueva")
+    return isinstance(renueva, (int, float)) and not isinstance(renueva, bool) and ahora < renueva
+
+
+def marcar_avisado(estado: Path, motor: str, campo: str = "avisado_sin_cuota") -> None:
+    """Recuerda que ya se avisó (`avisado_sin_cuota` o `avisado_disponible`) para no repetirlo en cada ciclo."""
+    if campo not in ("avisado_sin_cuota", "avisado_disponible"):
+        raise ValueError(campo)
+    with _CERROJO_CUOTAS:
+        cuotas = leer_cuotas(estado)
+        if motor in cuotas:
+            cuotas[motor][campo] = True
+            _escribir(Path(estado) / CUOTAS, cuotas)
+
+
+def marcar_disponible(estado: Path, motor: str) -> dict | None:
+    """El motor vuelve a tener cuota: se quita de estado/cuotas.json. Devuelve la entrada que tenía (None si no
+    estaba), por si hay que avisar de que vuelve a estar disponible."""
+    with _CERROJO_CUOTAS:
+        cuotas = leer_cuotas(estado)
+        previa = cuotas.pop(motor, None)
+        if previa is not None:
+            _escribir(Path(estado) / CUOTAS, cuotas)
+    return previa
+
+
+def texto_aviso_cuota(servicio: str, papel: str, renueva: float | None, hora_conocida: bool = True) -> str:
+    """«Sin cuota: Claude (Pro) · autor · se renueva a las HH:MM», o, si el CLI no dijo la hora,
+    «… · hora de renovación desconocida, reintento a las HH:MM» (`renueva` es entonces la hora del reintento)."""
+    partes = ["Sin cuota: " + (servicio or "servicio desconocido")] + ([papel] if papel else [])
+    if renueva is None:
+        partes.append("hora de renovación desconocida")
+    elif hora_conocida:
+        partes.append(f"se renueva a las {hora_local(renueva)}")
+    else:
+        partes.append(f"hora de renovación desconocida, reintento a las {hora_local(renueva)}")
+    return " · ".join(partes)
 
 
 # --------------------------------------------------------------------------- index.lock

@@ -2404,6 +2404,55 @@ ahora = 1_800_000_000
 assert D.hora_cuota(f"usage limit reached|{ahora + 600}", ahora, 60) == ahora + 660          # hora del CLI
 assert D.hora_cuota("Please try again in 2 hours", ahora, 60) == ahora + 7260
 assert D.hora_cuota("usage limit reached|1700000000", ahora, 60) == ahora + 3600             # pasada: espera fija
+# Cuotas por servicio (#175): servicio, hora de renovación, esperas crecientes y estado/cuotas.json con reloj simulado
+import json, time as _t
+cfg_q = {"agentes": {"claude": {"proveedor": "anthropic", "bin": ["claude"]},
+                     "codex": {"proveedor": "codex", "bin": ["codex"]},
+                     "senior": {"proveedor": "anthropic", "bin": ["/usr/bin/claude"]},
+                     "local-plus": {"proveedor": "ollama", "bin": ["opencode"]}}}
+assert D.servicio_de("claude", cfg_q) == "Claude (Pro)" and D.servicio_de("senior", cfg_q) == "Claude (Pro)"
+assert D.servicio_de("codex", cfg_q) == "Codex (ChatGPT Plus)"
+assert D.servicio_de("local-plus", cfg_q) == "local-plus"
+assert D.servicio_de("claude", None) == "Claude (Pro)" and D.servicio_de("codex", {}) == "Codex (ChatGPT Plus)"
+assert D.renovacion_cuota(f"Claude AI usage limit reached|{ahora + 5400}", ahora) == ahora + 5460
+assert D.renovacion_cuota("You've hit your usage limit. Try again later.", ahora) is None
+assert D.renovacion_cuota("Usage limit. Try again in 45 min.", ahora) == ahora + 45 * 60 + 60
+assert D.renovacion_cuota("usage limit reached|1700000000", ahora) is None                      # pasada: sin hora
+assert [D.espera_sin_hora(n) for n in range(1, 7)] == [1800, 3600, 7200, 14400, 14400, 14400]
+with tempfile.TemporaryDirectory() as tq:
+    est = Path(tq) / "estado"                       # aún no existe: registrar_sin_cuota la crea
+    assert not D.motor_sin_cuota(est, "claude", ahora) and D.marcar_disponible(est, "claude") is None
+    e = D.registrar_sin_cuota(est, "claude", "Claude (Pro)", "autor", f"Claude AI usage limit reached|{ahora + 5400}", ahora)
+    g = json.loads((est / "cuotas.json").read_text(encoding="utf-8"))["claude"]
+    assert g == e and g["servicio"] == "Claude (Pro)" and g["papel"] == "autor" and g["renueva"] == ahora + 5460, g
+    assert g["hora_conocida"] and g["desde"] == ahora and g["intentos"] == 1 and not g["avisado_sin_cuota"], g
+    assert D.motor_sin_cuota(est, "claude", ahora + 5459) and not D.motor_sin_cuota(est, "claude", ahora + 5460)
+    assert not D.motor_sin_cuota(est, "codex", ahora)                     # solo se pausa el motor sin cuota
+    D.marcar_avisado(est, "claude")
+    assert D.leer_cuotas(est)["claude"]["avisado_sin_cuota"]
+    # Sin hora: esperas crecientes desde el último intento; conserva `desde` y no vuelve a avisar si no cambia nada
+    t1 = ahora + 5460
+    e = D.registrar_sin_cuota(est, "claude", "Claude (Pro)", "revisor", "Try again later.", t1)
+    assert e["renueva"] == t1 + 3600 and not e["hora_conocida"] and e["intentos"] == 2 and e["desde"] == ahora, e
+    assert e["papel"] == "revisor" and not e["avisado_sin_cuota"], e
+    assert D.motor_sin_cuota(est, "claude", t1 + 3599) and not D.motor_sin_cuota(est, "claude", t1 + 3600)
+    for n, espera in ((3, 7200), (4, 14400), (5, 14400)):
+        e = D.registrar_sin_cuota(est, "claude", "Claude (Pro)", "revisor", "Try again later.", t1)
+        assert e["intentos"] == n and e["renueva"] == t1 + espera, e
+    D.registrar_sin_cuota(est, "codex", "Codex (ChatGPT Plus)", "revisor", "You've hit your usage limit.", ahora)
+    assert set(D.leer_cuotas(est)) == {"claude", "codex"}
+    previa = D.marcar_disponible(est, "claude")
+    assert previa["intentos"] == 5 and not D.motor_sin_cuota(est, "claude", t1)
+    assert set(D.leer_cuotas(est)) == {"codex"} and not list(est.glob("*.tmp"))
+    e = D.registrar_sin_cuota(est, "claude", "Claude (Pro)", "autor", "Try again later.", t1)   # tras volver: de cero
+    assert e["intentos"] == 1 and e["desde"] == t1 and e["renueva"] == t1 + 1800, e
+hhmm = _t.strftime("%H:%M", _t.localtime(ahora + 5460))
+a = D.texto_aviso_cuota("Claude (Pro)", "autor", ahora + 5460)
+assert a.startswith("Sin cuota: Claude (Pro) · autor · se renueva a las ") and a.endswith(hhmm), a
+a = D.texto_aviso_cuota("Codex (ChatGPT Plus)", "revisor", ahora + 1800, hora_conocida=False)
+assert a.startswith("Sin cuota: Codex (ChatGPT Plus) · revisor · hora de renovación desconocida, reintento a las "), a
+assert a.endswith(_t.strftime("%H:%M", _t.localtime(ahora + 1800))), a
+assert D.texto_aviso_cuota("Claude (Pro)", "autor", None) == "Sin cuota: Claude (Pro) · autor · hora de renovación desconocida"
 assert D.mencion({"autores_autorizados": ["oscar"]}) == "@oscar"
 assert D.mencion({"autores_autorizados": ["oscar"], "diagnosticos": {"dueno": "@ana"}}) == "@ana"
 s = D.seccion(D.diagnosticar("CI en rojo: x", 3), {"autores_autorizados": ["oscar"]})
