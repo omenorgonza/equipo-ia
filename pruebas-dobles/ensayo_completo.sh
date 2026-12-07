@@ -2919,6 +2919,7 @@ def na_sin_coger(res):
     assert NA in res.get("pausa_actualizacion", []), res
     assert C.obtener(con, cfg_t["repo"], NA) is None, dict(C.obtener(con, cfg_t["repo"], NA))
     assert tb.item_de_issue(cfg_t["repo"], NA)["estado"] == T.TODO
+apartadas = []   # tarjetas de otras secciones que estaban en Doing (se devuelven a Doing al terminar)
 try:
     C.LAB = lab
     C.CODIGO_ARRANQUE = head()
@@ -2988,7 +2989,10 @@ try:
     assert registro()[-1]["estado"] == "hecha" and registro()[-1]["despues"] == r1, registro()[-1]
     assert [sys.executable, str(lab / "coordinador.py"), "vigilar"] in execs, execs
     assert [sys.executable, str(lab / "equipo.py"), "panel", "--puerto", str(puerto), "--no-abrir"] in execs, execs
-    s = socket.socket(); s.bind(("127.0.0.1", puerto)); s.close()   # el panel soltó el puerto para el relanzado
+    # el panel soltó el puerto para el relanzado. Con SO_REUSEADDR, como el HTTPServer relanzado: las conexiones que
+    # el panel cerró quedan en TIME_WAIT y sin esa opción el bind fallaría aunque nadie escuche ya en el puerto
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", puerto)); s.listen(1); s.close()
     assert not C.LOCK_PATH.exists()                                   # y vigilar, el cerrojo
     os.execv, C.cargar_config, C.procesar_cola, P.vigia_codigo = execv0, cargar0, procesar0, vigia0
     C.CODIGO_ARRANQUE = r1                                            # el reinicio carga el código nuevo
@@ -3013,11 +3017,21 @@ try:
     assert C.revisar_actualizacion(cfg) is None
     assert "parado #5" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
     reg.execute("UPDATE tareas SET estado='revision'"); reg.commit(); reg.close()
-    # c) una tarjeta en Doing del tablero sin nadie trabajándola (su coordinador, parado)
+    # c) una tarjeta en Doing del tablero sin nadie trabajándola (su coordinador, parado). Las que otras secciones
+    # dejaron en Doing se apartan un momento: así solo cuenta esta (y se devuelven a Doing al acabar)
+    apartadas.extend(it["item_id"] for it in tb.items() if it.get("abierta") and it.get("estado") == T.DOING)
+    for i in apartadas:
+        tb.mover(i, T.BACKLOG)
+    assert C.doing_tablero(cfg_t) == [], C.doing_tablero(cfg_t)
+    assert C.revisar_actualizacion(cfg_t) == "reiniciar" and head() == r2, C.PAUSA_ACTUALIZACION  # sin ella, actualiza
+    g("reset", "-q", "--keep", r1, cwd=lab)                                                       # (vuelta atrás)
     tb.mover(it_na["item_id"], T.DOING)
     assert C.revisar_actualizacion(cfg_t) is None
     assert f"demo #{NA}" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
     tb.mover(it_na["item_id"], T.BACKLOG)
+    for i in apartadas:
+        tb.mover(i, T.DOING)
+    apartadas.clear()
     # sin nada en curso: se actualiza sola
     assert C.revisar_actualizacion(cfg) == "reiniciar" and head() == r2, C.PAUSA_ACTUALIZACION
     assert registro()[-1]["estado"] == "hecha" and "coordinador demo" in registro()[-1]["quien"], registro()[-1]
@@ -3106,6 +3120,11 @@ finally:
         tb.mover(it_na["item_id"], T.BACKLOG)
     except Exception:
         pass
+    for i in apartadas:
+        try:
+            tb.mover(i, T.DOING)
+        except Exception:
+            pass
 PY
 
 

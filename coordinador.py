@@ -6619,7 +6619,8 @@ def revisar_actualizacion(cfg: dict) -> str | None:
         otras.append("tablero sin leer")
     if otras:
         PAUSA_ACTUALIZACION = (f"Actualización pendiente: espero a que terminen las tareas en curso o en Doing "
-                               f"({', '.join(otras[:6])}) para actualizar y reiniciar; mientras, no cojo tareas nuevas"
+                               f"({', '.join(otras[:6])}{f' y {len(otras) - 6} más' if len(otras) > 6 else ''}) "
+                               f"para actualizar y reiniciar; mientras, no cojo tareas nuevas"
                                f" (las que ya estaban empezadas sí se terminan)")
         if _actualizacion["espera"] != PAUSA_ACTUALIZACION:
             _actualizacion["espera"] = PAUSA_ACTUALIZACION
