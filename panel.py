@@ -29,6 +29,11 @@ TOKEN = secrets.token_urlsafe(24)
 _cache: dict = {}
 _cache_lock = threading.Lock()
 TRABAJOS: dict[str, dict] = {}
+# #161: el panel se relanza solo cuando cambia el código del laboratorio. INSTANCIA cambia en cada arranque: el
+# navegador la ve distinta en /api/estado y recarga la página (que trae el TOKEN nuevo).
+INSTANCIA = secrets.token_hex(6)
+PANEL_ARRANQUE = D.sha_codigo(E.LAB)
+_relanzar = {"pedido": False, "humo_malo": ""}
 # Mismo valor por defecto que el coordinador (su constante compartida, si la define).
 NOMBRE_EQUIPO_DEFECTO = getattr(C, "NOMBRE_EQUIPO_DEFECTO", None) or "IA-Team"
 
@@ -884,7 +889,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         for a in reversed(D.leer_avisos(E.PROYECTOS / nombre / "estado")):
             salida["atencion"].insert(0, {"nivel": a.get("nivel") or "alta", "tipo": a.get("caso") or "aviso",
                                           "numero": a.get("numero"), "texto": a.get("texto") or "",
-                                          "opciones": a.get("opciones") or [], "url": None})
+                                          "opciones": a.get("opciones") or [], "url": None,
+                                          "actualizar": bool(a.get("actualizar"))})  # #161: «Actualizar ahora»
     for n, pg in prog.items():  # en curso pero la tarjeta aún no está en la caché del tablero
         if n not in vistos:
             salida["progreso"].append({**pg, "titulo": "", "url": None})
@@ -926,8 +932,92 @@ def estado_general(forzar=False) -> dict:
     lista = E.proyectos()
     with ThreadPoolExecutor(max_workers=4) as ex:
         datos = list(ex.map(lambda p: estado_proyecto(p, forzar), lista))
-    return {"proyectos": datos, "generado": C.ahora(), "nombre_equipo": nombre_equipo(), "trabajos": [
-        {"id": k, "titulo": v["titulo"], "estado": v["estado"]} for k, v in TRABAJOS.items()]}
+    return {"proyectos": datos, "generado": C.ahora(), "nombre_equipo": nombre_equipo(), "instancia": INSTANCIA,
+            "actualizacion": estado_actualizacion(), "trabajos": [
+                {"id": k, "titulo": v["titulo"], "estado": v["estado"]} for k, v in TRABAJOS.items()]}
+
+
+# --------------------------------------------------------------------------- el equipo se actualiza solo (#161)
+
+def estado_actualizacion() -> dict:
+    """Para el panel: modo, si hay código nuevo en origin/main (ya traído por los coordinadores; el panel no usa la
+    red), si está pedida o en curso, y la última actualización registrada."""
+    try:
+        cfg = E.cfg_actualizacion()
+        nov = C.novedades_lab(cfg["git_bin"], arranque=PANEL_ARRANQUE)
+    except Exception as e:  # noqa: BLE001 — el estado de la actualización nunca tumba el panel
+        return {"modo": "avisar", "error": str(e)[:200]}
+    est = C.leer_estado_actualizacion()
+    return {"modo": cfg["actualizacion"]["modo"], "modos": list(C.MODOS_ACTUALIZACION),
+            "nuevo": nov["nuevo"], "local": nov["head"][:10], "remoto": nov["remoto"][:10],
+            "pedida": C.pedido_actualizar_path().exists(),
+            "en_curso": (C.estado_lab_dir() / "actualizando.lock").exists(),
+            "fallido": (est.get("fallido") or "")[:10], "ultimo": est.get("ultimo")}
+
+
+def actualizar_ahora() -> dict:
+    """POST /api/actualizar: con coordinadores en marcha, se lo pide; sin ninguno, actualiza ya (trabajo en segundo
+    plano; si sale bien, el vigía relanza el panel)."""
+    if E.coordinadores_activos():
+        return E.actualizar_equipo(lambda _m: None)
+    tid = lanzar_trabajo("Actualizar el equipo", lambda log: E.actualizar_equipo(log))
+    return {"ok": True, "estado": "trabajo", "trabajo": tid, "texto": "Actualizando el laboratorio…"}
+
+
+def guardar_modo(d: dict) -> tuple[dict, int]:
+    try:
+        act = E.guardar_modo_actualizacion(d.get("modo"))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}, 400
+    return {"ok": True, "modo": act["modo"]}, 200
+
+
+def toca_relanzar() -> bool:
+    """¿El código del laboratorio ya no es el que cargó el panel? Solo fuera del modo «avisar» (o si el pull lo hizo
+    «Actualizar ahora»), sin una actualización en curso y con la comprobación de humo en verde."""
+    head = D.sha_codigo(E.LAB)
+    if not head or not PANEL_ARRANQUE or head == PANEL_ARRANQUE or _relanzar["humo_malo"] == head:
+        return False
+    if (C.estado_lab_dir() / "actualizando.lock").exists():
+        return False
+    cfg = E.cfg_actualizacion()
+    if cfg["actualizacion"]["modo"] == "avisar" and C.leer_estado_actualizacion().get("reiniciar_a") != head:
+        return False
+    bien, detalle = C.comprobacion_humo(cfg)
+    if not bien:
+        _relanzar["humo_malo"] = head
+        print(f"El código nuevo ({head[:10]}) no pasa la comprobación de humo ({detalle}); el panel sigue como está")
+        return False
+    return True
+
+
+def vigia_codigo(srv, cada_s: float = 10.0) -> None:
+    """Hilo del panel: cuando toca relanzarse, para el servidor; `servir` lo relanza con el código nuevo. Sin ningún
+    coordinador en marcha (que son quienes traen origin/main), trae origin/main él mismo cada
+    diagnosticos.comprobar_codigo_min para poder ofrecer «Actualizar ahora»."""
+    traido = time.time()
+    while True:
+        time.sleep(cada_s)
+        try:
+            minutos = D.config(E.equipo_cfg())["comprobar_codigo_min"]
+            if minutos > 0 and time.time() - traido >= minutos * 60 and not E.coordinadores_activos():
+                traido = time.time()
+                D._git(E.cfg_actualizacion()["git_bin"], E.LAB, "fetch", "-q", "origin", "main")
+            if toca_relanzar():
+                _relanzar["pedido"] = True
+                srv.shutdown()
+                return
+        except Exception as e:  # noqa: BLE001 — el vigía nunca tumba el panel
+            print(f"Vigía del código: {e}")
+
+
+def relanzar_panel(puerto: int) -> None:
+    cmd = [sys.executable, str(E.LAB / "equipo.py"), "panel", "--puerto", str(puerto), "--no-abrir"]
+    print("Código nuevo del equipo: relanzo el panel (el navegador se reconecta solo)…", flush=True)
+    if os.name == "nt":
+        subprocess.Popen(cmd, cwd=E.LAB)
+        sys.exit(0)
+    os.execv(sys.executable, cmd)
 
 
 # --------------------------------------------------------------------------- acciones
@@ -1250,6 +1340,10 @@ class Manejador(BaseHTTPRequestHandler):
         if not isinstance(cuerpo, dict):
             return self._json({"error": "cuerpo no válido"}, 400)
         ruta = self.path
+        if ruta == "/api/actualizar":
+            return self._json(actualizar_ahora())
+        if ruta == "/api/actualizacion/modo":
+            return self._json(*guardar_modo(cuerpo))
         m = re.match(r"^/api/proyecto/([a-z0-9-]+)/(arrancar|parar|reintentar|reanudar|color|escalado)$", ruta)
         if m:
             nombre, accion = m.groups()
@@ -1308,10 +1402,15 @@ def servir(puerto: int = 8765, abrir: bool = True) -> None:
                 break
             except FileNotFoundError:
                 continue
+    threading.Thread(target=vigia_codigo, args=(srv,), daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("Panel cerrado.")
+        return
+    srv.server_close()  # libera el puerto antes de relanzar
+    if _relanzar["pedido"]:
+        relanzar_panel(puerto)
 
 
 PAGINA = (Path(__file__).resolve().parent / "panel.html").read_text(encoding="utf-8") \

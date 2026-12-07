@@ -134,6 +134,11 @@
     "traductor": "",
     "traductor_timeout_s": 30
   },
+  "actualizacion": {
+    "_modo": "Qué hace el equipo cuando origin/main del laboratorio trae código nuevo: avisar (solo el aviso), pausar (no coge tareas nuevas hasta que pulses «Actualizar ahora» en el panel) o automatica (en el primer hueco sin tareas en curso: pull, comprobación de humo y reinicio). Va en equipo.json; el panel lo cambia. humo: comprobaciones extra tras el pull, p. ej. [\"python3 -m unittest -q\"].",
+    "modo": "avisar",
+    "humo": []
+  },
   "revision": {
     "rondas_minimas": 2,
     "rondas_maximas": 3,

@@ -3,6 +3,8 @@
 
   python3 equipo.py proyectos                       Lista los proyectos y si su coordinador está en marcha
   python3 equipo.py panel [--puerto 8765]           Panel web local (http://127.0.0.1:8765)
+  python3 equipo.py actualizar [modo avisar|pausar|automatica]
+                                                    Trae el código nuevo del equipo (o se lo pide a los coordinadores)
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
@@ -131,6 +133,56 @@ def guardar_cfg_proyecto(nombre: str, cambios: dict) -> dict:
         cfg.update(cambios)
         escribir_json_atomico(p, cfg)
     return cfg
+
+
+# --------------------------------------------------------------------------- el equipo se actualiza solo (#161)
+
+def cfg_actualizacion() -> dict:
+    """Lo que necesita la actualización del laboratorio: git_bin y actualizacion (modo, humo) de equipo.json."""
+    e = equipo_cfg()
+    gb = e.get("git_bin") or ["git"]
+    return {"git_bin": [gb] if isinstance(gb, str) else gb,
+            "actualizacion": C.normalizar_actualizacion(e.get("actualizacion"))}
+
+
+def coordinadores_activos() -> list[str]:
+    activos = [p for p in proyectos() if coordinador_activo(p)]
+    try:  # instalación de un solo proyecto (estilo v3): su cerrojo está en <lab>/estado
+        pid = int(json.loads((LAB / "estado" / "coordinador.lock").read_text(encoding="utf-8") or "{}").get("pid", 0))
+        if C.pid_vivo(pid):
+            activos.append("(un proyecto)")
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return activos
+
+
+def actualizar_equipo(log=print) -> dict:
+    """«Actualizar ahora» (panel) o `equipo.py actualizar`. Con coordinadores en marcha se les pide: cada uno actualiza
+    y se reinicia en el primer hueco sin tareas en curso. Sin ninguno, el pull (con su red de seguridad) se hace ya."""
+    activos = coordinadores_activos()
+    if activos:
+        C.pedir_actualizacion()
+        texto = (f"Pedido a {', '.join(activos)}: actualizarán y se reiniciarán en el primer hueco sin tareas en "
+                 "curso; el panel se relanza solo después")
+        log(texto)
+        return {"ok": True, "estado": "pedida", "texto": texto}
+    res = C.actualizar_lab(cfg_actualizacion(), "panel", traer=True, al_log=log)
+    if res["estado"] not in ("al-dia", "ocupado"):
+        C.registrar_actualizacion(res, "panel")
+    log(res["texto"])
+    return res
+
+
+def guardar_modo_actualizacion(modo) -> dict:
+    """Cambia actualizacion.modo en equipo.json (los coordinadores lo releen en cada ciclo, el panel al momento)."""
+    if not isinstance(modo, str) or modo not in C.MODOS_ACTUALIZACION:
+        raise ValueError(f"Modo no válido: elige {', '.join(C.MODOS_ACTUALIZACION)}")
+    with _cfg_lock:
+        cfg = equipo_cfg()  # sin equipo.json: parte de las claves compartidas de config.example.json
+        act = cfg.get("actualizacion") if isinstance(cfg.get("actualizacion"), dict) else {}
+        cfg["actualizacion"] = {**act, "modo": modo}
+        escribir_json_atomico(EQUIPO_JSON, cfg)
+    return cfg["actualizacion"]
 
 
 def color_guardado(nombre: str) -> str | None:
@@ -921,6 +973,15 @@ def main() -> None:
     if a[0] == "migrar":
         migrar(a[1] if len(a) > 1 else "ensayo")
         return
+    if a[0] == "actualizar":
+        if len(a) > 2 and a[1] == "modo":
+            try:
+                print(f"Modo de actualización: {guardar_modo_actualizacion(a[2])['modo']}")
+            except ValueError as e:
+                sys.exit(str(e))
+            return
+        res = actualizar_equipo()
+        sys.exit(0 if res["ok"] else 1)
     if a[0] == "estandares":
         comando_estandares(a[1:])
         return
