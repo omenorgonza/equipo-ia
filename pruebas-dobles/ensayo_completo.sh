@@ -3459,6 +3459,23 @@ assert {'ensayo','demo'} <= set(n), n
 assert d['nombre_equipo'] == os.environ['NOMBRE_EQUIPO'], d['nombre_equipo']
 assert all(p['error'] is None for p in d['proyectos']), [p['error'] for p in d['proyectos']]" && ok "estado de todos los proyectos" || mal "api/estado"
 curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
+import json,sys
+p = next(p for p in json.load(sys.stdin)['proyectos'] if p['nombre'] == 'demo')
+avisos = {a['url']: a for a in p['atencion'] if a['tipo'] == 'bloqueo'}
+assert avisos, p['atencion']
+for tarjetas in p['tarjetas'].values():
+    for t in tarjetas:
+        if not t['bloqueo']:
+            continue
+        a = avisos[t['url']]
+        for campo in ('que_ha_pasado', 'intento', 'perdido', 'si_no_haces_nada'):
+            assert isinstance(t[campo], str) and t[campo].strip() and t[campo] == a[campo], t
+        assert t['reanudar'] and t['opciones'] == a['opciones'] and t['opciones'], t
+        assert any(o['recomendada'] for o in t['opciones']), t
+        for opcion in t['opciones']:
+            assert all(isinstance(opcion[c], str) and opcion[c].strip() for c in ('hace', 'cuesta', 'riesgo')), opcion
+" && ok "panel: aviso sencillo y opciones en las tarjetas bloqueadas" || mal "panel: aviso sencillo de bloqueo"
+curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
 import json,sys; d={p['nombre']: p for p in json.load(sys.stdin)['proyectos']}
 s=d['demo']['siguiente']
 assert s['resumen'].startswith('Siguiente paso: integrar la PR #') and s['acciones'][0]['tipo'] == 'integrar', s
