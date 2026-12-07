@@ -265,8 +265,12 @@ Ajustes en el `config.json` del proyecto (todos opcionales):
 ```
 
 **El traductor** (`traductor`, `traductor_timeout_s`): redacta el «Qué ha pasado» del aviso a partir de la causa y un
-extracto del log. Solo admite un agente **local** y activo de `agentes` (proveedor `ollama`, p. ej. gpt-oss o Gemma),
-para que los logs no salgan del PC; se lanza en una carpeta temporal vacía, sin acceso a ningún proyecto. Un agente
+extracto del log. Solo admite un agente activo de `agentes` con proveedor `ollama` (p. ej. gpt-oss o Gemma). El
+equipo **no comprueba dónde corre ese Ollama**: el extracto filtrado va a la dirección que tenga configurada. Si
+apunta a tu PC, los logs no salen de él; si apunta a un servidor de la red o de internet, el extracto se envía allí,
+así que usa solo un Ollama en el que confíes. El traductor se lanza desde una carpeta temporal vacía para que no
+arranque dentro de un proyecto, pero eso **no lo aísla**: el proceso conserva los permisos de tu usuario y podría
+leer otros archivos si el programa lo intentara. Un agente
 de la nube (`claude`, `codex`), uno desactivado, uno que no existe o uno sin `bin`/`modelo` se ignora con un aviso en
 el log y se usa la plantilla. Si tarda más de `traductor_timeout_s` segundos o su respuesta no vale (más de dos
 frases, Markdown, enlaces, menciones o palabras técnicas como «CI», «git» o «rama»), también se usa la plantilla. La
@@ -350,8 +354,11 @@ Cómo se lee, de arriba abajo:
 - **2.º intento · mismo fallo**: tras reanudar, la tarea ha vuelto a fallar exactamente igual. Reintentar con el
   mismo agente deja de ser la recomendada: la ⭐ pasa a **Cambiar de agente** (se añade a la tabla si no estaba) y
   la opción de reintentar indica «ya falló 2 veces seguidas en lo mismo». Cambia de agente o corrígelo tú.
-- **2.º intento · fallo distinto**: el fallo anterior se superó, pero ha aparecido otro. Es un avance: la
-  recomendada es la habitual para ese tipo de fallo (normalmente, reintentar con el agente).
+- **2.º intento · fallo distinto**: esta vez se ha registrado un fallo diferente al anterior. **No significa que el
+  anterior se haya resuelto**: puede que el nuevo fallo haya ocurrido antes de llegar a ese punto (por ejemplo, si
+  falla la instalación de dependencias, la prueba que falló antes ni siquiera se ha vuelto a ejecutar). La
+  recomendada es la habitual para el tipo de fallo nuevo (normalmente, reintentar con el agente); cuando se arregle,
+  el fallo anterior puede volver a aparecer.
 
 El número sube con cada fallo después de volver a trabajar en la tarea (3.º, 4.º…). Si la tarea vuelve a pausarse
 por lo mismo sin haber trabajado entre medias (por ejemplo, al reprocesar un bloqueo que sigue en pausa), no cuenta
