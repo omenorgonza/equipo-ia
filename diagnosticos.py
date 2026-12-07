@@ -1193,7 +1193,9 @@ def servicio_de(agente: str, cfg: dict | None = None) -> str:
     binario = binario[0] if isinstance(binario, list) and binario else binario
     if isinstance(binario, str) and binario.strip():
         candidatos.append(re.sub(r"\.(exe|cmd|bat)$", "", Path(binario.strip()).name.lower()))
-    if not ag:
+    # El alias decide cuando la configuración no dice qué proveedor ni qué CLI usa (vacía o parcial, p. ej. solo
+    # `modelo`); si declara otro proveedor o CLI (un «claude» servido por Ollama), manda lo declarado.
+    if not any(isinstance(c, str) and c.strip() for c in candidatos):
         candidatos.append(agente)
     for c in candidatos:
         if isinstance(c, str) and c.strip().lower() in SERVICIOS:

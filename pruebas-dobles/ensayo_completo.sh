@@ -2414,6 +2414,11 @@ assert D.servicio_de("claude", cfg_q) == "Claude (Pro)" and D.servicio_de("senio
 assert D.servicio_de("codex", cfg_q) == "Codex (ChatGPT Plus)"
 assert D.servicio_de("local-plus", cfg_q) == "local-plus"
 assert D.servicio_de("claude", None) == "Claude (Pro)" and D.servicio_de("codex", {}) == "Codex (ChatGPT Plus)"
+# Configuración parcial (solo modelo): el alias sigue decidiendo el servicio
+assert D.servicio_de("claude", {"agentes": {"claude": {"modelo": "sonnet"}}}) == "Claude (Pro)"
+assert D.servicio_de("codex", {"agentes": {"codex": {"modelo": "gpt-5", "bin": ""}}}) == "Codex (ChatGPT Plus)"
+# Si declara otro proveedor, manda lo declarado
+assert D.servicio_de("claude", {"agentes": {"claude": {"proveedor": "ollama"}}}) == "claude"
 assert D.renovacion_cuota(f"Claude AI usage limit reached|{ahora + 5400}", ahora) == ahora + 5460
 assert D.renovacion_cuota("You've hit your usage limit. Try again later.", ahora) is None
 assert D.renovacion_cuota("Usage limit. Try again in 45 min.", ahora) == ahora + 45 * 60 + 60
