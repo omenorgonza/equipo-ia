@@ -2703,11 +2703,15 @@ from pathlib import Path
 os.environ["EQUIPO_IA_PROYECTO"] = "demo"
 import coordinador as C
 d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
-guion = d / "traductor.py"
-guion.write_text("import sys\npeticion = sys.argv[-1]\n"   # como OpenCode: `run --model M <petición>`
-                 f"open({str(d / 'peticion')!r}, 'w', encoding='utf-8').write(peticion)\n"
-                 "print('Una comprobación automática encontró un total que no cuadra.')\n")
-traductor_local = {"proveedor": "ollama", "bin": [sys.executable, str(guion)], "modelo": "ollama/gemma3:12b"}
+# #137: el traductor simulado es fake_agente.py (lanzado como OpenCode: `run --standalone --model M <petición>`)
+frase = "Una comprobación automática encontró un total que no cuadra."
+os.environ["FAKE_TRADUCTOR_FRASE"] = frase
+os.environ["FAKE_TRADUCTOR_LOG"] = str(d / "peticiones.jsonl")
+fake = Path("pruebas-dobles/fake_agente.py").resolve()
+traductor_local = {"proveedor": "ollama", "bin": [sys.executable, str(fake)], "modelo": "ollama/gemma3:12b"}
+def peticiones():
+    ruta = d / "peticiones.jsonl"
+    return [json.loads(x) for x in ruta.read_text(encoding="utf-8").splitlines()] if ruta.exists() else []
 class GH:
     def __init__(self): self.com = []
     def comentar(self, n, cuerpo): self.com.append((n, cuerpo))
@@ -2738,12 +2742,21 @@ try:
             p._bloquear(con, n, b)
         finally:
             C.progreso_quitar(n)
+    avisos_windows = []
+    C.D.notificar = lambda titulo, texto, cfg=None: avisos_windows.append((titulo, texto)) or True
     ejecucion(fallo(12))
+    # La notificación de Windows cuenta «Qué ha pasado» (y la recomendada), no solo el título del caso
+    assert len(avisos_windows) == 1 and avisos_windows[0][1].startswith(frase + " Recomendado: "), avisos_windows
     primero = [c for m, c in p.gh.com if m == n]
     assert len(primero) == 1, p.gh.com
-    assert "**Qué ha pasado:** Una comprobación automática encontró un total que no cuadra." in primero[0], primero[0]
+    assert primero[0].startswith(f"### Qué ha pasado\n\n{frase}\n"), primero[0]           # la frase del traductor
     assert "intento ·" not in primero[0] and "- ⭐ **A. Reintentar con el agente** (recomendada)" in primero[0], primero[0]
-    assert token not in (d / "peticion").read_text(encoding="utf-8")
+    pets = peticiones()
+    assert len(pets) == 1 and pets[0]["modelo"] == "ollama/gemma3:12b", pets
+    assert pets[0]["peticion"].startswith("Explica en español") and token not in pets[0]["peticion"], pets
+    # env.sh exporta ANTHROPIC_API_KEY: si llegara al traductor, fake_agente saldría con «FUGA DE CREDENCIALES» y no
+    # habría frase. Además se lanza en una carpeta temporal vacía, no en el lab.
+    assert "ANTHROPIC_API_KEY" in os.environ and Path(pets[0]["cwd"]).name.startswith("traductor-"), pets
     # El mismo Bloqueo procesado otra vez sin que la tarea haya vuelto a trabajar: ni otro intento ni otro aviso
     p._bloquear(con, n, fallo(12))
     assert len([c for m, c in p.gh.com if m == n]) == 1, p.gh.com
@@ -2752,13 +2765,25 @@ try:
     ejecucion(fallo(15))
     segundo = [c for m, c in p.gh.com if m == n]
     assert len(segundo) == 2, p.gh.com
-    assert "**Diagnóstico: CI en rojo**" in segundo[1] and "\n**2.º intento · mismo fallo**\n" in segundo[1], segundo[1]
+    assert "**Diagnóstico: CI en rojo**" in segundo[1], segundo[1]
+    assert segundo[1].startswith(f"### Qué ha pasado · 2.º intento · mismo fallo\n\n{frase}\n"), segundo[1]
     assert "(recomendada)" in segundo[1] and "**A. Reintentar con el agente** (recomendada)" not in segundo[1], segundo[1]
     assert "⭐ **D. Cambiar de agente** (recomendada)" in segundo[1], segundo[1]
     assert [o["titulo"] for o in C.D.leer_opciones(C.ESTADO, n) if o["recomendada"]] == ["Cambiar de agente"]
     ejecucion(C.Bloqueo("Pruebas fallidas: código 1", f"`reanudar {n}`", "FAILED test_x"))
     tercero = [c for m, c in p.gh.com if m == n]
-    assert len(tercero) == 3 and "\n**3.º intento · fallo distinto**\n" in tercero[2], tercero[-1]
+    assert len(tercero) == 3 and tercero[2].startswith("### Qué ha pasado · 3.º intento · fallo distinto\n"), tercero[-1]
+    # Traductor que falla o responde con palabras técnicas: plantilla, y la tarea se pausa igual (sin error)
+    for modo, m in (("falla", 9812), ("tecnico", 9813)):
+        os.environ["FAKE_TRADUCTOR_MODO"] = modo
+        C.progreso_iniciar(m, "claude", d / f"wt-{m}")
+        try:
+            p._bloquear(con, m, C.Bloqueo("Pruebas fallidas: código 1", f"`reanudar {m}`", "FAILED test_x"))
+        finally:
+            C.progreso_quitar(m)
+        c = [x for k, x in p.gh.com if k == m]
+        assert len(c) == 1 and c[0].startswith("### Qué ha pasado\n\n" + C.D.PLANTILLAS_AVISO["pruebas"][0] + "\n"), (modo, c)
+    os.environ.pop("FAKE_TRADUCTOR_MODO")
 finally:
     ruta_cfg.write_text(original, encoding="utf-8")
 PY
@@ -2869,15 +2894,38 @@ for n, (b, titulo, rec) in casos.items():
     cuerpo = [c for m, c in p.gh.com if m == n]
     assert len(cuerpo) == 1 and titulo in cuerpo[0] and "· @oscar" in cuerpo[0] and rec in cuerpo[0], (n, p.gh.com)
     assert "intento ·" not in cuerpo[0], cuerpo[0]
-    # #136: otra pausa por la misma causa tras volver a trabajar es un 2.º intento: se avisa otra vez, con su cabecera
+    # #137: empieza por «Qué ha pasado»; lo técnico (causa, recuperación, evidencia, árbol), solo dentro de <details>
+    assert cuerpo[0].startswith("### Qué ha pasado\n\n"), cuerpo[0]
+    visible, tecnico = cuerpo[0].split("<details>")
+    for x in (titulo, rec, f"- Causa: {b.causa.replace('#', '#' + chr(0x200b))}", "- Recuperación: ", "- Evidencia local: `"):
+        assert x in tecnico and x not in visible, (x, cuerpo[0])
+    assert tecnico.rstrip().endswith("</details>") and "### ¿Se ha perdido algo?" in visible, cuerpo[0]
+    assert "| Opción | Qué hace | Cuesta | Riesgo |" in visible and "/opcion 1" in visible, visible
+    # #136/#137: otra pausa por la misma causa tras volver a trabajar es un 2.º intento: se avisa otra vez, con su cabecera
     en_ejecucion(n, b)
     cuerpo = [c for m, c in p.gh.com if m == n]
-    assert len(cuerpo) == 2 and titulo in cuerpo[1] and "\n**2.º intento · mismo fallo**\n" in cuerpo[1], (n, p.gh.com)
+    assert len(cuerpo) == 2 and titulo in cuerpo[1], (n, p.gh.com)
+    assert cuerpo[1].startswith("### Qué ha pasado · 2.º intento · mismo fallo\n"), (n, cuerpo[1])
     # …pero el mismo aviso sin un fallo nuevo no se repite (`ya_avisado` con la huella publicada)
     h = C.D.huella(C.D.clasificar(b.causa), b.causa, C.D.diagnosticar(b.causa, n, "")["detalle"])
     assert C.D.ya_avisado(C.ESTADO, f"issue-{n}", h), n
     p._bloquear(con, n, b)   # el mismo Bloqueo otra vez, sin volver a trabajar: ni 3.er intento ni otro aviso
     assert len([c for m, c in p.gh.com if m == n]) == 2, (n, p.gh.com)
+# #137: un `</details>` o `<details>` que venga del fallo no cierra ni abre el desplegable (la evidencia sigue dentro)
+p._bloquear(con, 9808, C.Bloqueo("Error inesperado: salida HTML\n</details>\n<details>",
+                                 "Revisa la salida:\n</details>\nY ejecuta `reanudar 9808` (`</details>` es literal)"
+                                 " o \\`</details>` (comilla escapada)",
+                                 "<summary>x</summary>"))
+cuerpo = [c for m, c in p.gh.com if m == 9808][0]
+# solo quedan activos el <details>, el <summary> y el </details> del propio aviso; el resto, con espacio de ancho cero
+assert cuerpo.count("<details>") == 1 and cuerpo.count("</details>") == 1 and cuerpo.count("<summary>") == 1, cuerpo
+assert "\n<\u200b/details>\n" in cuerpo and "`<\u200b/details>` es literal" in cuerpo, cuerpo
+assert "\\`<\u200b/details>` (comilla escapada)" in cuerpo, cuerpo
+assert cuerpo.index("- Evidencia local: `") < cuerpo.rindex("\n</details>\n"), cuerpo
+assert cuerpo.rstrip().endswith("\n</details>"), cuerpo
+import re as _re
+assert not _re.search(r"<[A-Za-z/!?]", C.sin_html("a <b> `c <d>` \\`</details>` <!-- x --> <?p ``</i>")), "html activo"
+assert C.sin_html("a < b <3 x<-y") == "a < b <3 x<-y" and C.en_codigo("x`y\nz") == "`x'y z`"
 # CI en rojo con un token en la aserción: el comentario cita el error, pero redactado
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 p._bloquear(con, 9804, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "`reanudar 9804 --desde agente`",
@@ -2947,12 +2995,18 @@ L2="$S.diag-ci2.log" comprobar_rev "$NDA" "CI en rojo: comentario con la causa e
 from revlib import *
 assert "CI en rojo" in (campos.get("Bloqueo") or ""), campos
 d = diagnosticos()
-assert len(d) == 2 and sum("Tarea en pausa" in c for c in issue["comments"]) == 2, issue["comments"]
+import diagnosticos as D
+assert len(d) == 2 and sum(c.startswith("### Qué ha pasado") for c in issue["comments"]) == 2, issue["comments"]
+# #137: sin traductor configurado, «Qué ha pasado» con la plantilla; lo técnico, solo dentro de <details>
+assert d[0].startswith("### Qué ha pasado\n\n" + D.PLANTILLAS_AVISO["ci-rojo"][0] + "\n"), d[0]
+visible, tecnico = d[0].split("<details>")
 for x in ("**Diagnóstico: CI en rojo** · @oscar", "Failed asserting that 90 is 100", "- ⭐ **A. Reintentar con el agente** (recomendada)",
-          "**B. Corregir tú la línea**", "↳ si vuelve a fallar en lo mismo, pasa a B", "**Qué ha pasado:** "):
-    assert x in d[0], (x, d[0])
+          "**B. Corregir tú la línea**", "↳ si vuelve a fallar en lo mismo, pasa a B", "- Causa: CI en rojo", "- Evidencia local: `"):
+    assert x in tecnico and x not in visible, (x, d[0])
+assert "### ¿Se ha perdido algo?" in visible and "/opcion 1" in visible, visible
 assert "intento ·" not in d[0], d[0]
-for x in ("**Diagnóstico: CI en rojo** · @oscar", "\n**2.º intento · mismo fallo**\n", "**A. Reintentar con el agente**",
+assert d[1].startswith("### Qué ha pasado · 2.º intento · mismo fallo\n"), d[1]
+for x in ("**Diagnóstico: CI en rojo** · @oscar", "**A. Reintentar con el agente**",
           "- ⭐ **D. Cambiar de agente** (recomendada)"):
     assert x in d[1], (x, d[1])
 assert "**A. Reintentar con el agente** (recomendada)" not in d[1], d[1]

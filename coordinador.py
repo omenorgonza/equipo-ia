@@ -144,7 +144,7 @@ def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-AVISO_PAUSA = "**Tarea en pausa"  # inicio del aviso de Bloqueo en la issue (#59: la pausa se marca por id, no por texto)
+AVISO_PAUSA = "**Tarea en pausa"  # resumen de los detalles del aviso de Bloqueo (#59: la pausa se marca por id, no por texto)
 
 
 def _paginas_json(out: str | None) -> list:
@@ -2647,6 +2647,33 @@ def entorno_opencode() -> dict:
     return env
 
 
+def traductor_avisos(cfg: dict | None = None):
+    """Traductor de «Qué ha pasado» (#136/#137) lanzado como cualquier otro agente del coordinador: con
+    `entorno_opencode()` (sin variables de proveedor ni claves de la nube, y con el opencode.json del lab) y PWD en una
+    carpeta temporal vacía. `D.traductor_de_config` hereda el entorno entero del coordinador. Sin `cfg`, la config de
+    disco del proyecto en curso (como `D.preparar_aviso`). None si no hay un traductor local válido (→ plantilla)."""
+    c = cfg if cfg is not None else D._cfg_disco()
+    if D.traductor_de_config(c) is None:   # valida el agente (local, activo, con bin y modelo) y avisa en el log
+        return None
+    dc = D.config(c)
+    ag = c["agentes"][dc["traductor"]]
+    binario = [ag["bin"]] if isinstance(ag["bin"], str) else ag["bin"]
+    cmd = [str(x) for x in binario] + ["run"] + (["--standalone"] if ag.get("standalone", True) else []) \
+        + ["--model", ag["modelo"]]
+    limite = dc["traductor_timeout_s"] or D.DEFECTOS["traductor_timeout_s"]
+
+    def traducir(peticion: str) -> str:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="traductor-") as d:
+            r = subprocess.run(cmd + [peticion], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=limite, cwd=d,
+                               env=env_con_pwd(entorno_opencode(), Path(d)))
+        if r.returncode != 0:
+            raise RuntimeError(f"traductor salió con {r.returncode}")
+        return r.stdout
+    return traducir
+
+
 class FueraDelWorktree(Bloqueo):
     """El agente escribió fuera de su carpeta de trabajo (ya deshecho). Lleva la ejecución para guardar su log."""
 
@@ -3372,6 +3399,24 @@ def publicable(texto) -> str:
     """Texto escrito por un agente listo para GitHub: sin secretos, sin avisar a nadie ni enlazar o cerrar issues."""
     texto = redactar(str(texto)).replace("<!--", "<!​--")
     return re.sub(r"#(?=\d)", "#​", re.sub(r"@(?=\w)", "@​", texto))
+
+
+# Inicio de etiqueta HTML, comentario, declaración o instrucción para Markdown: `<` seguido de letra, `/`, `!` o `?`.
+_RE_INICIO_HTML = re.compile(r"<(?=[A-Za-z/!?])")
+
+
+def sin_html(texto) -> str:
+    """Markdown sin etiquetas HTML activas (#137): tras cada `<` que podría abrir una etiqueta se inserta un espacio de
+    ancho cero, para que un `</details>` o `<details>` que venga del fallo no abra ni cierre el desplegable del aviso.
+    No se intenta distinguir fragmentos de código (`…`): adivinar dónde empiezan (comillas invertidas escapadas con
+    `\\`, fragmentos que cruzan líneas…) es justo lo que permitía colar un cierre activo. La regla es la misma dentro
+    y fuera del código y, a la vista, el texto no cambia."""
+    return _RE_INICIO_HTML.sub("<​", str(texto))
+
+
+def en_codigo(texto) -> str:
+    """Fragmento de código Markdown en una línea que no se puede cerrar desde dentro (sin comillas invertidas)."""
+    return "`" + " ".join(str(texto).replace("`", "'").split()) + "`"
 
 
 def linea_hallazgo(h: dict) -> str:
@@ -4122,28 +4167,69 @@ class Procesador:
             D.marcar_pausa(ESTADO, numero, desde=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
         except OSError as e:
             log(f"#{numero}: no pude marcar el inicio de la pausa ({_corto(str(e), 160)})")
+        try:  # #137: intento + «Qué ha pasado» con el traductor sin credenciales (guardar_opciones ya no lo repite)
+            D.preparar_aviso(ESTADO, numero, diag, vez=D.vez_del_fallo(ESTADO, numero, diag),
+                             traductor=traductor_avisos() or False)   # False: plantilla, sin volver a buscarlo
+        except Exception as e:  # noqa: BLE001 — sin esto, guardar_opciones lo prepara como siempre
+            log(f"#{numero}: no pude preparar el aviso ({_corto(str(e), 160)})")
         try:  # #59: `/opcion N` en la issue elige entre estas mismas opciones
             D.guardar_opciones(ESTADO, numero, diag)
         except OSError as e:
             log(f"#{numero}: no pude guardar las opciones del diagnóstico ({_corto(str(e), 160)})")
         try:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
-            if D.ya_avisado(ESTADO, clave, h):  # misma causa que el último aviso: no se repite el comentario
-                log(f"#{numero}: misma causa que el aviso anterior; no repito el comentario")
+            # #137: cada intento se avisa; solo se calla el MISMO fallo procesado otra vez sin un intento nuevo
+            # (`ya_avisado` mira también el registro de intentos de #136)
+            if D.ya_avisado(ESTADO, clave, h):
+                log(f"#{numero}: este mismo fallo ya está avisado en la issue (sin un intento nuevo); no repito el comentario")
                 self._marcar_corte(numero)
                 return
-            aviso = (f"{AVISO_PAUSA} — nadie se queda atrás 🤝**\n\n- Causa: {b.causa}\n"
-                     f"- Recuperación: {b.recuperacion}\n- Evidencia local: `{ev}`\n"
-                     + (f"- Cambios conservados en: `{wt}`\n" if wt else "")
-                     + D.seccion(diag, self.cfg)
-                     + (f"\nHistorial de intentos:\n{publicable(b.historial)}\n" if b.historial else ""))
+            aviso = self._aviso_pausa(diag, b, ev, wt)
             self.gh.comentar(numero, aviso)
             D.recordar(ESTADO, clave, h)
             self._marcar_corte(numero, aviso)
             rec = next((o for o in diag["opciones"] if o.get("recomendada")), diag["opciones"][0])
-            D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}", f"Recomendado: {rec['titulo']}", self.cfg)
+            pasado = " ".join(str(diag.get("que_ha_pasado") or "").split())
+            D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}"
+                        + (f" ({diag['cabecera']})" if diag.get("cabecera") else ""),
+                        (f"{pasado} " if pasado else "") + f"Recomendado: {rec['titulo']}", self.cfg)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
+
+    def _aviso_pausa(self, diag: dict, b: Bloqueo, ev, wt) -> str:
+        """Comentario de pausa en la issue (#137). Arriba, en lenguaje sencillo: «Qué ha pasado» (del traductor o la
+        plantilla, con «N.º intento · mismo fallo / fallo distinto» si no es el primero), «¿Se ha perdido algo?», las
+        opciones con coste y riesgo, qué pasa si no se hace nada y cómo elegir desde el móvil. Todo lo técnico (causa,
+        recuperación, evidencia, worktree, árbol de soluciones e historial) va dentro de <details>. Lo que viene del
+        fallo o de un agente pasa por `publicable` (sin secretos, menciones ni enlaces a issues)."""
+        def celda(x) -> str:
+            return sin_html(" ".join(publicable(x or "").split()).replace("|", r"\|"))
+        opciones = diag["opciones"]
+        cab = sin_html(diag.get("cabecera") or "")
+        pasado = sin_html(" ".join(publicable(diag.get("que_ha_pasado") or "").split()))
+        tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
+        for letra, o in zip(D.LETRAS, opciones):
+            marca = " ⭐ (recomendada)" if o.get("recomendada") else ""
+            tabla.append(f"| {letra}. {celda(o.get('titulo'))}{marca} | {celda(o.get('hace') or '—')} | "
+                         f"{celda(o.get('cuesta') or '—')} | {celda(o.get('riesgo') or '—')} |")
+        quien = D.mencion(self.cfg)
+        tecnico = [f"**Diagnóstico: {diag['titulo']}**" + (f" · {quien}" if quien else ""), "",
+                   f"- Causa: {publicable(b.causa)}", f"- Recuperación: {publicable(b.recuperacion)}",
+                   f"- Evidencia local: {en_codigo(ev)}"]
+        if wt:
+            tecnico.append(f"- Cambios conservados en: {en_codigo(wt)}")
+        tecnico += ["", diag["explicacion"], "", "**Qué hacer** (árbol de soluciones):", D.arbol(opciones)]
+        if b.historial:
+            tecnico += ["", "Historial de intentos:", publicable(b.historial)]
+        # Lo que viene del fallo no puede abrir ni cerrar el desplegable: las únicas etiquetas activas son las nuestras
+        return "\n".join([
+            "### Qué ha pasado" + (f" · {cab}" if cab else ""), "", pasado, "",
+            "### ¿Se ha perdido algo?", "", sin_html(diag.get("perdido") or ""), "",
+            *tabla, "",
+            "### Si no haces nada", "", sin_html(diag.get("si_no_haces_nada") or ""), "",
+            sin_html(D.ayuda_movil(opciones)), "",
+            "<details>", f"<summary>{AVISO_PAUSA.strip('*')} — detalles técnicos</summary>", "",
+            *(sin_html(x) for x in tecnico), "", "</details>", ""])
 
     @staticmethod
     def _texto_evidencia(b: Bloqueo) -> str:
