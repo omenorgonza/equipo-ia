@@ -2911,6 +2911,16 @@ for n, (b, titulo, rec) in casos.items():
     assert C.D.ya_avisado(C.ESTADO, f"issue-{n}", h), n
     p._bloquear(con, n, b)   # el mismo Bloqueo otra vez, sin volver a trabajar: ni 3.er intento ni otro aviso
     assert len([c for m, c in p.gh.com if m == n]) == 2, (n, p.gh.com)
+# #137: un `</details>` o `<details>` que venga del fallo no cierra ni abre el desplegable (la evidencia sigue dentro)
+p._bloquear(con, 9808, C.Bloqueo("Error inesperado: salida HTML\n</details>\n<details>",
+                                 "Revisa la salida:\n</details>\nY ejecuta `reanudar 9808` (`</details>` es literal)",
+                                 "<summary>x</summary>"))
+cuerpo = [c for m, c in p.gh.com if m == 9808][0]
+assert cuerpo.count("<details>") == 1 and cuerpo.count("</details>") == 2 and cuerpo.count("<summary>") == 1, cuerpo
+assert "\n&lt;/details>\n" in cuerpo and "`</details>` es literal" in cuerpo, cuerpo
+assert cuerpo.index("- Evidencia local: `") < cuerpo.rindex("\n</details>\n"), cuerpo
+assert cuerpo.rstrip().endswith("\n</details>"), cuerpo
+assert C.sin_html("a <b> `c <d>` e") == "a &lt;b> `c <d>` e" and C.en_codigo("x`y\nz") == "`x'y z`"
 # CI en rojo con un token en la aserción: el comentario cita el error, pero redactado
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 p._bloquear(con, 9804, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "`reanudar 9804 --desde agente`",

@@ -3401,6 +3401,28 @@ def publicable(texto) -> str:
     return re.sub(r"#(?=\d)", "#​", re.sub(r"@(?=\w)", "@​", texto))
 
 
+# Fragmento de código en una sola línea: uno que cruza líneas puede romperlo un salto de párrafo o de lista, y entonces
+# su contenido sí se interpretaría como HTML; por eso solo se respeta el de una línea y el resto se escapa.
+_RE_CODIGO_MD = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def sin_html(texto) -> str:
+    """Markdown sin etiquetas HTML activas (#137): cada `<` fuera de un fragmento de código pasa a `&lt;`, para que un
+    `</details>` o `<details>` que venga del fallo no abra ni cierre el desplegable del aviso. Dentro de un fragmento
+    de código (`…`) GitHub ya lo muestra tal cual, así que se deja intacto."""
+    texto, partes, pos = str(texto), [], 0
+    for m in _RE_CODIGO_MD.finditer(texto):
+        partes += [texto[pos:m.start()].replace("<", "&lt;"), m.group(0)]
+        pos = m.end()
+    partes.append(texto[pos:].replace("<", "&lt;"))
+    return "".join(partes)
+
+
+def en_codigo(texto) -> str:
+    """Fragmento de código Markdown en una línea que no se puede cerrar desde dentro (sin comillas invertidas)."""
+    return "`" + " ".join(str(texto).replace("`", "'").split()) + "`"
+
+
 def linea_hallazgo(h: dict) -> str:
     archivo = h["archivo"].replace("`", "'")
     rebaja = f" (el revisor lo marcó bloqueante; cuenta como menor: {h['rebajado']})" if h.get("rebajado") else ""
@@ -4185,10 +4207,10 @@ class Procesador:
         recuperación, evidencia, worktree, árbol de soluciones e historial) va dentro de <details>. Lo que viene del
         fallo o de un agente pasa por `publicable` (sin secretos, menciones ni enlaces a issues)."""
         def celda(x) -> str:
-            return " ".join(publicable(x or "").split()).replace("|", r"\|")
+            return sin_html(" ".join(publicable(x or "").split()).replace("|", r"\|"))
         opciones = diag["opciones"]
-        cab = diag.get("cabecera") or ""
-        pasado = " ".join(publicable(diag.get("que_ha_pasado") or "").split())
+        cab = sin_html(diag.get("cabecera") or "")
+        pasado = sin_html(" ".join(publicable(diag.get("que_ha_pasado") or "").split()))
         tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
         for letra, o in zip(D.LETRAS, opciones):
             marca = " ⭐ (recomendada)" if o.get("recomendada") else ""
@@ -4197,20 +4219,21 @@ class Procesador:
         quien = D.mencion(self.cfg)
         tecnico = [f"**Diagnóstico: {diag['titulo']}**" + (f" · {quien}" if quien else ""), "",
                    f"- Causa: {publicable(b.causa)}", f"- Recuperación: {publicable(b.recuperacion)}",
-                   f"- Evidencia local: `{ev}`"]
+                   f"- Evidencia local: {en_codigo(ev)}"]
         if wt:
-            tecnico.append(f"- Cambios conservados en: `{wt}`")
+            tecnico.append(f"- Cambios conservados en: {en_codigo(wt)}")
         tecnico += ["", diag["explicacion"], "", "**Qué hacer** (árbol de soluciones):", D.arbol(opciones)]
         if b.historial:
             tecnico += ["", "Historial de intentos:", publicable(b.historial)]
+        # Lo que viene del fallo no puede abrir ni cerrar el desplegable: las únicas etiquetas activas son las nuestras
         return "\n".join([
             "### Qué ha pasado" + (f" · {cab}" if cab else ""), "", pasado, "",
-            "### ¿Se ha perdido algo?", "", diag.get("perdido") or "", "",
+            "### ¿Se ha perdido algo?", "", sin_html(diag.get("perdido") or ""), "",
             *tabla, "",
-            "### Si no haces nada", "", diag.get("si_no_haces_nada") or "", "",
-            D.ayuda_movil(opciones), "",
+            "### Si no haces nada", "", sin_html(diag.get("si_no_haces_nada") or ""), "",
+            sin_html(D.ayuda_movil(opciones)), "",
             "<details>", f"<summary>{AVISO_PAUSA.strip('*')} — detalles técnicos</summary>", "",
-            *tecnico, "", "</details>", ""])
+            *(sin_html(x) for x in tecnico), "", "</details>", ""])
 
     @staticmethod
     def _texto_evidencia(b: Bloqueo) -> str:
