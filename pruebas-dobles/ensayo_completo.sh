@@ -2863,7 +2863,7 @@ PY
 NA161=$(python3 equipo.py demo tablero nueva "Espera a la actualización del equipo" --agente local \
   --objetivo "Crea docs/act-161.md." --archivo "docs/act-161.md" --criterio "existe docs/act-161.md" --prueba ci --todo | num_de)
 [ -n "$NA161" ] || mal "no se creó la tarjeta de la prueba de actualización (#161)"
-NA161="${NA161:-0}" python3 - "$S.actualizar" "$ORIG" <<'PY' && ok "el equipo se actualiza solo (#161): pausar no coge To Do (tampoco tras un «Actualizar ahora» rechazado), «Actualizar ahora» del panel → vigilar actualiza y se reinicia y el panel se relanza, el navegador se reconecta, automática espera a lo que hay en curso o en Doing (aunque su coordinador esté parado), cambios locales (salvo lecciones/) lo impiden, humo fallido vuelve atrás" || mal "actualización automática del equipo (#161)"
+NA161="${NA161:-0}" python3 - "$S.actualizar" "$ORIG" <<'PY' && ok "el equipo se actualiza solo (#161): pausar no coge To Do (tampoco tras un «Actualizar ahora» rechazado), «Actualizar ahora» del panel → vigilar actualiza y se reinicia, el panel y el coordinador relanzados arrancan de verdad y la cola vuelve a coger la tarjeta, el navegador se reconecta con fetch real, automática espera a lo que hay en curso o en Doing en cualquier proyecto (aunque su coordinador esté parado), cambios locales (salvo lecciones/) lo impiden, humo fallido vuelve atrás" || mal "actualización automática del equipo (#161)"
 import copy, json, os, re, shutil, socket, sqlite3, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 os.environ["EQUIPO_IA_PROYECTO"] = "demo"
@@ -2920,6 +2920,7 @@ def na_sin_coger(res):
     assert C.obtener(con, cfg_t["repo"], NA) is None, dict(C.obtener(con, cfg_t["repo"], NA))
     assert tb.item_de_issue(cfg_t["repo"], NA)["estado"] == T.TODO
 apartadas = []   # tarjetas de otras secciones que estaban en Doing (se devuelven a Doing al terminar)
+hijos = []       # procesos lanzados por la prueba (se paran al terminar aunque algo falle)
 try:
     C.LAB = lab
     C.CODIGO_ARRANQUE = head()
@@ -2981,22 +2982,126 @@ try:
         time.sleep(0.1)
     assert vueltas and all(v.startswith("Actualización pendiente") for v in vueltas), vueltas  # cola en pausa
     assert head() == C.CODIGO_ARRANQUE
+    # El navegador: `cargar` de panel.html con fetch y temporizadores de verdad contra el panel. Conecta con esta
+    # instancia, sigue consultando y, cuando el panel se reinicia, reintenta hasta que vuelve otra instancia y recarga
+    node = shutil.which("node")
+    assert node, "hace falta node para comprobar la reconexión del navegador de panel.html"
+    h = (orig / "panel.html").read_text(encoding="utf-8")
+    js = "\n".join([
+        "const BASE = process.argv[2], TOKEN_VIEJO = process.argv[3];",
+        "let datos = null, guardados = 0; const recargas = [], pintadas = [], esperas = [], fallos = [];",
+        "const caja = () => ({textContent: '', hidden: true});",
+        "const cajas = {}; const document = {title: '', getElementById: id => cajas[id] = cajas[id] || caja()};",
+        "const location = {reload: () => recargas.push(1)};",
+        "const pintar = () => pintadas.push(datos.instancia); const pintarSelectorCocina = () => {};",
+        "const fetch = async url => { try { return await globalThis.fetch(BASE + url); }"
+        " catch (e) { fallos.push(e.message); throw e; } };",
+        "const setTimeout = (f, ms) => { esperas.push(ms); globalThis.setTimeout(f, 200); };  // 3 s → 0,2 s",
+        "const dormir = ms => new Promise(r => globalThis.setTimeout(r, ms));",
+        re.search(r"let instancia = null.*?;", h).group(0),
+        re.search(r"async function cargar\(forzar\) \{.*?\n\}", h, re.S).group(0),
+        "(async () => {",
+        "  await cargar(false);",
+        "  if (!instancia || recargas.length || pintadas.length !== 1) throw new Error('primera carga ' + pintadas);",
+        "  console.log('CONECTADO ' + instancia);",
+        "  const fin = Date.now() + 240000;",
+        "  while (!recargas.length && Date.now() < fin) { if (!reconectando) await cargar(false); await dormir(300); }",
+        "  if (recargas.length !== 1 || !fallos.length || !esperas.length || esperas.some(ms => ms > 5000)",
+        "      || pintadas.some(i => i !== instancia))",
+        "    throw new Error(`reconexión: recargas=${recargas.length} fallos=${fallos.length} esperas=${esperas}`);",
+        "  const nueva = (await (await globalThis.fetch(BASE + '/api/estado')).json()).instancia;",
+        "  const pagina = await (await globalThis.fetch(BASE + '/')).text();",
+        "  console.log(['OK', instancia, nueva, pagina.includes(TOKEN_VIEJO) ? 'token-viejo' : 'token-nuevo'].join(' '));",
+        "  process.exit(0);",
+        "})().catch(e => { console.error(e.message); process.exit(1); });"])
+    (d / "reconexion.js").write_text(js, encoding="utf-8")
+    navegador = subprocess.Popen([node, str(d / "reconexion.js"), f"http://127.0.0.1:{puerto}", P.TOKEN],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    hijos.append(navegador)
+    primera = navegador.stdout.readline()
+    if primera.split()[:2] != ["CONECTADO", P.INSTANCIA]:
+        navegador.kill()
+        raise AssertionError(primera + navegador.communicate()[1])
     r = post("/api/actualizar", {})
     assert r["estado"] == "pedida" and "demo" in r["texto"], r
     vig.join(120); panel.join(120)
     assert not vig.is_alive() and not panel.is_alive(), (execs, registro()[-1:])
     assert head() == r1 and not C.pedido_actualizar_path().exists()
     assert registro()[-1]["estado"] == "hecha" and registro()[-1]["despues"] == r1, registro()[-1]
-    assert [sys.executable, str(lab / "coordinador.py"), "vigilar"] in execs, execs
-    assert [sys.executable, str(lab / "equipo.py"), "panel", "--puerto", str(puerto), "--no-abrir"] in execs, execs
+    cmd_coord = [sys.executable, str(lab / "coordinador.py"), "vigilar"]
+    cmd_panel = [sys.executable, str(lab / "equipo.py"), "panel", "--puerto", str(puerto), "--no-abrir"]
+    assert cmd_coord in execs and cmd_panel in execs, execs
     # el panel soltó el puerto para el relanzado. Con SO_REUSEADDR, como el HTTPServer relanzado: las conexiones que
     # el panel cerró quedan en TIME_WAIT y sin esa opción el bind fallaría aunque nadie escuche ya en el puerto
     s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", puerto)); s.listen(1); s.close()
     assert not C.LOCK_PATH.exists()                                   # y vigilar, el cerrojo
     os.execv, C.cargar_config, C.procesar_cola, P.vigia_codigo = execv0, cargar0, procesar0, vigia0
-    C.CODIGO_ARRANQUE = r1                                            # el reinicio carga el código nuevo
-    assert C.revisar_actualizacion(cfg) is None and not C.PAUSA_ACTUALIZACION   # vuelve a coger tareas
+
+    # Los procesos nuevos arrancan DE VERDAD con los comandos del reinicio, desde el código actualizado (r1) del
+    # laboratorio del ensayo, que recibe el proyecto demo (mismo tablero simulado) y el equipo.json con «pausar».
+    pd_lab = lab / "proyectos" / "demo"; pd_lab.mkdir(parents=True)
+    c_demo = json.loads((LAB0 / "proyectos" / "demo" / "config.json").read_text(encoding="utf-8"))
+    c_demo["solapes"] = {"respetar": False}   # sin clon del repo en esta copia: la tarjeta no depende de las PR
+    (pd_lab / "config.json").write_text(json.dumps(c_demo), encoding="utf-8")
+    shutil.copy(E.EQUIPO_JSON, lab / "equipo.json")
+    def lanzar(cmd, nombre, env):
+        return subprocess.Popen(cmd, cwd=lab, env=env, stdin=subprocess.DEVNULL, start_new_session=True,
+                                stdout=open(d / f"{nombre}.log", "w"), stderr=subprocess.STDOUT)
+    env = {k: v for k, v in os.environ.items() if k != "EQUIPO_IA_PROYECTO"}
+    # a) el panel relanzado: el navegador, que seguía reintentando, ve otra instancia y recarga la página
+    nuevo_panel = lanzar(cmd_panel, "panel-relanzado", env); hijos.append(nuevo_panel)
+    try:
+        salida, errores = navegador.communicate(timeout=240)
+    except subprocess.TimeoutExpired:
+        navegador.kill(); salida, errores = navegador.communicate()
+    trozos = salida.split()
+    assert navegador.returncode == 0 and trozos[:2] == ["OK", P.INSTANCIA] and trozos[2] != P.INSTANCIA \
+        and trozos[3] == "token-nuevo", (salida, errores, (d / "panel-relanzado.log").read_text())
+    with urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/estado", timeout=120) as resp:
+        est_panel = json.loads(resp.read())
+    assert est_panel["instancia"] == trozos[2] and est_panel["actualizacion"]["local"] == r1[:10], est_panel
+    # b) el coordinador relanzado (`vigilar`, como lo deja el reinicio) vuelve a coger la tarjeta de To Do que la
+    # pausa retenía: la reserva en su registro y la mueve a Doing. EQUIPO_IA_ENSAYO_DETENER_TRAS lo para justo
+    # después de reservarla (como `una-vez --detener-tras reservada`), sin lanzar al agente.
+    nuevo_coord = lanzar(cmd_coord, "coordinador-relanzado",
+                         {**env, "EQUIPO_IA_PROYECTO": "demo", "EQUIPO_IA_ENSAYO_DETENER_TRAS": "reservada"})
+    hijos.append(nuevo_coord)
+    def cogida():
+        try:
+            rg = sqlite3.connect((pd_lab / "estado" / "registro.db").resolve().as_uri() + "?mode=ro", uri=True)
+            try:
+                return rg.execute("SELECT estado FROM tareas WHERE issue=?", (NA,)).fetchone()
+            finally:
+                rg.close()
+        except sqlite3.Error:
+            return None
+    en_doing = False
+    for _ in range(600):
+        if nuevo_coord.poll() is not None:
+            break
+        if cogida():
+            try:   # el coordinador relanzado escribe a la vez en el GitHub simulado: una lectura fallida se repite
+                en_doing = tb.item_de_issue(cfg_t["repo"], NA)["estado"] == T.DOING
+            except Exception:
+                en_doing = False
+            if en_doing:
+                break
+        time.sleep(0.2)
+    (pd_lab / "estado").mkdir(parents=True, exist_ok=True); (pd_lab / "estado" / "DETENER").write_text("ensayo")
+    try:
+        nuevo_coord.wait(90)
+    except subprocess.TimeoutExpired:
+        os.killpg(nuevo_coord.pid, 9); nuevo_coord.wait()
+    log_coord = (d / "coordinador-relanzado.log").read_text(errors="replace")
+    assert en_doing and cogida() == ("en_curso",), (cogida(), log_coord[-3000:])
+    assert "actualización: pausar" in log_coord and "Actualización pendiente" not in log_coord, log_coord[-3000:]
+    assert nuevo_coord.returncode == 0 and "Coordinador detenido" in log_coord, log_coord[-3000:]
+    os.killpg(nuevo_panel.pid, 15); nuevo_panel.wait(30)
+    tb.mover(it_na["item_id"], T.BACKLOG)              # la tarjeta ya cumplió: fuera del resto de la prueba
+    shutil.rmtree(pd_lab); (lab / "equipo.json").unlink()
+    C.CODIGO_ARRANQUE = r1                                            # este proceso también: ya cargó el nuevo
+    assert C.revisar_actualizacion(cfg) is None and not C.PAUSA_ACTUALIZACION
 
     # automática: espera a lo que hay en curso o en Doing; sin nada, se actualiza sola y queda registrado
     cfg["actualizacion"] = cfg_t["actualizacion"] = {"modo": "automatica", "humo": []}
@@ -3028,6 +3133,18 @@ try:
     tb.mover(it_na["item_id"], T.DOING)
     assert C.revisar_actualizacion(cfg_t) is None
     assert f"demo #{NA}" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
+    # d) la tarjeta en Doing es de OTRO proyecto (b, coordinador parado) y el que comprueba no tiene tablero: también
+    # espera, porque el código del laboratorio es el de todos los proyectos
+    pb = lab / "proyectos" / "b"; pb.mkdir(parents=True)
+    (pb / "config.json").write_text(json.dumps({"fuente_cola": "tablero", "tablero": cfg_t["tablero"]}))
+    (lab / "equipo.json").write_text(json.dumps({"gh_bin": cfg_t["gh_bin"]}))   # gh_bin compartido de b
+    assert cfg["fuente_cola"] == "etiquetas"
+    assert C.revisar_actualizacion(cfg) is None
+    assert f"b #{NA}" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
+    (pb / "config.json").write_text("{roto")                       # config de b ilegible: no se sabe, se espera
+    assert C.revisar_actualizacion(cfg) is None
+    assert "tablero de b sin leer" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
+    shutil.rmtree(pb); (lab / "equipo.json").unlink()
     tb.mover(it_na["item_id"], T.BACKLOG)
     for i in apartadas:
         tb.mover(i, T.DOING)
@@ -3078,39 +3195,14 @@ try:
     assert P.toca_relanzar() is False                    # …y no si fue un `git pull` a mano
     ea = P.estado_actualizacion()
     assert ea["nuevo"] is True and ea["fallido"] == r4[:10] and ea["ultimo"]["estado"] == "humo", ea
-
-    # navegador: `cargar` de panel.html. Mientras el panel se reinicia (fetch falla) reintenta; cuando vuelve con otra
-    # instancia recarga la página (HTML y TOKEN nuevos); con la misma instancia, pinta sin recargar
-    node = shutil.which("node")
-    assert node, "hace falta node para comprobar la reconexión del navegador de panel.html"
-    h = (orig / "panel.html").read_text(encoding="utf-8")
-    js = "\n".join([
-        "let datos = null, guardados = 0; const recargas = [], pintadas = [], esperas = [];",
-        "const caja = () => ({textContent: '', hidden: true});",
-        "const cajas = {}; const document = {title: '', getElementById: id => cajas[id] = cajas[id] || caja()};",
-        "const location = {reload: () => recargas.push(1)};",
-        "const pintar = () => pintadas.push(datos.instancia); const pintarSelectorCocina = () => {};",
-        "let respuestas = [];",
-        "const fetch = async () => { const r = respuestas.shift(); if (r instanceof Error) throw r;"
-        " return {json: async () => r}; };",
-        "const setTimeout = (f, ms) => { esperas.push(ms); f(); };",
-        re.search(r"let instancia = null.*?;", h).group(0),
-        re.search(r"async function cargar\(forzar\) \{.*?\n\}", h, re.S).group(0),
-        "(async () => {",
-        "  respuestas = [{instancia: 'a', proyectos: []}]; await cargar(false);",
-        "  if (recargas.length || pintadas.join() !== 'a') throw new Error('primera carga ' + pintadas);",
-        "  respuestas = [{instancia: 'a', proyectos: []}]; await cargar(false);",
-        "  if (recargas.length || pintadas.join() !== 'a,a') throw new Error('misma instancia ' + recargas);",
-        "  respuestas = [new TypeError('Failed to fetch'), new TypeError('Failed to fetch'), {instancia: 'b'}];",
-        "  await cargar(false); for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));",
-        "  if (recargas.length !== 1 || esperas.length !== 2 || esperas.some(ms => ms > 5000) || pintadas.length !== 2)",
-        "    throw new Error(`reconexión: recargas=${recargas.length} esperas=${esperas} pintadas=${pintadas}`);",
-        "  console.log('OK');",
-        "})().catch(e => { console.error(e.message); process.exit(1); });"])
-    (d / "reconexion.js").write_text(js, encoding="utf-8")
-    rj = subprocess.run([node, str(d / "reconexion.js")], capture_output=True, text=True, timeout=60)
-    assert rj.returncode == 0 and "OK" in rj.stdout, rj.stdout + rj.stderr
 finally:
+    for p in hijos:   # el panel y el coordinador relanzados, y el «navegador», si algo falló a medias
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                p.kill()
+            p.wait()
     os.execv, C.cargar_config, C.procesar_cola, P.vigia_codigo, C.LAB = execv0, cargar0, procesar0, vigia0, LAB0
     if equipo_json0 is None:
         E.EQUIPO_JSON.unlink(missing_ok=True)

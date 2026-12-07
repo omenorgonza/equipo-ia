@@ -6552,19 +6552,62 @@ def tareas_en_curso_lab(excluir_pid: int | None = None) -> list[str]:
     return salida
 
 
-def doing_tablero(cfg: dict) -> list[str] | None:
-    """Tarjetas abiertas en Doing del tablero de este proyecto (cualquier repo del tablero), aunque nadie las esté
-    trabajando ahora mismo. [] sin tablero; None si no se ha podido leer (quien llama espera, por si acaso)."""
-    tb = cfg.get("tablero") or {}
-    if cfg.get("fuente_cola") != "tablero" or not tb.get("numero"):
-        return []
+def tableros_lab(cfg: dict) -> list[tuple[str, dict | None]]:
+    """(proyecto, cfg) de cada proyecto del laboratorio: este (con su cfg ya cargado) y los demás
+    (proyectos/*/config.json y el config.json de la raíz del modo de un solo proyecto), aunque su coordinador esté
+    parado: el código se actualiza para todos. cfg None: su config.json no se ha podido leer."""
+    lab = LAB
     try:
-        items = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"]).items()
-    except Exception as e:  # noqa: BLE001 — sin red o sin permisos: no se sabe qué hay en Doing
-        log(f"Actualización: no pude leer el tablero para ver qué hay en Doing ({_corto(str(e), 160)})")
-        return None
-    return [f"{PROYECTO + ' ' if PROYECTO else ''}#{it['numero']}" for it in items
-            if it.get("abierta") and it.get("estado") == T.DOING]
+        comun = json.loads((lab / "equipo.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        comun = {}
+    comun = comun if isinstance(comun, dict) else {}
+    salida: list[tuple[str, dict | None]] = [(PROYECTO or "", cfg)]
+    rutas = [("", lab / "config.json")]
+    if (lab / "proyectos").is_dir():
+        rutas += [(p.name, p / "config.json") for p in sorted((lab / "proyectos").iterdir()) if p.is_dir()]
+    for nombre, ruta in rutas:
+        if nombre == (PROYECTO or "") or not ruta.is_file():
+            continue
+        try:
+            c = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            c = None
+        if not isinstance(c, dict):
+            salida.append((nombre, None))
+            continue
+        gh = c.get("gh_bin") or comun.get("gh_bin") or cfg.get("gh_bin") or ["gh"]
+        salida.append((nombre, {**c, "gh_bin": [gh] if isinstance(gh, str) else gh}))
+    return salida
+
+
+def doing_tablero(cfg: dict) -> list[str]:
+    """Tarjetas abiertas en Doing de los tableros de TODOS los proyectos del laboratorio (cualquier repo de cada
+    tablero), aunque nadie las esté trabajando ahora mismo: p. ej. «demo #12». Un tablero que no se ha podido leer
+    aparece como «tablero de X sin leer» (quien llama espera, por si acaso). Un tablero compartido se lee una vez."""
+    salida: list[str] = []
+    vistos: set[tuple[str, str]] = set()
+    for nombre, c in tableros_lab(cfg):
+        quien = nombre or "el laboratorio"
+        if c is None:
+            salida.append(f"tablero de {quien} sin leer (config.json ilegible)")
+            continue
+        tb = c.get("tablero") if isinstance(c.get("tablero"), dict) else {}
+        if c.get("fuente_cola") != "tablero" or not tb.get("numero") or not tb.get("owner"):
+            continue
+        clave = (str(tb["owner"]).lower(), str(tb["numero"]))
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        try:
+            items = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), c["gh_bin"]).items()
+        except Exception as e:  # noqa: BLE001 — sin red o sin permisos: no se sabe qué hay en Doing
+            log(f"Actualización: no pude leer el tablero de {quien} para ver qué hay en Doing ({_corto(str(e), 160)})")
+            salida.append(f"tablero de {quien} sin leer")
+            continue
+        salida += [f"{nombre + ' ' if nombre else ''}#{it['numero']}" for it in items
+                   if it.get("abierta") and it.get("estado") == T.DOING]
+    return salida
 
 
 def _traer_si_toca(cfg: dict, forzar: bool = False) -> None:
@@ -6613,10 +6656,7 @@ def revisar_actualizacion(cfg: dict) -> str | None:
         return None
     # Toca actualizar (automática, pedida desde el panel, o el pull ya lo hizo otro): solo en un hueco sin tareas.
     otras = tareas_en_curso_lab(excluir_pid=os.getpid())
-    doing = doing_tablero(cfg)
-    otras += [t for t in (doing or []) if t not in otras]
-    if doing is None:
-        otras.append("tablero sin leer")
+    otras += [t for t in doing_tablero(cfg) if t not in otras]  # los tableros de todos los proyectos
     if otras:
         PAUSA_ACTUALIZACION = (f"Actualización pendiente: espero a que terminen las tareas en curso o en Doing "
                                f"({', '.join(otras[:6])}{f' y {len(otras) - 6} más' if len(otras) > 6 else ''}) "
@@ -7232,6 +7272,10 @@ def cmd_vigilar(_a) -> None:
     global VIGILANDO
     cfg = cargar_config()
     VIGILANDO = True  # trae origin/main del laboratorio de vez en cuando para el aviso de código sin cargar
+    # Solo ensayo (#161): el `vigilar` relanzado tras actualizar se comprueba de verdad deteniéndose tras ese paso,
+    # igual que `una-vez --detener-tras`. La variable pasa al proceso nuevo con el reinicio.
+    detener = os.environ.get("EQUIPO_IA_ENSAYO_DETENER_TRAS") or None
+    detener = detener if detener in PASOS[:-1] else None
     STOP_PATH.unlink(missing_ok=True)
     reiniciar = False
     with cerrojo_coordinador():
@@ -7247,7 +7291,7 @@ def cmd_vigilar(_a) -> None:
                 except Exception as e:  # noqa: BLE001 — la actualización nunca para el equipo
                     log(f"Actualización: no pude comprobarla ({_corto(str(e), 200)})")
                 try:
-                    res = procesar_cola(cfg)
+                    res = procesar_cola(cfg, detener)
                 except Transitorio as e:
                     log(f"Error de red consultando la cola: {str(e)[:200]}")
                     res = {}

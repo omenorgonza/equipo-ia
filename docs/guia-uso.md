@@ -469,9 +469,11 @@ elijas en el recuadro **Actualización** del panel (arriba, antes de «¿Qué ha
 
 «Algo en curso» es cualquiera de estas cosas: una tarea que un coordinador vivo está haciendo, una tarea que el
 registro de algún proyecto da por empezada y sin terminar (aunque su coordinador esté parado) o una tarjeta en
-**Doing** del tablero del proyecto, aunque nadie la esté trabajando. Las tareas empezadas sí se retoman y terminan
-durante la espera; si una tarjeta se quedó en Doing a mano, la actualización espera hasta que la muevas. Si el tablero
-no se puede leer (sin red), también espera: no se cambia el código sin saber qué hay en marcha.
+**Doing** del tablero de **cualquier proyecto** del laboratorio, aunque nadie la esté trabajando y su coordinador
+esté parado: el código es el mismo para todos, así que el coordinador que actualiza mira los tableros de todos los
+proyectos, no solo el suyo. Las tareas empezadas sí se retoman y terminan durante la espera; si una tarjeta se quedó
+en Doing a mano, la actualización espera hasta que la muevas. Si un tablero no se puede leer (sin red) o el
+`config.json` de un proyecto está roto, también espera: no se cambia el código sin saber qué hay en marcha.
 
 También desde la terminal: `python3 equipo.py actualizar` (lo mismo que el botón) y
 `python3 equipo.py actualizar modo automatica` (cambia el modo).
