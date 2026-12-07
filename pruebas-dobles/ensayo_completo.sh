@@ -2754,6 +2754,9 @@ try:
     pets = peticiones()
     assert len(pets) == 1 and pets[0]["modelo"] == "ollama/gemma3:12b", pets
     assert pets[0]["peticion"].startswith("Explica en español") and token not in pets[0]["peticion"], pets
+    # env.sh exporta ANTHROPIC_API_KEY: si llegara al traductor, fake_agente saldría con «FUGA DE CREDENCIALES» y no
+    # habría frase. Además se lanza en una carpeta temporal vacía, no en el lab.
+    assert "ANTHROPIC_API_KEY" in os.environ and Path(pets[0]["cwd"]).name.startswith("traductor-"), pets
     # El mismo Bloqueo procesado otra vez sin que la tarea haya vuelto a trabajar: ni otro intento ni otro aviso
     p._bloquear(con, n, fallo(12))
     assert len([c for m, c in p.gh.com if m == n]) == 1, p.gh.com

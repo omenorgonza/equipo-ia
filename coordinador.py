@@ -2647,6 +2647,33 @@ def entorno_opencode() -> dict:
     return env
 
 
+def traductor_avisos(cfg: dict | None = None):
+    """Traductor de «Qué ha pasado» (#136/#137) lanzado como cualquier otro agente del coordinador: con
+    `entorno_opencode()` (sin variables de proveedor ni claves de la nube, y con el opencode.json del lab) y PWD en una
+    carpeta temporal vacía. `D.traductor_de_config` hereda el entorno entero del coordinador. Sin `cfg`, la config de
+    disco del proyecto en curso (como `D.preparar_aviso`). None si no hay un traductor local válido (→ plantilla)."""
+    c = cfg if cfg is not None else D._cfg_disco()
+    if D.traductor_de_config(c) is None:   # valida el agente (local, activo, con bin y modelo) y avisa en el log
+        return None
+    dc = D.config(c)
+    ag = c["agentes"][dc["traductor"]]
+    binario = [ag["bin"]] if isinstance(ag["bin"], str) else ag["bin"]
+    cmd = [str(x) for x in binario] + ["run"] + (["--standalone"] if ag.get("standalone", True) else []) \
+        + ["--model", ag["modelo"]]
+    limite = dc["traductor_timeout_s"] or D.DEFECTOS["traductor_timeout_s"]
+
+    def traducir(peticion: str) -> str:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="traductor-") as d:
+            r = subprocess.run(cmd + [peticion], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=limite, cwd=d,
+                               env=env_con_pwd(entorno_opencode(), Path(d)))
+        if r.returncode != 0:
+            raise RuntimeError(f"traductor salió con {r.returncode}")
+        return r.stdout
+    return traducir
+
+
 class FueraDelWorktree(Bloqueo):
     """El agente escribió fuera de su carpeta de trabajo (ya deshecho). Lleva la ejecución para guardar su log."""
 
@@ -4122,6 +4149,11 @@ class Procesador:
             D.marcar_pausa(ESTADO, numero, desde=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
         except OSError as e:
             log(f"#{numero}: no pude marcar el inicio de la pausa ({_corto(str(e), 160)})")
+        try:  # #137: intento + «Qué ha pasado» con el traductor sin credenciales (guardar_opciones ya no lo repite)
+            D.preparar_aviso(ESTADO, numero, diag, vez=D.vez_del_fallo(ESTADO, numero, diag),
+                             traductor=traductor_avisos() or False)   # False: plantilla, sin volver a buscarlo
+        except Exception as e:  # noqa: BLE001 — sin esto, guardar_opciones lo prepara como siempre
+            log(f"#{numero}: no pude preparar el aviso ({_corto(str(e), 160)})")
         try:  # #59: `/opcion N` en la issue elige entre estas mismas opciones
             D.guardar_opciones(ESTADO, numero, diag)
         except OSError as e:
