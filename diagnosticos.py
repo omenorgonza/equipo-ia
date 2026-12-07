@@ -344,7 +344,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        + (f"El primer error del log es: `{detalle}`. " if detalle else "")
                        + "Suele ser un fallo pequeño (una línea en una prueba) que el agente corrige con el log.")
         opciones = [
-            _op("Reintentar con el agente", f"«Reintentar con el agente» en el panel o `reanudar {n} --desde agente`: "
+            _op("Reintentar con el agente", f"«Corregir con el agente» en el panel o `reanudar {n} --desde agente`: "
                 "recibe el extracto del log de la CI.", True, "si vuelve a fallar en lo mismo, pasa a B",
                 _reanudar("agente"),
                 aviso=("Pide al asistente que intente resolver el fallo.",
@@ -366,7 +366,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "Cada ciclo el coordinador prueba un merge: si sale limpio lo hace solo, sin llamar al agente. "
                        "Esta vez el merge no es limpio (conflicto real).")
         opciones = [
-            _op("Reintentar con el agente", f"«Reintentar con el agente» o `reanudar {n} --desde agente`: parte de la "
+            _op("Reintentar con el agente", f"«Corregir con el agente» o `reanudar {n} --desde agente`: parte de la "
                 "base actualizada y recibe los archivos en conflicto y sus cambios anteriores.", True,
                 "si el resultado mezcla mal las dos versiones, pasa a B", _reanudar("agente"),
                 aviso=("Pide al asistente que intente resolver el fallo.",
@@ -491,7 +491,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                            "pausa hasta que la reanudes.")
             opciones = [
                 _op("Reanudar cuando se renueve la cuota", "Cuando pase la hora de renovación que indica el CLI, "
-                    f"`reanudar {n}` (o «Reanudar» en el panel).", True, "si corre prisa, pasa a B", _reanudar(),
+                    f"`reanudar {n}` (o «Continuar» en el panel).", True, "si corre prisa, pasa a B", _reanudar(),
                     aviso=("Tú vuelves a iniciar la tarea cuando haya uso disponible.",
                            "Esperar a la renovación y volver para reanudar.",
                            "Si reanudas antes de tiempo, la tarea volverá a pararse.")),
@@ -549,6 +549,24 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             # #136: evidencia para el traductor de `preparar_aviso`; no se publica. Entera: `peticion_traductor` la
             # filtra y después la corta (cortar antes podría partir un secreto y dejar una parte sin filtrar)
             "evidencia": texto or ""}
+
+
+def recomendacion_pausa(caso: str, reintentar: bool) -> tuple[str, str]:
+    """El botón preferido entre los que ofrece el panel y el motivo para elegirlo."""
+    if reintentar and caso in ("ci-rojo", "pruebas", "conflictos", "otro"):
+        motivo = {
+            "ci-rojo": "Falló una comprobación de la PR. El agente recibe el fallo para intentar corregirlo.",
+            "pruebas": "Fallaron las pruebas locales. El agente recibe el fallo para intentar corregirlo.",
+            "conflictos": "La PR tiene conflictos. El agente puede intentar combinar los cambios.",
+        }.get(caso, "El agente debe revisar el trabajo pendiente antes de continuar.")
+        return "reintentar", motivo
+    motivo = {
+        "cuota": "Cuando se renueve la cuota, la tarea puede seguir desde el paso pendiente.",
+        "red": "Cuando el servicio vuelva a responder, se puede repetir el paso pendiente.",
+        "push": "Cuando se resuelva el problema de envío, se puede repetir ese paso.",
+        "dependencias": "Cuando las tareas previas estén listas, esta tarea puede continuar.",
+    }.get(caso, "Una vez resuelta la causa de la pausa, se puede seguir desde el paso pendiente.")
+    return "reanudar", motivo
 
 
 TITULOS = {

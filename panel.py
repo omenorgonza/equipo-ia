@@ -837,11 +837,13 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                             "CI en rojo", "sin modificar", "Pruebas fallidas", "PR con conflictos")),
                     reanudar=True,
                 )
+                aviso["recomendada"], aviso["motivo_recomendacion"] = D.recomendacion_pausa(
+                    diag["caso"], aviso["reintentar"])
                 tarjeta.update(aviso)
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} en pausa",
                                            "caso": diag["caso"], "diagnostico": diag["titulo"],
-                                           "url": it["url"], **aviso})
+                                           "url": it["url"], "repo": it["repo"], **aviso})
             elif e == T.REVIEW:
                 salida["atencion"].append({"nivel": "alta", "tipo": "revision",
                                            "texto": f"PR para revisar: #{it['numero']} {it['titulo'][:70]}",
