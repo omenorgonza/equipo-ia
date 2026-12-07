@@ -138,6 +138,8 @@
   .aviso-pausa li { padding: 6px; margin-bottom: 4px; }
   .aviso-pausa .recomendada { border-inline-start: 3px solid var(--accent); }
   .aviso-pausa .tecnico { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .acciones-pausa { margin: 6px 0; }
+  .motivo-pausa { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
   .tarj { flex-wrap: wrap; }
   .tarj .sig-t { width: 100%; color: var(--muted); font-size: 12.5px; padding-left: 2px; }
   /* Dependencias pendientes (sección «Dependencias» + «Blocked by» de GitHub) de las tareas en To Do. */
@@ -392,9 +394,18 @@ function htmlAvisoPausa(a) {
 }
 
 function botonesPausa(p, a) {
-  return `
-    ${a.reintentar ? `<button class="mini" onclick="reintentar('${p}', ${a.numero})">Reintentar con el agente</button>` : ""}
-    ${a.reanudar ? `<button class="mini" onclick="reanudar('${p}', ${a.numero})" title="Continúa desde el paso pendiente sin volver a llamar al agente">Reanudar</button>` : ""}`;
+  if (!a.recomendada) return "";
+  const titulos = {reanudar: "▶ Continuar", reintentar: "🔧 Corregir con el agente"};
+  const otra = a.recomendada === "reanudar" ? "reintentar" : "reanudar";
+  const boton = accion => {
+    const principal = a.recomendada === accion;
+    const aviso = principal ? "" : `Se recomienda ${titulos[a.recomendada]}. ${a.motivo_recomendacion}\n\n¿Quieres usar «${titulos[accion]}» de todos modos?`;
+    return `<button type="button" class="mini${principal ? " primary" : ""}"
+      data-confirmacion="${esc(aviso)}" onclick="if (!this.dataset.confirmacion || confirm(this.dataset.confirmacion)) ${accion}('${p}', ${a.numero})"
+      >${principal ? "⭐ " : ""}${titulos[accion]}</button>`;
+  };
+  return `<div class="acciones-pausa"><div class="acciones">${boton(a.recomendada)}${a[otra] ? boton(otra) : ""}</div>
+    <p class="motivo-pausa">${esc(a.motivo_recomendacion)}</p></div>`;
 }
 
 function pintar() {
@@ -415,18 +426,20 @@ function pintar() {
   document.getElementById("atencion").innerHTML = urgente.length ? urgente.map(a => `
     <div class="at ${a.nivel} ${a.tipo === "atasco" ? "atasco" : ""}"><span class="p c-${esc(a.color)}">${esc(a.proyecto)}</span>
       <div class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}
-        ${a.tipo === "bloqueo" ? htmlAvisoPausa(a) : (a.opciones || []).length ? `<span class="luego opciones">${a.opciones.map(esc).join("<br>")}</span>` : ""}</div>
+        ${a.tipo === "bloqueo" ? botonesPausa(a.proyecto, a) + htmlAvisoPausa(a) : (a.opciones || []).length ? `<span class="luego opciones">${a.opciones.map(esc).join("<br>")}</span>` : ""}</div>
       ${a.arrancar ? `<button class="mini primary" onclick="accion('${a.proyecto}','arrancar')">Arrancar equipo</button>` : ""}
       ${a.progreso ? `<button class="mini" onclick="verProgreso('${a.proyecto}', ${a.numero})">Ver progreso</button>` : ""}
-      ${botonesPausa(a.proyecto, a)}
     </div>`).join("") : `<div class="vacio">Nada urgente. El equipo puede seguir solo. 🎉</div>`;
 
   const sig = ps.filter(p => p.siguiente && (p.siguiente.resumen || p.siguiente.error));
   sig.sort((a, b) => (b.siguiente.acciones || []).length - (a.siguiente.acciones || []).length || a.nombre.localeCompare(b.nombre));
   document.getElementById("siguiente").innerHTML = sig.length ? sig.map(p => {
     const s = p.siguiente, acciones = s.acciones || [], primera = acciones[0], esperas = s.esperas || [];
+    const pausa = primera?.comando?.startsWith("reanudar") && p.atencion.find(t =>
+      t.recomendada && t.numero === primera.numero && t.repo === primera.repo);
+    const texto = pausa ? pausa.texto : s.resumen;
     const resumen = primera && primera.url
-      ? `<a href="${esc(primera.url)}" target="_blank" rel="noopener">${esc(s.resumen)}</a>` : esc(s.resumen);
+      ? `<a href="${esc(primera.url)}" target="_blank" rel="noopener">${esc(texto)}</a>` : esc(texto);
     return `<div class="at sig ${primera ? "alta" : ""}"><span class="p c-${esc(p.color)}">${esc(p.nombre)}</span>
       <span class="t"><b>${resumen}</b>
         ${acciones.length > 1 ? `<span class="luego">Después: ${acciones.slice(1, 5).map((a, i) => `${i + 2}. ${esc(a.texto)}`).join(" · ")}</span>` : ""}
@@ -434,7 +447,7 @@ function pintar() {
         ${(s.en_cola || []).length ? `<span class="luego">En cola de To Do: ${s.en_cola.map(e => `#${e.numero} ${esc(e.texto)}`).join(" · ")}</span>` : ""}
         ${s.error ? `<span class="luego">Aviso: ${esc(s.error)}</span>` : ""}
       </span>
-      ${primera ? botonSiguiente(p.nombre, primera) : ""}
+      ${pausa ? botonesPausa(p.nombre, pausa) : primera ? botonSiguiente(p.nombre, primera) : ""}
     </div>`; }).join("") : `<div class="vacio">Sin tablero todavía: no hay siguiente paso que calcular.</div>`;
 
   const abiertos = new Set([...document.querySelectorAll("details[data-p]")].filter(d => d.open).map(d => d.dataset.p));
@@ -475,7 +488,7 @@ function pintar() {
           ${htmlDistintivo(t)}${htmlSubtareas(t)}
           ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
             `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
-          ${t.que_ha_pasado ? htmlAvisoPausa(t) + botonesPausa(p.nombre, t) :
+          ${t.que_ha_pasado ? botonesPausa(p.nombre, t) + htmlAvisoPausa(t) :
             t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
       ${htmlEscalado(p)}
       <div class="acciones">

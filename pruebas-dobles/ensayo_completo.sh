@@ -3040,6 +3040,7 @@ assert blq["caso"] == "ci-rojo" and blq["diagnostico"] == "CI en rojo", blq
 assert blq["intento"] == "2.º intento · mismo fallo", blq
 assert [o["titulo"] for o in blq["opciones"] if o["recomendada"]] == ["Cambiar de agente"], blq
 assert blq["reintentar"] and blq["reanudar"], blq
+assert blq["recomendada"] == "reintentar" and "comprobación de la PR" in blq["motivo_recomendacion"], blq
 PY
 # Fuera de la cola: B pasa a Backlog y el bloqueo mutuo desaparece de los avisos en el ciclo siguiente
 NB="$NDB" python3 - <<'PY'
@@ -3237,6 +3238,7 @@ e = P.estado_proyecto("demo", forzar=True)
 b = [a for a in e["atencion"] if a["tipo"] == "bloqueo" and a["numero"] == int(os.environ["NQ"])]
 assert b and b[0]["caso"] == "cuota", e["atencion"]
 aviso = b[0]
+assert aviso["recomendada"] == "reanudar" and "renueve la cuota" in aviso["motivo_recomendacion"], aviso
 esperado = sys.argv[1]
 assert [o["titulo"] for o in aviso["opciones"] if o["recomendada"]] == [esperado], aviso
 if esperado != "Esperar":
@@ -3471,8 +3473,10 @@ bloqueadas = [t for grupo in p['tarjetas'].values() for t in grupo if t['bloqueo
 assert bloqueadas, p['tarjetas']
 for t in bloqueadas:
     a = avisos[t['url']]
-    for campo in ('que_ha_pasado', 'intento', 'perdido', 'si_no_haces_nada', 'tecnico'):
+    for campo in ('que_ha_pasado', 'intento', 'perdido', 'si_no_haces_nada', 'tecnico',
+                  'recomendada', 'motivo_recomendacion'):
         assert isinstance(t[campo], str) and t[campo].strip() and t[campo] == a[campo], t
+    assert t['recomendada'] in ('reanudar', 'reintentar') and t[t['recomendada']], t
     assert t['reanudar'] and t['opciones'] == a['opciones'], t
     assert sum(o['recomendada'] for o in t['opciones']) == 1, t
     for opcion in t['opciones']:
@@ -4538,6 +4542,73 @@ PY
 node "$S.resumen-motores.js" && ok "Motores: el resumen solo nombra al coordinador si tiene pasos en curso (esperas de turno aparte)" \
   || mal "Motores: resumen bajo el diagrama"
 fi
+python3 - <<'PY' && ok "HTML de los botones de pausa bien anidado y confirmación de la alternativa" || mal "HTML o acciones de pausa incorrectos"
+import json
+import re
+import subprocess
+from html.parser import HTMLParser
+from pathlib import Path
+
+import diagnosticos as D
+
+class Pausa(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.pila, self.botones = [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "button":
+            assert self.pila == ["div", "div"], self.pila
+            self.botones.append(dict(attrs))
+        if tag == "p":
+            assert self.pila == ["div"], self.pila
+        self.pila.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.pila and self.pila.pop() == tag, (tag, self.pila)
+
+h = Path("panel.html").read_text(encoding="utf-8")
+js = re.search(r"^function esc\(s\).*", h, re.M).group()
+js += "\n" + re.search(r"^function botonesPausa\(.*?^}", h, re.M | re.S).group()
+for causa, permite_corregir, accion, etiqueta in (
+    ("CI en rojo: pruebas=FAILURE", True, "reintentar", "🔧 Corregir con el agente"),
+    ("Cuota agotada", False, "reanudar", "▶ Continuar"),
+    ("Error de red persistente: GitHub no responde", False, "reanudar", "▶ Continuar"),
+):
+    recomendada, motivo = D.recomendacion_pausa(D.clasificar(causa), permite_corregir)
+    assert recomendada == accion and motivo
+    datos = dict(numero=7, reanudar=True, reintentar=permite_corregir,
+                 recomendada=recomendada, motivo_recomendacion=motivo)
+    salida = subprocess.check_output(
+        ["node", "-e", js + '\nconsole.log(botonesPausa("demo", ' + json.dumps(datos) + '));'],
+        text=True,
+    )
+    p = Pausa()
+    p.feed(salida)
+    p.close()
+    assert not p.pila and len(p.botones) == 1 + permite_corregir, salida
+    assert f"⭐ {etiqueta}" in salida and motivo in salida, salida
+    assert p.botones[0]["class"] == "mini primary" and not p.botones[0]["data-confirmacion"], salida
+    if permite_corregir:
+        alternativo = p.botones[1]
+        assert alternativo["class"] == "mini" and motivo in alternativo["data-confirmacion"], salida
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+const boton = JSON.parse(process.argv[1]);
+const pulsar = new Function(boton.onclick).bind({dataset: {confirmacion: boton["data-confirmacion"]}});
+let llamadas = 0;
+global.reanudar = (proyecto, numero) => {
+    assert.deepEqual([proyecto, numero], ["demo", 7]);
+    llamadas++;
+};
+global.confirm = motivo => { assert.equal(motivo, boton["data-confirmacion"]); return false; };
+pulsar();
+assert.equal(llamadas, 0);
+global.confirm = () => true;
+pulsar();
+assert.equal(llamadas, 1);
+""", json.dumps(alternativo)], check=True)
+PY
 python3 - <<'PY' && ok "HTML del panel bien anidado" || mal "HTML del panel mal anidado (section/div/form)"
 from html.parser import HTMLParser
 class P(HTMLParser):

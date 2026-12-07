@@ -33,12 +33,16 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
   esperando algo que no llega, ver [Parar el equipo](guia-uso.md#parar-el-equipo).
 - **Ver log** muestra las últimas 60 líneas del log del coordinador (`proyectos/<p>/estado/vigilar.log`).
 
-## Reanudar y Reintentar con el agente
+## Continuar o corregir con el agente
 
-Toda tarjeta bloqueada tiene **Reanudar** (`coordinador.py reanudar N`: sigue desde el paso pendiente, sin
-volver a llamar al agente si su trabajo ya está hecho); las que fallaron por CI, pruebas o falta de cambios
-tienen además **Reintentar con el agente** (`reanudar N --desde agente`), que le pasa el fallo para que lo
-corrija.
+El panel destaca con ⭐ el botón recomendado para cada pausa y muestra el motivo junto a los botones.
+Con la CI en rojo, **🔧 Corregir con el agente** (`reanudar N --desde agente`) le pasa el fallo al agente
+para que intente corregirlo. Con la cuota agotada o un error de conexión con GitHub, **▶ Continuar**
+(`reanudar N`) retoma el paso pendiente cuando se resuelve la causa. Si eliges el otro botón cuando
+está disponible, el panel te pide confirmación y te recuerda el motivo.
+
+`GET /api/estado` incluye `recomendada` (`reanudar` o `reintentar`) y
+`motivo_recomendacion` en la tarjeta en pausa y en su aviso de atención.
 
 ## Escalado al senior
 
