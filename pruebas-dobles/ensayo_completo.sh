@@ -2382,7 +2382,7 @@ with patch.object(panel.E, "PROYECTOS", t.parent), patch.object(panel.E, "cfg_pr
      patch.object(panel, "datos_repo", return_value={"alertas": {}, "ci": {}, "secreto": True}):
     for proyecto, esperada in (("propietario", "Esperar al ciclo siguiente"), ("ajeno", "Retirarlo tú")):
         aviso, = [a for a in panel.estado_proyecto(proyecto)["atencion"] if a["tipo"] == "bloqueo"]
-        assert aviso["opciones"][0].startswith(f"⭐ A. {esperada}:"), aviso
+        assert recomendada(aviso) == [esperada], aviso
 temporal.cleanup()
 # Cuota: solo se promete la reanudación sola si el coordinador la ha programado (arreglar_solos)
 q = D.diagnosticar("Cuota agotada o límite de uso alcanzado", 3)
@@ -3027,7 +3027,7 @@ av = [a for a in json.load(open("proyectos/demo/estado/avisos.json"))["avisos"] 
 assert av and av[0]["opciones"][0].startswith(f"⭐ A. Primero, desbloquea #{na} (tarea raíz)"), av
 assert f"Primera acción: desbloquea #{na}" in av[0]["texto"] and f"#{n}" in av[0]["texto"], av
 PY
-NB="$NDB" python3 - <<'PY' && ok "panel: equipo parado con tareas en To Do (con «Arrancar equipo») y bloqueos con su árbol de soluciones" || mal "panel: avisos del equipo parado y diagnóstico de bloqueos"
+NA="$NDA" NB="$NDB" python3 - <<'PY' && ok "panel: equipo parado con tareas en To Do (con «Arrancar equipo») y bloqueos con su árbol de soluciones" || mal "panel: avisos del equipo parado y diagnóstico de bloqueos"
 import os
 import panel as P
 e = P.estado_proyecto("demo", forzar=True)
@@ -3035,8 +3035,11 @@ assert not e["activo"]
 par = [a for a in e["atencion"] if a["tipo"] == "parado"]
 assert par and par[0]["arrancar"] and f"#{os.environ['NB']}" in par[0]["texto"] and par[0]["opciones"][0].startswith("⭐"), e["atencion"][:3]
 assert e["atencion"][0]["tipo"] == "parado", e["atencion"][0]
-blq = [a for a in e["atencion"] if a["tipo"] == "bloqueo" and a.get("caso") == "ci-rojo"]
-assert blq and blq[0]["diagnostico"] == "CI en rojo" and blq[0]["opciones"][0].startswith("⭐ A. Reintentar con el agente"), blq
+blq, = [a for a in e["atencion"] if a["tipo"] == "bloqueo" and a["numero"] == int(os.environ["NA"])]
+assert blq["caso"] == "ci-rojo" and blq["diagnostico"] == "CI en rojo", blq
+assert blq["intento"] == "2.º intento · mismo fallo", blq
+assert [o["titulo"] for o in blq["opciones"] if o["recomendada"]] == ["Cambiar de agente"], blq
+assert blq["reintentar"] and blq["reanudar"], blq
 PY
 # Fuera de la cola: B pasa a Backlog y el bloqueo mutuo desaparece de los avisos en el ciclo siguiente
 NB="$NDB" python3 - <<'PY'
@@ -3233,10 +3236,12 @@ import panel as P
 e = P.estado_proyecto("demo", forzar=True)
 b = [a for a in e["atencion"] if a["tipo"] == "bloqueo" and a["numero"] == int(os.environ["NQ"])]
 assert b and b[0]["caso"] == "cuota", e["atencion"]
+aviso = b[0]
 esperado = sys.argv[1]
-assert b[0]["opciones"][0].startswith(f"⭐ A. {esperado}:"), b[0]["opciones"]
+assert [o["titulo"] for o in aviso["opciones"] if o["recomendada"]] == [esperado], aviso
 if esperado != "Esperar":
-    assert not any(". Esperar:" in o or "se reanuda sola" in o for o in b[0]["opciones"]), b[0]["opciones"]
+    assert all(o["titulo"] != "Esperar" for o in aviso["opciones"]), aviso
+    assert "se reanuda sola" not in aviso["tecnico"] and "se reanudará sola" not in aviso["si_no_haces_nada"], aviso
 PY
 NQ="$NDQ" python3 "$S.panel-cuota.py" "Esperar" \
   && ok "panel: cuota con reanudación programada → ⭐ Esperar" || mal "panel: cuota con reanudación programada"
@@ -3458,6 +3463,21 @@ import json,os,sys; d=json.load(sys.stdin); n=[p['nombre'] for p in d['proyectos
 assert {'ensayo','demo'} <= set(n), n
 assert d['nombre_equipo'] == os.environ['NOMBRE_EQUIPO'], d['nombre_equipo']
 assert all(p['error'] is None for p in d['proyectos']), [p['error'] for p in d['proyectos']]" && ok "estado de todos los proyectos" || mal "api/estado"
+curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
+import json,sys
+p = next(p for p in json.load(sys.stdin)['proyectos'] if p['nombre'] == 'demo')
+avisos = {a['url']: a for a in p['atencion'] if a['tipo'] == 'bloqueo'}
+bloqueadas = [t for grupo in p['tarjetas'].values() for t in grupo if t['bloqueo']]
+assert bloqueadas, p['tarjetas']
+for t in bloqueadas:
+    a = avisos[t['url']]
+    for campo in ('que_ha_pasado', 'intento', 'perdido', 'si_no_haces_nada', 'tecnico'):
+        assert isinstance(t[campo], str) and t[campo].strip() and t[campo] == a[campo], t
+    assert t['reanudar'] and t['opciones'] == a['opciones'], t
+    assert sum(o['recomendada'] for o in t['opciones']) == 1, t
+    for opcion in t['opciones']:
+        assert all(isinstance(opcion[c], str) and opcion[c].strip() for c in ('hace', 'cuesta', 'riesgo')), opcion
+" && ok "panel: aviso sencillo y opciones en las tarjetas bloqueadas" || mal "panel: aviso sencillo de bloqueo"
 curl -sf "http://127.0.0.1:$PUERTO/api/estado" | python3 -c "
 import json,sys; d={p['nombre']: p for p in json.load(sys.stdin)['proyectos']}
 s=d['demo']['siguiente']

@@ -766,6 +766,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         # #58: con `diagnosticos.arreglar_solos` desactivado el coordinador no reanuda nada solo, aunque en el registro
         # quede la hora que programó cuando estaba activo: el panel ya no recomienda esperar.
         reanudar = reanudaciones(nombre) if D.config(cfg)["arreglar_solos"] else {}
+        intentos = D._leer(directorio_proyecto / "estado" / D.INTENTOS)
         indice ={((x["repo"] or "").lower(), x["numero"]): x for x in its}
         etiqueta_de = {a: c["etiqueta"] for a, c in (cfg.get("agentes") or {}).items()
                        if isinstance(c, dict) and isinstance(c.get("etiqueta"), str)}
@@ -819,15 +820,28 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 if cuando:
                     extra_diag["reanudar_en"] = D.hora_local(cuando)
                 diag = D.diagnosticar(it["bloqueo"], it["numero"], extra=extra_diag, cfg=cfg)
+                historial = intentos.get(str(it["numero"])) if (it["repo"] or "").lower() == repo_cola else None
+                fallos = historial.get("fallos") if isinstance(historial, dict) else None
+                ultimo = fallos[-1] if isinstance(fallos, list) and fallos else None
+                if isinstance(ultimo, dict) and ultimo.get("caso") == diag["caso"]:
+                    D.aplicar_intento(diag, ultimo)
+                aviso = {k: diag[k] for k in ("que_ha_pasado", "perdido", "si_no_haces_nada")}
+                aviso.update(
+                    intento=diag.get("cabecera") or "1.er intento",
+                    opciones=[{k: o[k] for k in ("titulo", "recomendada", "hace", "cuesta", "riesgo")}
+                              for o in diag["opciones"]],
+                    tecnico=C.publicable("\n\n".join((
+                        it["bloqueo"], diag["explicacion"], D.arbol(diag["opciones"])))),
+                    reintentar=not sin_reintento(it["bloqueo"]) and any(
+                        marca in it["bloqueo"] for marca in (
+                            "CI en rojo", "sin modificar", "Pruebas fallidas", "PR con conflictos")),
+                    reanudar=True,
+                )
+                tarjeta.update(aviso)
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
-                                           "texto": f"#{it['numero']} bloqueada: {it['bloqueo'][:160]}",
+                                           "texto": f"#{it['numero']} en pausa",
                                            "caso": diag["caso"], "diagnostico": diag["titulo"],
-                                           "opciones": D.opciones_cortas(diag["opciones"]),
-                                           "url": it["url"], "reintentar": not sin_reintento(it["bloqueo"]) and (
-                                               "CI en rojo" in it["bloqueo"] or "sin modificar" in it["bloqueo"]
-                                               or "Pruebas fallidas" in it["bloqueo"]
-                                               or "PR con conflictos" in it["bloqueo"]),
-                                           "reanudar": True})
+                                           "url": it["url"], **aviso})
             elif e == T.REVIEW:
                 salida["atencion"].append({"nivel": "alta", "tipo": "revision",
                                            "texto": f"PR para revisar: #{it['numero']} {it['titulo'][:70]}",

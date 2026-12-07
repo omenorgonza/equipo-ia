@@ -134,6 +134,10 @@
   .at.sig .t b { font-weight: 600; }
   .at.sig .luego { display: block; color: var(--muted); font-size: 13px; }
   .at .luego.opciones { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .aviso-pausa { width: 100%; }
+  .aviso-pausa li { padding: 6px; margin-bottom: 4px; }
+  .aviso-pausa .recomendada { border-inline-start: 3px solid var(--accent); }
+  .aviso-pausa .tecnico { white-space: pre-wrap; overflow-wrap: anywhere; }
   .tarj { flex-wrap: wrap; }
   .tarj .sig-t { width: 100%; color: var(--muted); font-size: 12.5px; padding-left: 2px; }
   /* Dependencias pendientes (sección «Dependencias» + «Blocked by» de GitHub) de las tareas en To Do. */
@@ -373,6 +377,26 @@ async function cargar(forzar) {
   if (!document.getElementById("cocina-box").hidden) pintarSelectorCocina();
 }
 
+function htmlAvisoPausa(a) {
+  return `<div class="aviso-pausa">
+    <p><b>Qué ha pasado</b><br>${esc(a.que_ha_pasado)}<br><small>${esc(a.intento)}</small></p>
+    <p><b>¿Se ha perdido algo?</b><br>${esc(a.perdido)}</p>
+    <ol>${a.opciones.map(o => `<li class="${o.recomendada ? "recomendada" : ""}">
+      <b>${esc(o.titulo)}</b>${o.recomendada ? " · Recomendada" : ""}<br>
+      <b>Qué hace</b> · ${esc(o.hace)}<br>
+      <b>Cuesta</b> · ${esc(o.cuesta)}<br>
+      <b>Riesgo</b> · ${esc(o.riesgo)}</li>`).join("")}</ol>
+    <p><b>Si no haces nada</b><br>${esc(a.si_no_haces_nada)}</p>
+    <details><summary>Detalles técnicos</summary><p class="tecnico">${esc(a.tecnico)}</p></details>
+  </div>`;
+}
+
+function botonesPausa(p, a) {
+  return `
+    ${a.reintentar ? `<button class="mini" onclick="reintentar('${p}', ${a.numero})">Reintentar con el agente</button>` : ""}
+    ${a.reanudar ? `<button class="mini" onclick="reanudar('${p}', ${a.numero})" title="Continúa desde el paso pendiente sin volver a llamar al agente">Reanudar</button>` : ""}`;
+}
+
 function pintar() {
   const ps = datos.proyectos;
   document.getElementById("gen").textContent = `${ps.length} proyecto(s) · ${datos.generado.slice(11,16)}`;
@@ -390,12 +414,11 @@ function pintar() {
   const urgente = at.filter(a => a.tipo !== "instalacion");
   document.getElementById("atencion").innerHTML = urgente.length ? urgente.map(a => `
     <div class="at ${a.nivel} ${a.tipo === "atasco" ? "atasco" : ""}"><span class="p c-${esc(a.color)}">${esc(a.proyecto)}</span>
-      <span class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}
-        ${(a.opciones || []).length ? `<span class="luego opciones">${a.diagnostico ? `<b>${esc(a.diagnostico)}</b> · ` : ""}${a.opciones.map(esc).join("<br>")}</span>` : ""}</span>
+      <div class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}
+        ${a.tipo === "bloqueo" ? htmlAvisoPausa(a) : (a.opciones || []).length ? `<span class="luego opciones">${a.opciones.map(esc).join("<br>")}</span>` : ""}</div>
       ${a.arrancar ? `<button class="mini primary" onclick="accion('${a.proyecto}','arrancar')">Arrancar equipo</button>` : ""}
       ${a.progreso ? `<button class="mini" onclick="verProgreso('${a.proyecto}', ${a.numero})">Ver progreso</button>` : ""}
-      ${a.reintentar ? `<button class="mini" onclick="reintentar('${a.proyecto}', ${a.numero})">Reintentar con el agente</button>` : ""}
-      ${a.reanudar ?`<button class="mini" onclick="reanudar('${a.proyecto}', ${a.numero})" title="Continúa desde el paso pendiente sin volver a llamar al agente">Reanudar</button>` : ""}
+      ${botonesPausa(a.proyecto, a)}
     </div>`).join("") : `<div class="vacio">Nada urgente. El equipo puede seguir solo. 🎉</div>`;
 
   const sig = ps.filter(p => p.siguiente && (p.siguiente.resumen || p.siguiente.error));
@@ -452,7 +475,8 @@ function pintar() {
           ${htmlDistintivo(t)}${htmlSubtareas(t)}
           ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
             `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
-          ${t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
+          ${t.que_ha_pasado ? htmlAvisoPausa(t) + botonesPausa(p.nombre, t) :
+            t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
       ${htmlEscalado(p)}
       <div class="acciones">
         ${p.tablero ? `<a class="btn mini" href="${esc(p.tablero)}" target="_blank" rel="noopener">Abrir tablero ↗</a>` : ""}
