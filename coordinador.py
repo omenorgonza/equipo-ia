@@ -6517,22 +6517,54 @@ def actualizar_lab(cfg: dict, quien: str, traer: bool = False, al_log=None) -> d
 
 
 def tareas_en_curso_lab(excluir_pid: int | None = None) -> list[str]:
-    """Tareas que algún coordinador vivo del laboratorio tiene en marcha (su progreso.json), p. ej. «demo #12»."""
+    """Tareas en marcha en el laboratorio, p. ej. «demo #12»: las que algún coordinador vivo tiene en curso (su
+    progreso.json) y las que el registro de cada proyecto da por empezadas y sin terminar (`en_curso`), aunque su
+    coordinador esté parado: una tarea a medias también es «algo en Doing» y no se actualiza el código debajo."""
     lab = LAB
     dirs = [("", lab / "estado")]
     if (lab / "proyectos").is_dir():
         dirs += [(p.name, p / "estado") for p in sorted((lab / "proyectos").iterdir()) if p.is_dir()]
-    salida = []
+    salida: list[str] = []
+
+    def anotar(nombre: str, n) -> None:
+        t = f"{nombre + ' ' if nombre else ''}#{n}"
+        if t not in salida:
+            salida.append(t)
     for nombre, est in dirs:
         try:
             pid = int(json.loads((est / "coordinador.lock").read_text(encoding="utf-8") or "{}").get("pid", 0))
             prog = json.loads((est / "progreso.json").read_text(encoding="utf-8"))
+            if pid != excluir_pid and pid_vivo(pid) and int(prog.get("pid") or 0) == pid:
+                for n in (prog.get("tareas") or {}):
+                    anotar(nombre, n)
         except (OSError, ValueError, TypeError, AttributeError):
-            continue
-        if pid == excluir_pid or not pid_vivo(pid) or int(prog.get("pid") or 0) != pid:
-            continue
-        salida += [f"{nombre + ' ' if nombre else ''}#{n}" for n in (prog.get("tareas") or {})]
+            pass
+        if (est / "registro.db").exists():
+            try:
+                con = sqlite3.connect((est / "registro.db").resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+                try:
+                    for (n,) in con.execute("SELECT issue FROM tareas WHERE estado='en_curso' ORDER BY issue"):
+                        anotar(nombre, n)
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                anotar(nombre, "? (registro ilegible)")  # sin saberlo, mejor esperar que actualizar debajo
     return salida
+
+
+def doing_tablero(cfg: dict) -> list[str] | None:
+    """Tarjetas abiertas en Doing del tablero de este proyecto (cualquier repo del tablero), aunque nadie las esté
+    trabajando ahora mismo. [] sin tablero; None si no se ha podido leer (quien llama espera, por si acaso)."""
+    tb = cfg.get("tablero") or {}
+    if cfg.get("fuente_cola") != "tablero" or not tb.get("numero"):
+        return []
+    try:
+        items = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"]).items()
+    except Exception as e:  # noqa: BLE001 — sin red o sin permisos: no se sabe qué hay en Doing
+        log(f"Actualización: no pude leer el tablero para ver qué hay en Doing ({_corto(str(e), 160)})")
+        return None
+    return [f"{PROYECTO + ' ' if PROYECTO else ''}#{it['numero']}" for it in items
+            if it.get("abierta") and it.get("estado") == T.DOING]
 
 
 def _traer_si_toca(cfg: dict, forzar: bool = False) -> None:
@@ -6581,9 +6613,14 @@ def revisar_actualizacion(cfg: dict) -> str | None:
         return None
     # Toca actualizar (automática, pedida desde el panel, o el pull ya lo hizo otro): solo en un hueco sin tareas.
     otras = tareas_en_curso_lab(excluir_pid=os.getpid())
+    doing = doing_tablero(cfg)
+    otras += [t for t in (doing or []) if t not in otras]
+    if doing is None:
+        otras.append("tablero sin leer")
     if otras:
-        PAUSA_ACTUALIZACION = (f"Actualización pendiente: espero a que terminen las tareas en curso "
-                               f"({', '.join(otras[:6])}) para actualizar y reiniciar; mientras, no cojo tareas nuevas")
+        PAUSA_ACTUALIZACION = (f"Actualización pendiente: espero a que terminen las tareas en curso o en Doing "
+                               f"({', '.join(otras[:6])}) para actualizar y reiniciar; mientras, no cojo tareas nuevas"
+                               f" (las que ya estaban empezadas sí se terminan)")
         if _actualizacion["espera"] != PAUSA_ACTUALIZACION:
             _actualizacion["espera"] = PAUSA_ACTUALIZACION
             log(PAUSA_ACTUALIZACION)
@@ -6598,7 +6635,13 @@ def revisar_actualizacion(cfg: dict) -> str | None:
             PAUSA_ACTUALIZACION = ""
             return None
         if not res["ok"]:
-            PAUSA_ACTUALIZACION = ""  # no se puede actualizar ahora: el equipo sigue con el código que tiene
+            # No se puede actualizar ahora. En «pausar» la pausa sigue (en este mismo ciclo no se coge nada de To Do)
+            # salvo si el commit falló la comprobación de humo: ese no se reintenta solo y el equipo sigue con el que
+            # tiene. En «automatica» (o «avisar» con el botón) el equipo sigue trabajando con el código actual.
+            PAUSA_ACTUALIZACION = ""
+            if modo == "pausar" and res["estado"] != "humo":
+                PAUSA_ACTUALIZACION = (f"Actualización pendiente: {res['texto']}. No cojo tareas nuevas hasta que "
+                                       f"se pueda actualizar («Actualizar ahora» en el panel)")
             pedido_actualizar_path().unlink(missing_ok=True)
             if (_actualizacion["fallo"] or {}).get("huella") != D.huella("actualizacion", res["texto"]):
                 registrar_actualizacion(res, quien)
@@ -6658,7 +6701,9 @@ def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen
     dc = D.config(cfg)
     avisos: list[dict] = []
     if PAUSA_ACTUALIZACION or _actualizacion["fallo"]:  # #161: pausa por actualización o actualización fallida
-        if PAUSA_ACTUALIZACION:
+        if PAUSA_ACTUALIZACION and _actualizacion["fallo"]:  # pausar + no se pudo: el motivo y sus opciones
+            avisos.append({**_actualizacion["fallo"], "texto": PAUSA_ACTUALIZACION})
+        elif PAUSA_ACTUALIZACION:
             avisos.append(aviso_actualizacion(PAUSA_ACTUALIZACION, [
                 D._op("Actualizar ahora", "Botón «Actualizar ahora» del panel: pull, comprobación y reinicio en el "
                       "primer hueco sin tareas en curso", True)]))
@@ -6808,7 +6853,10 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
                     continue
             else:
                 por_delante.append({"repo": cfg["repo"], "numero": n, "archivos": archivos})
-        if PAUSA_ACTUALIZACION:  # #161: actualización pendiente; no se coge trabajo nuevo hasta reiniciar
+        if PAUSA_ACTUALIZACION and not huerfana:
+            # #161: actualización pendiente; no se coge trabajo nuevo hasta reiniciar. Una tarea empezada y sin
+            # terminar (en_curso en el registro) sí se retoma: si no, esperaría a sí misma y la actualización nunca
+            # encontraría su hueco.
             resumen.setdefault("pausa_actualizacion", []).append(n)
             continue
         prov = (ag or {}).get("proveedor", "?")

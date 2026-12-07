@@ -467,6 +467,12 @@ elijas en el recuadro **Actualización** del panel (arriba, antes de «¿Qué ha
 | `pausar` | El coordinador **no coge tareas nuevas** (las que están en marcha terminan) y el panel muestra el motivo. Al pulsar **«Actualizar ahora»**, actualiza, se reinicia y vuelve a coger tareas. |
 | `automatica` | En el primer **hueco sin tareas en curso** actualiza y se reinicia solo. Si hay algo en Doing en cualquier proyecto, espera a que termine y, mientras, no coge tareas nuevas, para que el hueco llegue. |
 
+«Algo en curso» es cualquiera de estas cosas: una tarea que un coordinador vivo está haciendo, una tarea que el
+registro de algún proyecto da por empezada y sin terminar (aunque su coordinador esté parado) o una tarjeta en
+**Doing** del tablero del proyecto, aunque nadie la esté trabajando. Las tareas empezadas sí se retoman y terminan
+durante la espera; si una tarjeta se quedó en Doing a mano, la actualización espera hasta que la muevas. Si el tablero
+no se puede leer (sin red), también espera: no se cambia el código sin saber qué hay en marcha.
+
 También desde la terminal: `python3 equipo.py actualizar` (lo mismo que el botón) y
 `python3 equipo.py actualizar modo automatica` (cambia el modo).
 
@@ -474,7 +480,8 @@ También desde la terminal: `python3 equipo.py actualizar` (lo mismo que el bot�
 
 1. **Cambios locales**: si la copia del laboratorio tiene cambios sin confirmar (por ejemplo en `coordinador.py`),
    **no actualiza** y avisa con la lista de archivos. Confírmalos o apártalos y vuelve a pulsar «Actualizar ahora»
-   (en `automatica` lo reintenta solo). Los cambios **solo en `lecciones/`** no lo impiden: las lecciones las escribe
+   (en `automatica` lo reintenta solo). En `pausar` la pausa **sigue**: no coge tareas nuevas hasta que se pueda
+   actualizar, y el aviso del panel muestra la lista. Los cambios **solo en `lecciones/`** no lo impiden: las lecciones las escribe
    el equipo y se conservan tal cual. La excepción es que ese mismo archivo de lecciones también cambie en
    `origin/main`: entonces avisa para que decidas tú.
 2. **Pull**: `git merge --ff-only` de `origin/main`, solo si el laboratorio está en `main`.
