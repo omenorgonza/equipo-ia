@@ -3401,21 +3401,17 @@ def publicable(texto) -> str:
     return re.sub(r"#(?=\d)", "#​", re.sub(r"@(?=\w)", "@​", texto))
 
 
-# Fragmento de código en una sola línea: uno que cruza líneas puede romperlo un salto de párrafo o de lista, y entonces
-# su contenido sí se interpretaría como HTML; por eso solo se respeta el de una línea y el resto se escapa.
-_RE_CODIGO_MD = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+# Inicio de etiqueta HTML, comentario, declaración o instrucción para Markdown: `<` seguido de letra, `/`, `!` o `?`.
+_RE_INICIO_HTML = re.compile(r"<(?=[A-Za-z/!?])")
 
 
 def sin_html(texto) -> str:
-    """Markdown sin etiquetas HTML activas (#137): cada `<` fuera de un fragmento de código pasa a `&lt;`, para que un
-    `</details>` o `<details>` que venga del fallo no abra ni cierre el desplegable del aviso. Dentro de un fragmento
-    de código (`…`) GitHub ya lo muestra tal cual, así que se deja intacto."""
-    texto, partes, pos = str(texto), [], 0
-    for m in _RE_CODIGO_MD.finditer(texto):
-        partes += [texto[pos:m.start()].replace("<", "&lt;"), m.group(0)]
-        pos = m.end()
-    partes.append(texto[pos:].replace("<", "&lt;"))
-    return "".join(partes)
+    """Markdown sin etiquetas HTML activas (#137): tras cada `<` que podría abrir una etiqueta se inserta un espacio de
+    ancho cero, para que un `</details>` o `<details>` que venga del fallo no abra ni cierre el desplegable del aviso.
+    No se intenta distinguir fragmentos de código (`…`): adivinar dónde empiezan (comillas invertidas escapadas con
+    `\\`, fragmentos que cruzan líneas…) es justo lo que permitía colar un cierre activo. La regla es la misma dentro
+    y fuera del código y, a la vista, el texto no cambia."""
+    return _RE_INICIO_HTML.sub("<​", str(texto))
 
 
 def en_codigo(texto) -> str:

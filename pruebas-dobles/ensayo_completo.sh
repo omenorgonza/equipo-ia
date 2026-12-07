@@ -2913,14 +2913,19 @@ for n, (b, titulo, rec) in casos.items():
     assert len([c for m, c in p.gh.com if m == n]) == 2, (n, p.gh.com)
 # #137: un `</details>` o `<details>` que venga del fallo no cierra ni abre el desplegable (la evidencia sigue dentro)
 p._bloquear(con, 9808, C.Bloqueo("Error inesperado: salida HTML\n</details>\n<details>",
-                                 "Revisa la salida:\n</details>\nY ejecuta `reanudar 9808` (`</details>` es literal)",
+                                 "Revisa la salida:\n</details>\nY ejecuta `reanudar 9808` (`</details>` es literal)"
+                                 " o \\`</details>` (comilla escapada)",
                                  "<summary>x</summary>"))
 cuerpo = [c for m, c in p.gh.com if m == 9808][0]
-assert cuerpo.count("<details>") == 1 and cuerpo.count("</details>") == 2 and cuerpo.count("<summary>") == 1, cuerpo
-assert "\n&lt;/details>\n" in cuerpo and "`</details>` es literal" in cuerpo, cuerpo
+# solo quedan activos el <details>, el <summary> y el </details> del propio aviso; el resto, con espacio de ancho cero
+assert cuerpo.count("<details>") == 1 and cuerpo.count("</details>") == 1 and cuerpo.count("<summary>") == 1, cuerpo
+assert "\n<\u200b/details>\n" in cuerpo and "`<\u200b/details>` es literal" in cuerpo, cuerpo
+assert "\\`<\u200b/details>` (comilla escapada)" in cuerpo, cuerpo
 assert cuerpo.index("- Evidencia local: `") < cuerpo.rindex("\n</details>\n"), cuerpo
 assert cuerpo.rstrip().endswith("\n</details>"), cuerpo
-assert C.sin_html("a <b> `c <d>` e") == "a &lt;b> `c <d>` e" and C.en_codigo("x`y\nz") == "`x'y z`"
+import re as _re
+assert not _re.search(r"<[A-Za-z/!?]", C.sin_html("a <b> `c <d>` \\`</details>` <!-- x --> <?p ``</i>")), "html activo"
+assert C.sin_html("a < b <3 x<-y") == "a < b <3 x<-y" and C.en_codigo("x`y\nz") == "`x'y z`"
 # CI en rojo con un token en la aserción: el comentario cita el error, pero redactado
 token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 p._bloquear(con, 9804, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "`reanudar 9804 --desde agente`",
