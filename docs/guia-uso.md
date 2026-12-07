@@ -262,7 +262,50 @@ Ajustes en el `config.json` del proyecto (todos opcionales):
 Los avisos vigentes están en `proyectos/<p>/estado/avisos.json` y las huellas de los comentarios ya publicados en
 `estado/diagnosticos.json` (bórralo para que el equipo vuelva a avisar de todo).
 
-## Responder desde el móvil
+### Ejemplo de aviso nuevo
+
+> **Qué ha pasado:**  
+> El pipeline de CI falló al ejecutar la prueba `tests/test_login.py` debido a un error de tipo `AssertionError`.  
+>  
+> **¿Se ha perdido algo?**  
+> No, la rama está intacta y el código sigue igual; solo la PR no pasó la CI.  
+>  
+> **Opciones**  
+> | Opción | Qué hace | Costo | Riesgo |
+> |---|---|---|---|
+> | 1 | Reintentar con el agente (vuelve a ejecutar la CI) | 0 | Bajo |
+> | 2 | Corregir la prueba (editar `tests/test_login.py` y reempezar) | 1 | Medio |
+> | 3 | Cancelar la PR y crear una nueva | 2 | Alto |
+>  
+> **Si no haces nada**: la PR queda bloqueada y no podrá integrarse hasta que se corrija el error.  
+>  
+> <details>
+> <summary>Detalles técnicos</summary>
+> ```text
+> ERROR: AssertionError: Expected True but got False
+>   at test_login.py:42
+>   at tests/test_login.py:45
+> ```
+> </details>
+>
+>## Opciones de segundo intento
+>
+>Cuando el coordinador vuelve a generar el aviso tras un segundo intento, se indica la razón:
+>- **2.º intento · mismo fallo**: el fallo persiste; se recomienda la misma opción o intentar con el agente.  
+>- **2.º intento · fallo distinto**: la causa cambió; la nueva tabla de opciones se muestra y se debe elegir una nueva solución.  
+>Para elegir una opción desde el panel, haz clic en la opción deseada; en la issue usa `/opcion N` (por ejemplo, `/opcion 2`).
+>
+>## Claves nuevas de diagnosticos
+>
+>Las claves que se usan para personalizar los avisos se encuentran en `config.json`:
+>- `arreglar_solos`: indica si el equipo intenta arreglar automáticamente ciertos fallos.  
+>- `notificar_windows`: activa la notificación en Windows.  
+>- `index_lock_viejo_s`: edad mínima (en segundos) para eliminar un `index.lock`.  
+>- `espera_cuota_min`: tiempo mínimo (en segundos) antes de reanudar una tarea bloqueada por falta de cuota.  
+>- `comprobar_codigo_min`: intervalo (en segundos) para verificar si `origin/main` tiene nuevos commits.  
+>- `dueno`: usuario a mencionar en los avisos; si está vacío se usa el primero de `autores_autorizados`.  
+>
+>## Responder desde el móvil
 
 Para elegir una solución no hace falta abrir el panel ni la terminal: **responde al aviso «Tarea en pausa» en la
 issue de GitHub** (también desde la app del móvil) con un comentario que empiece por la orden. El final del aviso
