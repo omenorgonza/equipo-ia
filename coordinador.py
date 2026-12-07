@@ -6559,9 +6559,10 @@ def tableros_lab(cfg: dict) -> list[tuple[str, dict | None]]:
     lab = LAB
     try:
         comun = json.loads((lab / "equipo.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         comun = {}
-    comun = comun if isinstance(comun, dict) else {}
+    except (OSError, ValueError):
+        comun = None
     salida: list[tuple[str, dict | None]] = [(PROYECTO or "", cfg)]
     rutas = [("", lab / "config.json")]
     if (lab / "proyectos").is_dir():
@@ -6573,10 +6574,12 @@ def tableros_lab(cfg: dict) -> list[tuple[str, dict | None]]:
             c = json.loads(ruta.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             c = None
-        if not isinstance(c, dict):
+        if not isinstance(c, dict) or (nombre and not isinstance(comun, dict)):
             salida.append((nombre, None))
             continue
-        gh = c.get("gh_bin") or comun.get("gh_bin") or cfg.get("gh_bin") or ["gh"]
+        if nombre:
+            c = fusionar(comun, c)
+        gh = c.get("gh_bin") or ["gh"]
         salida.append((nombre, {**c, "gh_bin": [gh] if isinstance(gh, str) else gh}))
     return salida
 
@@ -6586,21 +6589,25 @@ def doing_tablero(cfg: dict) -> list[str]:
     tablero), aunque nadie las esté trabajando ahora mismo: p. ej. «demo #12». Un tablero que no se ha podido leer
     aparece como «tablero de X sin leer» (quien llama espera, por si acaso). Un tablero compartido se lee una vez."""
     salida: list[str] = []
-    vistos: set[tuple[str, str]] = set()
+    vistos: set[tuple[str, str, str]] = set()
     for nombre, c in tableros_lab(cfg):
         quien = nombre or "el laboratorio"
         if c is None:
             salida.append(f"tablero de {quien} sin leer (config.json ilegible)")
             continue
         tb = c.get("tablero") if isinstance(c.get("tablero"), dict) else {}
-        if c.get("fuente_cola") != "tablero" or not tb.get("numero") or not tb.get("owner"):
+        if c.get("fuente_cola") != "tablero":
             continue
-        clave = (str(tb["owner"]).lower(), str(tb["numero"]))
+        if not tb.get("numero") or not tb.get("owner"):
+            salida.append(f"tablero de {quien} sin leer (configuración incompleta)")
+            continue
+        tipo = "org" if tb.get("owner_tipo") == "org" else "user"
+        clave = (tipo, str(tb["owner"]).lower(), str(tb["numero"]))
         if clave in vistos:
             continue
         vistos.add(clave)
         try:
-            items = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), c["gh_bin"]).items()
+            items = T.Tablero(tb["owner"], tb["numero"], tipo, c["gh_bin"]).items()
         except Exception as e:  # noqa: BLE001 — sin red o sin permisos: no se sabe qué hay en Doing
             log(f"Actualización: no pude leer el tablero de {quien} para ver qué hay en Doing ({_corto(str(e), 160)})")
             salida.append(f"tablero de {quien} sin leer")
