@@ -146,6 +146,18 @@ def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+def reloj() -> float:
+    """Hora actual (epoch) para las cuotas (#176). EQUIPO_AHORA (epoch en segundos) la simula en los ensayos: este es
+    el único sitio que lee esa variable."""
+    valor = os.environ.get("EQUIPO_AHORA", "").strip()
+    if valor:
+        try:
+            return float(valor)
+        except ValueError:
+            pass
+    return time.time()
+
+
 AVISO_PAUSA = "**Tarea en pausa"  # resumen de los detalles del aviso de Bloqueo (#59: la pausa se marca por id, no por texto)
 
 
@@ -172,6 +184,17 @@ class Bloqueo(Exception):
         self.culpa = culpa        # fallo del propio agente al implementar (reintento y escalado automáticos)
         self.historial = ""       # intentos anteriores de la tarea (va al comentario y al log del bloqueo)
         self.anotada = False      # la lección pendiente ya se anotó
+
+
+class SinCuota(Exception):
+    """El autor se ha quedado sin cuota (#176). No es un Bloqueo: se pausa solo ese motor (estado/cuotas.json) y la
+    tarea espera en To Do hasta la hora de renovación (o la espera creciente), cuando se reintenta sola."""
+
+    def __init__(self, motor: str, texto: str, evidencia: str = ""):
+        super().__init__(f"{motor} sin cuota")
+        self.motor = motor
+        self.texto = texto          # salida del CLI: de ahí sale la hora de renovación
+        self.evidencia = evidencia
 
 
 class Transitorio(Exception):
@@ -3112,7 +3135,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
 
 
 def clasificar_fallo_agente(r: subprocess.CompletedProcess) -> None:
-    texto = (r.stdout or "")[-4000:] + (r.stderr or "")[-4000:]
+    texto = texto_fallo_agente(r)
     if getattr(r, "timeout", False):
         raise Bloqueo("Tiempo máximo excedido", "Divide la tarea o sube timeout_agente_s y ejecuta `reanudar`.")
     if r.returncode == 127:
@@ -3125,6 +3148,119 @@ def clasificar_fallo_agente(r: subprocess.CompletedProcess) -> None:
     if PATRONES_PERMISO.search(texto):
         raise Bloqueo("Fallo de permisos del agente", "Revisa los permisos de escritura del agente y ejecuta `reanudar`.")
     raise Bloqueo(f"El agente terminó con código {r.returncode}", "Revisa el log y ejecuta `reanudar`.")
+
+
+def texto_fallo_agente(r: subprocess.CompletedProcess) -> str:
+    """El final de la salida del agente, como la mira `clasificar_fallo_agente` (de ahí sale la hora de la cuota)."""
+    return (r.stdout or "")[-4000:] + (r.stderr or "")[-4000:]
+
+
+def es_sin_cuota(b: Bloqueo) -> bool:
+    return b.causa.startswith("Cuota agotada")
+
+
+def _respaldo_cuotas():
+    """Cuotas por motor (#158) con las mismas funciones y el mismo estado/cuotas.json que diagnosticos.py (#175). Solo
+    se usa si el diagnosticos.py cargado aún no las trae; en cuanto las trae, mandan las suyas."""
+    import types
+    esperas = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a partir de ahí siempre 4 h
+    servicios = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
+    cerrojo = threading.Lock()
+
+    def ruta(estado) -> Path:
+        return Path(estado) / "cuotas.json"
+
+    def renovacion_cuota(texto: str, ahora_: float) -> float | None:
+        for m in reversed(list(D.PATRON_EPOCH.finditer(texto or ""))):
+            ts = float(m.group(1))
+            if ahora_ < ts < ahora_ + 7 * 86400:
+                return ts + 60
+        m = D.PATRON_EN.search(texto or "")
+        if m:
+            n, u = int(m.group(1)), m.group(2).lower()
+            return ahora_ + n * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1) + 60
+        return None
+
+    def servicio_de(agente: str, cfg: dict | None = None) -> str:
+        ag = ((cfg or {}).get("agentes") or {}).get(agente)
+        ag = ag if isinstance(ag, dict) else {}
+        binario = ag.get("bin")
+        binario = binario[0] if isinstance(binario, list) and binario else binario
+        candidatos = [ag.get("proveedor")]
+        if isinstance(binario, str) and binario.strip():
+            candidatos.append(re.sub(r"\.(exe|cmd|bat)$", "", Path(binario.strip()).name.lower()))
+        if not any(isinstance(c, str) and c.strip() for c in candidatos):
+            candidatos.append(agente)
+        for c in candidatos:
+            if isinstance(c, str) and c.strip().lower() in servicios:
+                return servicios[c.strip().lower()]
+        return agente
+
+    def espera_sin_hora(n_intento: int) -> int:
+        return esperas[min(max(1, int(n_intento or 1)), len(esperas)) - 1]
+
+    def leer_cuotas(estado) -> dict:
+        return {k: v for k, v in D._leer(ruta(estado)).items() if isinstance(k, str) and isinstance(v, dict)}
+
+    def registrar_sin_cuota(estado, motor: str, servicio: str, papel: str, texto: str, ahora_: float) -> dict:
+        renueva = renovacion_cuota(texto, ahora_)
+        with cerrojo:
+            cuotas = leer_cuotas(estado)
+            previa = cuotas.get(motor) or {}
+            n = previa.get("intentos")
+            n = (n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0) + 1
+            conocida = renueva is not None
+            if not conocida:
+                renueva = ahora_ + espera_sin_hora(n)
+            desde = previa.get("desde") if isinstance(previa.get("desde"), (int, float)) else ahora_
+            entrada = {"servicio": servicio, "papel": papel, "desde": desde, "renueva": renueva,
+                       "hora_conocida": conocida, "intentos": n,
+                       "avisado_sin_cuota": bool(previa.get("avisado_sin_cuota")) and previa.get("renueva") == renueva,
+                       "avisado_disponible": False}
+            cuotas[motor] = entrada
+            D._escribir(ruta(estado), cuotas)
+        return dict(entrada)
+
+    def motor_sin_cuota(estado, motor: str, ahora_: float) -> bool:
+        renueva = (leer_cuotas(estado).get(motor) or {}).get("renueva")
+        return isinstance(renueva, (int, float)) and not isinstance(renueva, bool) and ahora_ < renueva
+
+    def marcar_avisado(estado, motor: str, campo: str = "avisado_sin_cuota") -> None:
+        if campo not in ("avisado_sin_cuota", "avisado_disponible"):
+            raise ValueError(campo)
+        with cerrojo:
+            cuotas = leer_cuotas(estado)
+            if motor in cuotas:
+                cuotas[motor][campo] = True
+                D._escribir(ruta(estado), cuotas)
+
+    def marcar_disponible(estado, motor: str) -> dict | None:
+        with cerrojo:
+            cuotas = leer_cuotas(estado)
+            previa = cuotas.pop(motor, None)
+            if previa is not None:
+                D._escribir(ruta(estado), cuotas)
+        return previa
+
+    def texto_aviso_cuota(servicio: str, papel: str, renueva: float | None, hora_conocida: bool = True) -> str:
+        partes = ["Sin cuota: " + (servicio or "servicio desconocido")] + ([papel] if papel else [])
+        if renueva is None:
+            partes.append("hora de renovación desconocida")
+        elif hora_conocida:
+            partes.append(f"se renueva a las {D.hora_local(renueva)}")
+        else:
+            partes.append(f"hora de renovación desconocida, reintento a las {D.hora_local(renueva)}")
+        return " · ".join(partes)
+
+    return types.SimpleNamespace(**{f.__name__: f for f in (
+        renovacion_cuota, servicio_de, espera_sin_hora, leer_cuotas, registrar_sin_cuota, motor_sin_cuota,
+        marcar_avisado, marcar_disponible, texto_aviso_cuota)})
+
+
+CUOTAS = D if all(hasattr(D, f) for f in ("servicio_de", "leer_cuotas", "registrar_sin_cuota", "motor_sin_cuota",
+                                         "marcar_avisado", "marcar_disponible", "texto_aviso_cuota")) \
+    else _respaldo_cuotas()
+_CERROJO_AVISO_CUOTA = threading.Lock()  # un solo aviso por pausa aunque dos tareas del motor fallen a la vez
 
 
 def texto_de_agente(cfg: dict, nombre: str, r: subprocess.CompletedProcess) -> str:
@@ -4161,6 +4297,15 @@ class Procesador:
             log(f"#{numero}: detención simulada tras '{e}'. El registro queda en_curso para probar la reanudación.")
             actualizar(con, self.repo, numero, pid=0)
             return "detenida"
+        except SinCuota as s:
+            try:
+                self._pausar_por_cuota(con, numero, s)
+            except Exception as e:  # noqa: BLE001 — sin poder anotar la pausa, Bloqueo como antes de #176
+                self._bloquear(con, numero, Bloqueo("Cuota agotada o límite de uso alcanzado",
+                                                    "Espera a que se renueve la cuota y ejecuta `reanudar`. No se "
+                                                    "activa uso de pago.", f"{s.evidencia}\n{e!r}"))
+                return "bloqueada"
+            return "sin_cuota"
         except Bloqueo as b:
             self._bloquear(con, numero, b)
             return "bloqueada"
@@ -4296,6 +4441,89 @@ class Procesador:
         """Como `reanudar N`, desde el propio coordinador tras un arreglo automático."""
         actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
         self.cola.desbloquear(numero)
+
+    # ---- #176: el autor sin cuota pausa solo su motor; la tarea espera en To Do y se reintenta sola a su hora
+    def _pausar_por_cuota(self, con, numero: int, s: SinCuota) -> None:
+        """Anota el motor en estado/cuotas.json (papel autor), deja la tarea en To Do sin Bloqueo con el motivo y
+        publica el aviso «Sin cuota» una sola vez por pausa: si el motor ya estaba en pausa (reintento que vuelve a
+        fallar), solo se alarga la espera."""
+        motor = s.motor
+        servicio = CUOTAS.servicio_de(motor, self.cfg)
+        with _CERROJO_AVISO_CUOTA:
+            previa = CUOTAS.leer_cuotas(ESTADO).get(motor)
+            e = CUOTAS.registrar_sin_cuota(ESTADO, motor, servicio, "autor", s.texto, reloj())
+            ya_avisado = bool(previa and previa.get("avisado_sin_cuota"))
+            if ya_avisado:
+                CUOTAS.marcar_avisado(ESTADO, motor)  # misma pausa: el aviso ya está publicado
+        aviso = CUOTAS.texto_aviso_cuota(servicio, "autor", e["renueva"], e["hora_conocida"])
+        self._guardar_pausa_cuota(con, numero, motor, aviso, e, s)
+        if ya_avisado:
+            return
+        cuando = ("cuando se renueve la cuota" if e["hora_conocida"]
+                  else "a la hora del reintento; si sigue sin cuota, la espera crece (30 min, 1 h, 2 h, 4 h)")
+        with _CERROJO_AVISO_CUOTA:  # dos tareas del motor sin cuota a la vez: solo avisa la primera
+            if (CUOTAS.leer_cuotas(ESTADO).get(motor) or {}).get("avisado_sin_cuota"):
+                return
+            try:
+                self.gh.comentar(numero, f"**⏸ {aviso}**\n\n`{motor}` se ha quedado sin cuota haciendo esta tarea. No "
+                                         f"es un Bloqueo: la tarea vuelve a To Do y se reintenta sola {cuando}. Mientras "
+                                         f"tanto no se le dan tareas a `{motor}` y el equipo sigue con las de los demás "
+                                         "agentes. No se activa uso de pago.\n")
+                CUOTAS.marcar_avisado(ESTADO, motor)
+            except Exception as ex:  # noqa: BLE001 — lo publica la próxima tarea de este motor que se quede sin cuota
+                log(f"#{numero}: no pude publicar el aviso de cuota ({_corto(str(ex), 160)})")
+
+    def _guardar_pausa_cuota(self, con, numero: int, motor: str, aviso: str, e: dict, s: SinCuota) -> None:
+        """La tarea vuelve a To Do sin Bloqueo, con el motivo en el registro y en el log."""
+        t = self._tiempos(con, numero)
+        t["sin_cuota"] = {"motor": motor, "aviso": aviso, "renueva": e["renueva"], "desde": e["desde"]}
+        # pendiente: el reparto la vuelve a coger (To Do en el tablero, `ready` con etiquetas) cuando el motor tenga
+        # cuota. Los intentos del junior y el worktree se conservan: no ha sido un fallo del agente.
+        actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, pid=0,
+                   tiempos=json.dumps(t))
+        log(f"#{numero}: {aviso}; vuelve a To Do (sin Bloqueo) y se reintenta sola"
+            + (f" ({e['intentos']}.º intento sin hora conocida)" if not e["hora_conocida"] and e["intentos"] > 1 else ""))
+        self._log_archivo(numero, "sin-cuota", f"{aviso}\n\n{s.evidencia}")
+        self.cola.desbloquear(numero)
+
+    def motivo_sin_cuota(self, numero: int, motor: str, f) -> None:
+        """Motivo visible de una tarea que espera en To Do porque su motor no tiene cuota: un comentario por pausa
+        (la tarea que se quedó sin cuota ya tiene el aviso «Sin cuota»)."""
+        e = CUOTAS.leer_cuotas(ESTADO).get(motor) or {}
+        propia = json.loads((f["tiempos"] if f else None) or "{}").get("sin_cuota") or {}
+        if propia.get("motor") == motor and propia.get("desde") == e.get("desde"):
+            return
+        clave, h = f"cuota-{numero}", D.huella("sin-cuota", motor, e.get("desde"))
+        if D.ya_avisado(ESTADO, clave, h):
+            return
+        renueva = e.get("renueva")
+        hora = D.hora_local(float(renueva)) if isinstance(renueva, (int, float)) else "?"
+        servicio = e.get("servicio") or CUOTAS.servicio_de(motor, self.cfg)
+        log(f"#{numero}: espera en To Do; '{motor}' ({servicio}) no tiene cuota hasta las {hora}")
+        try:
+            self.gh.comentar(numero, f"**⏳ En espera: `{motor}` no tiene cuota ahora** ({servicio})\n\nEsta tarea sigue "
+                                     f"en To Do, sin Bloqueo, y empieza sola cuando `{motor}` vuelva a tener cuota "
+                                     f"(próximo intento a las {hora}). El equipo sigue con las tareas de los demás "
+                                     "agentes.\n")
+            D.recordar(ESTADO, clave, h)
+        except Exception as ex:  # noqa: BLE001 — se reintenta en el ciclo siguiente
+            log(f"#{numero}: no pude comentar la espera por cuota ({_corto(str(ex), 160)})")
+
+    def _motor_disponible(self, numero: int, motor: str) -> None:
+        """El motor ha trabajado sin quejarse de la cuota: sale de estado/cuotas.json y, si estaba en pausa, se avisa
+        una vez de que vuelve a estar disponible."""
+        with _CERROJO_AVISO_CUOTA:
+            previa = CUOTAS.marcar_disponible(ESTADO, motor) if motor in CUOTAS.leer_cuotas(ESTADO) else None
+        if not previa:
+            return
+        servicio = previa.get("servicio") or CUOTAS.servicio_de(motor, self.cfg)
+        log(f"#{numero}: '{motor}' ({servicio}) vuelve a estar disponible")
+        try:
+            self.gh.comentar(numero, f"**▶️ `{motor}` vuelve a estar disponible** ({servicio})\n\nTenía la cuota agotada "
+                                     f"desde las {D.hora_local(float(previa.get('desde') or reloj()))}; vuelve a "
+                                     "recibir tareas y esta sigue su curso.\n")
+        except Exception as ex:  # noqa: BLE001 — informativo
+            log(f"#{numero}: no pude publicar que '{motor}' vuelve a estar disponible ({_corto(str(ex), 160)})")
 
     # ---- #59: elegir la solución desde el móvil, respondiendo al aviso en la issue
     def ordenes_movil(self, con, resumen: dict) -> None:
@@ -4957,10 +5185,15 @@ class Procesador:
                 try:
                     clasificar_fallo_agente(r)
                 except Bloqueo as b:
+                    if es_sin_cuota(b):  # #176: sin Bloqueo; se pausa solo este motor y la tarea espera en To Do
+                        raise SinCuota(agente, texto_fallo_agente(r), f"Log: {logp}") from None
+                    if r.returncode != 127:  # el motor ha respondido sin quejarse de la cuota: la tiene
+                        self._motor_disponible(numero, agente)
                     b.evidencia = f"Log: {logp}"
-                    # cuota, ejecutable o permisos no son culpa del agente: no se reintenta ni se escala
+                    # ejecutable o permisos no son culpa del agente: no se reintenta ni se escala
                     b.culpa = b.causa.startswith(("El agente terminó con código", "Tiempo máximo excedido"))
                     raise
+            self._motor_disponible(numero, agente)
             if not self.git.run("status", "--porcelain", cwd=wt, comprobar=False):
                 raise Bloqueo("El agente terminó sin modificar archivos",
                               "Revisa permisos de escritura y soporte de herramientas del modelo; ejecuta `reanudar`.",
@@ -6858,6 +7091,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     ocupado = T.ocupantes(getattr(cola, "items", []) or [], prs) if respetar and prs is not None else []
     por_delante: list[dict] = []  # tarjetas que van antes en la cola (elegidas o esperando su turno)
     en_cola = leer_cola_solapes() if respetar else {}
+    reloj_ciclo = reloj()  # #176: motores sin cuota (estado/cuotas.json), con la misma hora para toda la pasada
     for issue in candidatos:
         n = issue["number"]
         etq = {l["name"] for l in issue.get("labels", [])}
@@ -6871,6 +7105,11 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         ag = cfg["agentes"].get(agente)
         if ag is not None and not ag.get("activo", True):
             resumen.setdefault("agente_no_disponible", []).append(n)
+            continue
+        if not huerfana and CUOTAS.motor_sin_cuota(ESTADO, agente, reloj_ciclo):
+            # #176: su motor sigue sin cuota; espera en To Do (sin Bloqueo) y el reparto sigue con los demás agentes
+            resumen.setdefault("sin_cuota", []).append(n)
+            proc.motivo_sin_cuota(n, agente, f)
             continue
         datos_i = dict(parsear_issue(issue.get("body", "")), etiquetas=sorted(etq))
         if datos_i["subtareas"] and not (f and f["estado"] == "en_curso"):
