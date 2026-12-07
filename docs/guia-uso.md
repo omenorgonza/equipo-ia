@@ -245,6 +245,8 @@ menciones. El globo de Windows recibe el texto como datos (variables de entorno)
 - **Coordinador con código sin cargar**: `origin/main` del laboratorio tiene commits más nuevos que el código con el
   que arrancó el coordinador (típico tras integrar una PR del propio equipo). Haz `git pull` y reinicia
   («Parar» y «Arrancar»); el aviso desaparece al reiniciar. `vigilar` trae `origin/main` cada `comprobar_codigo_min`.
+  Con el botón «Actualizar ahora» o los modos `pausar` y `automatica` no tienes que hacerlo a mano: ver
+  [Actualizar el equipo](#actualizar-el-equipo).
 - **Bloqueo mutuo**: tarjetas en cola 🟡 que esperan a una PR cuya tarea está en pausa; nadie avanza. La **primera
   acción es la tarea raíz** (la que está en pausa): desbloquéala y las demás arrancan solas al integrarse su PR. El
   comentario en cada tarjeta en espera ofrece también `orden:libre` o descartar la raíz.
@@ -445,9 +447,48 @@ tablero («IA-Team · <repo>»).
   [tarea grande](#tareas-grandes-y-subtareas) cuando se cierran todas sus subtareas. Vacía (`""`, el valor de
   `config.example.json`) o ausente, no se añade nada.
 
-## Actualizar tu instalación
+## Actualizar el equipo
 
-Cuando se integran mejoras del propio equipo:
+Cuando se integra una mejora del propio equipo, `origin/main` del laboratorio trae código que los coordinadores y el
+panel aún no han cargado. El equipo lo **detecta** solo (`vigilar` trae `origin/main` cada
+`diagnosticos.comprobar_codigo_min`, 10 min por defecto; sin coordinadores en marcha lo trae el panel) y hace lo que
+elijas en el recuadro **Actualización** del panel (arriba, antes de «¿Qué hago ahora?»), o en `equipo.json`:
+
+```jsonc
+"actualizacion": {
+  "modo": "avisar",   // avisar · pausar · automatica
+  "humo": []          // comprobaciones extra tras el pull, p. ej. ["python3 -m unittest -q"]
+}
+```
+
+| Modo | Qué hace con código nuevo |
+|---|---|
+| `avisar` (por defecto) | Solo el aviso «Coordinador con código sin cargar». Actualizas tú con «Actualizar ahora». |
+| `pausar` | El coordinador **no coge tareas nuevas** (las que están en marcha terminan) y el panel muestra el motivo. Al pulsar **«Actualizar ahora»**, actualiza, se reinicia y vuelve a coger tareas. |
+| `automatica` | En el primer **hueco sin tareas en curso** actualiza y se reinicia solo. Si hay algo en Doing en cualquier proyecto, espera a que termine y, mientras, no coge tareas nuevas, para que el hueco llegue. |
+
+También desde la terminal: `python3 equipo.py actualizar` (lo mismo que el botón) y
+`python3 equipo.py actualizar modo automatica` (cambia el modo).
+
+**Qué pasa al actualizar** (lo hace un solo proceso a la vez):
+
+1. **Cambios locales**: si la copia del laboratorio tiene cambios sin confirmar (por ejemplo en `coordinador.py`),
+   **no actualiza** y avisa con la lista de archivos. Confírmalos o apártalos y vuelve a pulsar «Actualizar ahora»
+   (en `automatica` lo reintenta solo). Los cambios **solo en `lecciones/`** no lo impiden: las lecciones las escribe
+   el equipo y se conservan tal cual. La excepción es que ese mismo archivo de lecciones también cambie en
+   `origin/main`: entonces avisa para que decidas tú.
+2. **Pull**: `git merge --ff-only` de `origin/main`, solo si el laboratorio está en `main`.
+3. **Comprobación de humo**: el código nuevo compila, `coordinador.py --help` arranca y el panel se importa (más lo que
+   pongas en `humo`). Si falla, **vuelve al commit anterior**, avisa y no reintenta ese commit hasta que
+   `origin/main` cambie (o pulses «Actualizar ahora»). El equipo sigue trabajando con el código anterior.
+4. **Reinicio**: el coordinador que actualizó se relanza con el mismo log; los de los demás proyectos ven el código
+   nuevo y se reinician en su siguiente hueco. El **panel se relanza solo** (sin abrir otra pestaña) y el navegador
+   se **reconecta** y recarga la página al ver que el panel es otro.
+
+**Queda registrado**: cada intento (hecho, rechazado por cambios locales o deshecho por la comprobación de humo) va a
+`estado/actualizaciones.jsonl` del laboratorio y al log del coordinador; la última aparece en el recuadro del panel.
+
+Sin panel ni coordinadores, a mano:
 
 ```bash
 cd "/mnt/c/Users/neo_s/Documents/30 Proyectos/equipo-ia-lab"

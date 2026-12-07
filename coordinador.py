@@ -56,9 +56,11 @@ EQUIPO_JSON = LAB / "equipo.json"
 CLAVES_COMPARTIDAS = ("agentes", "ollama_url", "gh_bin", "git_bin", "max_trabajadores", "max_por_proveedor",
                       "timeout_agente_s", "timeout_pruebas_s", "espera_reintento_s", "intervalo_consulta_s",
                       "contexto_minimo_local", "pruebas_comunes", "revision", "escalar_fallos",
-                      "fallos_para_escalar", "cadena_escalado")
+                      "fallos_para_escalar", "cadena_escalado", "actualizacion")
 # Escalado automático al senior: el panel cambia estas claves del config.json y `vigilar` las relee en cada ciclo.
 CLAVES_ESCALADO = ("escalar_fallos", "fallos_para_escalar", "cadena_escalado")
+# El equipo se actualiza solo (#161): el panel cambia el modo en equipo.json y `vigilar` lo relee en cada ciclo.
+CLAVES_RECARGABLES = (*CLAVES_ESCALADO, "actualizacion")
 # Nombre del equipo (#66): un solo sitio. Compatibilidad: antes las notificaciones empezaban por «Equipo IA».
 NOMBRE_EQUIPO_POR_DEFECTO = "IA-Team"
 
@@ -278,6 +280,40 @@ def normalizar_planificacion(valor) -> dict:
             "planificador": str(p.get("planificador") or "").strip()}
 
 
+# El equipo se actualiza solo (#161): qué hace cuando origin/main del laboratorio trae código nuevo.
+#   avisar      solo el aviso «código sin cargar» (comportamiento anterior; por defecto)
+#   pausar      no coge tareas nuevas y espera a que Óscar pulse «Actualizar ahora» en el panel
+#   automatica  en el primer hueco sin tareas en curso: pull, comprobación de humo y reinicio, sin preguntar
+MODOS_ACTUALIZACION = ("avisar", "pausar", "automatica")
+
+
+def normalizar_actualizacion(valor) -> dict:
+    """`actualizacion` del config.json / equipo.json: {"modo": …, "humo": [[cmd…], …]}. Un modo que no se entiende
+    deja "avisar" (lo más prudente), con aviso en el log. `humo`: comprobaciones extra tras el pull (listas de
+    argumentos o textos), además de las de siempre."""
+    a = valor if isinstance(valor, dict) else {}
+    if valor is not None and not isinstance(valor, dict):
+        a = {"modo": valor}  # "actualizacion": "automatica" también vale
+    crudo = a.get("modo", "avisar")
+    modo = crudo.strip().lower().replace("á", "a") if isinstance(crudo, str) else crudo
+    modo = "automatica" if modo == "automatico" else modo
+    if modo not in MODOS_ACTUALIZACION:
+        marca = f"actualizacion.modo={crudo!r}"
+        if marca not in _avisos_bool:
+            _avisos_bool.add(marca)
+            log(f"⚠ actualizacion.modo: valor no válido {json.dumps(crudo, ensure_ascii=False)}; uso \"avisar\" "
+                "(escribe \"avisar\", \"pausar\" o \"automatica\")")
+        modo = "avisar"
+    humo = []
+    extra = a.get("humo") if isinstance(a.get("humo"), list) else []
+    for c in extra:
+        if isinstance(c, str) and c.strip():
+            humo.append(c.split())
+        elif isinstance(c, list) and c and all(isinstance(x, str) for x in c):
+            humo.append(list(c))
+    return {"modo": modo, "humo": humo}
+
+
 def recargar_escalado(cfg: dict) -> None:
     """Relee del config.json las claves del escalado (las cambia el panel) sin reiniciar `vigilar`.
     Si el archivo no se puede leer en ese instante, se mantienen los valores anteriores."""
@@ -286,9 +322,10 @@ def recargar_escalado(cfg: dict) -> None:
     except (Exception, SystemExit) as e:  # noqa: BLE001 — un config a medio escribir no para el equipo
         log(f"No pude releer el config.json ({str(e)[:160]}); sigo con el escalado anterior")
         return
-    for k in CLAVES_ESCALADO:  # cargar_config ya las deja normalizadas
+    for k in CLAVES_RECARGABLES:  # cargar_config ya las deja normalizadas
         if cfg.get(k) != nuevo.get(k):
-            log(f"Escalado: {k} = {json.dumps(nuevo.get(k))} (cambiado en el config.json)")
+            log(f"{'Actualización' if k == 'actualizacion' else 'Escalado'}: {k} = {json.dumps(nuevo.get(k))} "
+                f"(cambiado en la configuración)")
             cfg[k] = nuevo.get(k)
 
 
@@ -340,6 +377,7 @@ def cargar_config() -> dict:
     sol = cfg.get("solapes") if isinstance(cfg.get("solapes"), dict) else {}
     cfg["solapes"] = {**sol, "respetar": normalizar_bool(sol.get("respetar", AUSENTE), True, "solapes.respetar")}
     cfg["planificacion"] = normalizar_planificacion(cfg.get("planificacion"))
+    cfg["actualizacion"] = normalizar_actualizacion(cfg.get("actualizacion"))
     autores =cfg.get("autores_autorizados") or [cfg.get("autor_autorizado", "")]
     cfg["autores_autorizados"] = [a.lower() for a in autores if a]
     for k in ("git_bin", "gh_bin"):
@@ -6274,22 +6312,363 @@ def guardar_cola_solapes(d: dict) -> None:
     os.replace(tmp, COLA_SOLAPES_PATH)
 
 
+# --------------------------------------------------------------------------- el equipo se actualiza solo (#161)
+# Estado común a todos los coordinadores del laboratorio en <lab>/estado/ (fuera de git):
+#   actualizar-ahora      petición del panel («Actualizar ahora»)
+#   actualizando.lock     solo un proceso hace el pull a la vez
+#   actualizacion.json    último resultado y el commit que falló la comprobación de humo (no se reintenta solo)
+#   actualizaciones.jsonl registro de cada actualización (hecha, rechazada o deshecha)
+LIBRES_AL_ACTUALIZAR = ("lecciones/",)  # cambios locales que no impiden actualizar (las lecciones las escribe el equipo)
+HUMO_PY = ("coordinador.py", "diagnosticos.py", "equipo.py", "panel.py", "tablero.py",
+           "repo-plantilla/.equipo-ia/tablero_lib.py")
+PAUSA_ACTUALIZACION = ""  # motivo por el que este coordinador no coge tareas nuevas (vacío: las coge)
+_actualizacion: dict = {"fallo": None, "espera": "", "humo_sin_cargar": ""}
+
+
+def estado_lab_dir() -> Path:
+    return LAB / "estado"
+
+
+def pedido_actualizar_path() -> Path:
+    return estado_lab_dir() / "actualizar-ahora"
+
+
+def _pedido_desde(desde: float) -> bool:
+    """¿Se ha pulsado «Actualizar ahora» después de `desde`?"""
+    try:
+        return pedido_actualizar_path().stat().st_mtime >= desde
+    except OSError:
+        return False
+
+
+def pedir_actualizacion() -> None:
+    """Lo que hace «Actualizar ahora» con coordinadores en marcha: cada uno lo atiende en su próximo hueco."""
+    estado_lab_dir().mkdir(parents=True, exist_ok=True)
+    pedido_actualizar_path().write_text(ahora(), encoding="utf-8")
+
+
+def leer_estado_actualizacion() -> dict:
+    try:
+        d = json.loads((estado_lab_dir() / "actualizacion.json").read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _guardar_estado_actualizacion(**cambios) -> None:
+    d = {**leer_estado_actualizacion(), **cambios}
+    try:
+        estado_lab_dir().mkdir(parents=True, exist_ok=True)
+        tmp = estado_lab_dir() / f"actualizacion.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, estado_lab_dir() / "actualizacion.json")
+    except OSError as e:
+        log(f"No pude guardar el estado de la actualización ({e})")
+
+
+def registrar_actualizacion(res: dict, quien: str) -> None:
+    """Deja constancia de cada intento en estado/actualizaciones.jsonl y como «ultimo» en actualizacion.json."""
+    reg = {"fecha": ahora(), "quien": quien, **{k: res.get(k) for k in ("estado", "texto", "antes", "despues",
+                                                                         "cambios")}}
+    try:
+        estado_lab_dir().mkdir(parents=True, exist_ok=True)
+        with open(estado_lab_dir() / "actualizaciones.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(reg, ensure_ascii=False) + "\n")
+    except OSError as e:
+        log(f"No pude registrar la actualización ({e})")
+    _guardar_estado_actualizacion(ultimo=reg)
+
+
+def novedades_lab(git_bin: list[str] | None = None, arranque: str | None = None) -> dict:
+    """¿Hay código nuevo? `nuevo`: origin/main (ya traído) tiene commits que la copia del laboratorio no tiene (falta
+    el pull). `sin_cargar`: la copia ya tiene código posterior a `arranque` (alguien hizo el pull; falta reiniciar)."""
+    git_bin, lab = git_bin or ["git"], LAB
+    arranque = CODIGO_ARRANQUE if arranque is None else arranque
+    head = D.sha_codigo(lab, git_bin)
+    r = D._git(git_bin, lab, "rev-parse", "--verify", "-q", "refs/remotes/origin/main^{commit}", timeout=20)
+    remoto = r.stdout.strip() if r.returncode == 0 else ""
+
+    def antecesor(a: str, b: str) -> bool:
+        return D._git(git_bin, lab, "merge-base", "--is-ancestor", a, b).returncode == 0
+    nuevo = bool(remoto and head and remoto != head and not antecesor(remoto, head))
+    sin_cargar = bool(arranque and head and head != arranque and antecesor(arranque, head))
+    return {"head": head, "remoto": remoto, "arranque": arranque, "nuevo": nuevo, "sin_cargar": sin_cargar}
+
+
+def _ruta_porcelain(linea: str) -> str:
+    ruta = linea[3:].split(" -> ")[-1].strip()
+    return ruta[1:-1] if len(ruta) > 1 and ruta[0] == ruta[-1] == '"' else ruta
+
+
+def cambios_locales_lab(git_bin: list[str] | None = None) -> list[str] | None:
+    """Archivos con cambios sin confirmar en la copia del laboratorio (None si git falla). No cuenta los que no están
+    en git: los datos locales (config.json, proyectos/, estado/…) están en .gitignore."""
+    r = D._git(git_bin or ["git"], LAB, "status", "--porcelain", "--untracked-files=no")
+    if r.returncode != 0:
+        return None
+    return [_ruta_porcelain(x) for x in r.stdout.splitlines() if x.strip()]
+
+
+def libre_al_actualizar(ruta: str) -> bool:
+    return any(ruta.replace("\\", "/").startswith(p) for p in LIBRES_AL_ACTUALIZAR)
+
+
+def comprobacion_humo(cfg: dict | None = None) -> tuple[bool, str]:
+    """Tras el pull: el código nuevo compila, el coordinador arranca (`--help`) y el panel se importa. Más los comandos
+    de actualizacion.humo. Devuelve (bien, detalle del primer fallo)."""
+    lab = LAB
+    py = [p for p in HUMO_PY if (lab / p).exists()]
+    cmds = [[sys.executable, "-m", "py_compile", *py], [sys.executable, "coordinador.py", "--help"],
+            [sys.executable, "-c", "import panel"]]
+    cmds += normalizar_actualizacion((cfg or {}).get("actualizacion"))["humo"]
+    env = {k: v for k, v in os.environ.items() if k != "EQUIPO_IA_PROYECTO"}
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, cwd=lab, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=120, stdin=subprocess.DEVNULL, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, f"{' '.join(cmd[1:3])}: {e}"
+        if r.returncode != 0:
+            return False, f"{' '.join(cmd[1:3])}: " + _corto((r.stderr or r.stdout).strip()[-600:], 600)
+    return True, ""
+
+
+@contextlib.contextmanager
+def cerrojo_actualizar():
+    """Solo un proceso (coordinador o panel) actualiza el laboratorio a la vez. Da True si lo tiene."""
+    p = estado_lab_dir() / "actualizando.lock"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tengo = False
+    for _ in range(2):
+        try:
+            fd = os.open(str(p), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, json.dumps({"pid": os.getpid(), "inicio": ahora()}).encode())
+            os.close(fd)
+            tengo = True
+            break
+        except FileExistsError:
+            try:
+                pid = int(json.loads(p.read_text(encoding="utf-8") or "{}").get("pid", 0))
+            except (OSError, ValueError):
+                pid = 0
+            if pid_vivo(pid):
+                break
+            p.unlink(missing_ok=True)  # de un proceso que ya no existe
+    try:
+        yield tengo
+    finally:
+        if tengo:
+            p.unlink(missing_ok=True)
+
+
+def actualizar_lab(cfg: dict, quien: str, traer: bool = False, al_log=None) -> dict:
+    """`git pull --ff-only` del laboratorio, con red de seguridad. Devuelve {"ok", "estado", "texto", …}; estado:
+    hecha · al-dia · cambios-locales (no toca nada) · humo (falló la comprobación y se volvió al commit anterior) ·
+    ocupado (otro proceso está actualizando) · error. Quien llama decide si reinicia."""
+    al_log = al_log or log
+    gb, lab = cfg.get("git_bin") or ["git"], LAB
+    with cerrojo_actualizar() as tengo:
+        if not tengo:
+            return {"ok": False, "estado": "ocupado", "texto": "Otro proceso está actualizando el laboratorio"}
+        if traer:
+            D._git(gb, lab, "fetch", "-q", "origin", "main")
+        nov = novedades_lab(gb, arranque="")
+        antes, remoto = nov["head"], nov["remoto"]
+        base = {"antes": antes, "despues": remoto}
+        if not remoto or not antes:
+            return {**base, "ok": False, "estado": "error", "texto": "No sé qué hay en origin/main del laboratorio"}
+        if not nov["nuevo"]:
+            return {**base, "despues": antes, "ok": True, "estado": "al-dia", "texto": "El laboratorio ya está al día"}
+        rama = D._git(gb, lab, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+        if rama != "main":
+            return {**base, "ok": False, "estado": "error",
+                    "texto": f"El laboratorio está en la rama «{rama or 'HEAD suelto'}», no en main: no actualizo"}
+        cambios = cambios_locales_lab(gb)
+        if cambios is None:
+            return {**base, "ok": False, "estado": "error", "texto": "git status falló en el laboratorio"}
+        ajenos = [c for c in cambios if not libre_al_actualizar(c)]
+        tocados = set(D._git(gb, lab, "diff", "--name-only", antes, remoto).stdout.split())
+        chocan = [c for c in cambios if libre_al_actualizar(c) and c in tocados]
+        if ajenos or chocan:
+            lista = ajenos + chocan
+            texto = ("No actualizo: hay cambios sin confirmar en el laboratorio (" + ", ".join(lista[:10])
+                     + ("…" if len(lista) > 10 else "") + "). Confírmalos o apártalos y vuelve a intentarlo")
+            if chocan and not ajenos:
+                texto = ("No actualizo: " + ", ".join(chocan) + " cambió en tu copia y también en origin/main. "
+                         "Confirma o aparta tu cambio y vuelve a intentarlo")
+            return {**base, "ok": False, "estado": "cambios-locales", "texto": texto, "cambios": lista}
+        r = D._git(gb, lab, "merge", "--ff-only", "-q", remoto, timeout=120)
+        if r.returncode != 0:
+            return {**base, "ok": False, "estado": "error",
+                    "texto": "git merge --ff-only falló: " + _corto((r.stderr or r.stdout).strip(), 300)}
+        al_log(f"Actualización: laboratorio de {antes[:10]} a {remoto[:10]}; comprobación de humo…")
+        bien, detalle = comprobacion_humo(cfg)
+        if not bien:
+            v = D._git(gb, lab, "reset", "-q", "--keep", antes, timeout=120)
+            vuelta = (f"he vuelto a {antes[:10]}" if v.returncode == 0 else
+                      f"NO he podido volver a {antes[:10]} ({_corto(v.stderr.strip(), 160)}): haz "
+                      f"`git reset --keep {antes[:10]}` en el laboratorio")
+            _guardar_estado_actualizacion(fallido=remoto)
+            return {**base, "ok": False, "estado": "humo",
+                    "texto": f"El código de {remoto[:10]} no pasa la comprobación de humo ({detalle}); {vuelta}"}
+        _guardar_estado_actualizacion(fallido="", reiniciar_a=remoto)
+        return {**base, "ok": True, "estado": "hecha",
+                "texto": f"Laboratorio actualizado de {antes[:10]} a {remoto[:10]}"}
+
+
+def tareas_en_curso_lab(excluir_pid: int | None = None) -> list[str]:
+    """Tareas que algún coordinador vivo del laboratorio tiene en marcha (su progreso.json), p. ej. «demo #12»."""
+    lab = LAB
+    dirs = [("", lab / "estado")]
+    if (lab / "proyectos").is_dir():
+        dirs += [(p.name, p / "estado") for p in sorted((lab / "proyectos").iterdir()) if p.is_dir()]
+    salida = []
+    for nombre, est in dirs:
+        try:
+            pid = int(json.loads((est / "coordinador.lock").read_text(encoding="utf-8") or "{}").get("pid", 0))
+            prog = json.loads((est / "progreso.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if pid == excluir_pid or not pid_vivo(pid) or int(prog.get("pid") or 0) != pid:
+            continue
+        salida += [f"{nombre + ' ' if nombre else ''}#{n}" for n in (prog.get("tareas") or {})]
+    return salida
+
+
+def _traer_si_toca(cfg: dict, forzar: bool = False) -> None:
+    """`vigilar` trae origin/main del laboratorio cada diagnosticos.comprobar_codigo_min (o ya, si se pide)."""
+    global _codigo_revisado
+    minutos = D.config(cfg)["comprobar_codigo_min"]
+    if VIGILANDO and (forzar or (minutos > 0 and time.time() - _codigo_revisado >= minutos * 60)):
+        _codigo_revisado = time.time()
+        D._git(cfg["git_bin"], LAB, "fetch", "-q", "origin", "main")
+
+
+def aviso_actualizacion(texto: str, opciones: list[dict], clave: str = "") -> dict:
+    return {"id": "actualizacion", "caso": "actualizacion", "nivel": "alta", "texto": texto, "actualizar": True,
+            "opciones": D.opciones_cortas(opciones), "huella": D.huella("actualizacion", clave or texto)}
+
+
+def revisar_actualizacion(cfg: dict) -> str | None:
+    """Entre ciclos de `vigilar` (sin tareas propias en curso). Devuelve "reiniciar" si el código del laboratorio ya es
+    el nuevo y este coordinador debe reiniciarse; si no, None, y deja PAUSA_ACTUALIZACION con el motivo por el que no
+    se cogen tareas nuevas (vacío: se cogen)."""
+    global PAUSA_ACTUALIZACION
+    modo = cfg["actualizacion"]["modo"]
+    pedida = pedido_actualizar_path().exists()
+    quien = f"coordinador {PROYECTO or '(un proyecto)'}"
+    if modo == "avisar" and not pedida:
+        # El pull lo hizo «Actualizar ahora» (el panel u otro coordinador): también este se reinicia con ese código.
+        hecho = leer_estado_actualizacion().get("reiniciar_a")
+        pedida = bool(hecho) and hecho != CODIGO_ARRANQUE and hecho == D.sha_codigo(LAB, cfg["git_bin"])
+    if modo == "avisar" and not pedida:
+        PAUSA_ACTUALIZACION, _actualizacion["espera"] = "", ""
+        if _actualizacion["fallo"] and not novedades_lab(cfg["git_bin"])["nuevo"]:
+            _actualizacion["fallo"] = None  # el intento desde el panel falló, pero ya no hay nada que traer
+        return None
+    _traer_si_toca(cfg, forzar=pedida)
+    nov = novedades_lab(cfg["git_bin"])
+    if not nov["nuevo"] and not nov["sin_cargar"]:
+        PAUSA_ACTUALIZACION, _actualizacion["fallo"], _actualizacion["espera"] = "", None, ""
+        pedido_actualizar_path().unlink(missing_ok=True)
+        return None
+    if nov["nuevo"] and not pedida and leer_estado_actualizacion().get("fallido") == nov["remoto"]:
+        PAUSA_ACTUALIZACION = ""  # ese commit ya falló la comprobación de humo: se sigue con el código actual
+        return None
+    if modo == "pausar" and not pedida and nov["nuevo"]:
+        PAUSA_ACTUALIZACION = (f"Actualización pendiente: origin/main ({nov['remoto'][:10]}) trae código nuevo del "
+                               f"equipo. No cojo tareas nuevas hasta que pulses «Actualizar ahora» en el panel")
+        return None
+    # Toca actualizar (automática, pedida desde el panel, o el pull ya lo hizo otro): solo en un hueco sin tareas.
+    otras = tareas_en_curso_lab(excluir_pid=os.getpid())
+    if otras:
+        PAUSA_ACTUALIZACION = (f"Actualización pendiente: espero a que terminen las tareas en curso "
+                               f"({', '.join(otras[:6])}) para actualizar y reiniciar; mientras, no cojo tareas nuevas")
+        if _actualizacion["espera"] != PAUSA_ACTUALIZACION:
+            _actualizacion["espera"] = PAUSA_ACTUALIZACION
+            log(PAUSA_ACTUALIZACION)
+        return None
+    _actualizacion["espera"] = ""
+    if nov["nuevo"]:
+        res = actualizar_lab(cfg, quien)
+        if res["estado"] == "ocupado":
+            PAUSA_ACTUALIZACION = "Actualización en curso (la hace otro proceso del equipo); no cojo tareas nuevas"
+            return None
+        if res["estado"] == "al-dia" and not novedades_lab(cfg["git_bin"])["sin_cargar"]:
+            PAUSA_ACTUALIZACION = ""
+            return None
+        if not res["ok"]:
+            PAUSA_ACTUALIZACION = ""  # no se puede actualizar ahora: el equipo sigue con el código que tiene
+            pedido_actualizar_path().unlink(missing_ok=True)
+            if (_actualizacion["fallo"] or {}).get("huella") != D.huella("actualizacion", res["texto"]):
+                registrar_actualizacion(res, quien)
+            ops = ([D._op("Revisar los cambios locales", "`git status` en el laboratorio: confirma o aparta lo tuyo; "
+                          "después «Actualizar ahora» (en automático lo reintenta solo)", True)]
+                   if res["estado"] == "cambios-locales" else
+                   [D._op("Esperar a una corrección", "Sigue con el código anterior; cuando origin/main cambie lo "
+                          "intentará otra vez", True),
+                    D._op("Revisar el fallo", "Mira el detalle en estado/actualizaciones.jsonl del laboratorio")])
+            _actualizacion["fallo"] = aviso_actualizacion(f"Actualización del equipo: {res['texto']}", ops,
+                                                          res["texto"])
+            return None
+        registrar_actualizacion(res, quien)
+        _actualizacion["fallo"] = None
+        log(f"✔ {res['texto']}; reinicio el coordinador con el código nuevo")
+        pedido_actualizar_path().unlink(missing_ok=True)
+        return "reiniciar"
+    # El pull ya está hecho (por otro coordinador, el panel o a mano): comprobación de humo y reinicio.
+    if _actualizacion["humo_sin_cargar"] == nov["head"]:
+        PAUSA_ACTUALIZACION = ""
+        return None
+    bien, detalle = comprobacion_humo(cfg)
+    if not bien:
+        _actualizacion["humo_sin_cargar"] = nov["head"]
+        PAUSA_ACTUALIZACION = ""
+        res = {"estado": "humo", "antes": nov["arranque"], "despues": nov["head"],
+               "texto": f"El código de {nov['head'][:10]} (ya en el laboratorio) no pasa la comprobación de humo "
+                        f"({detalle}); no reinicio y sigo con el que cargué"}
+        registrar_actualizacion(res, quien)
+        _actualizacion["fallo"] = aviso_actualizacion(f"Actualización del equipo: {res['texto']}", [
+            D._op("Volver al commit anterior", f"`git reset --keep {nov['arranque'][:10]}` en el laboratorio", True)])
+        return None
+    registrar_actualizacion({"estado": "reinicio", "antes": nov["arranque"], "despues": nov["head"],
+                             "texto": f"Reinicio con el código de {nov['head'][:10]} (ya en el laboratorio)"}, quien)
+    pedido_actualizar_path().unlink(missing_ok=True)
+    return "reiniciar"
+
+
+def reiniciar_coordinador() -> None:
+    """Vuelve a lanzar `vigilar` con el código nuevo (mismo proyecto, misma salida: el log del panel sigue igual)."""
+    log("Reiniciando el coordinador con el código nuevo…")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    cmd = [sys.executable, str(LAB / "coordinador.py"), "vigilar"]
+    if IS_WIN:
+        subprocess.Popen(cmd, cwd=LAB, stdin=subprocess.DEVNULL)
+        sys.exit(0)
+    os.execv(sys.executable, cmd)
+
+
 def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen: dict) -> None:
     """#58: avisos que no son de una sola tarea, en estado/avisos.json (los muestra el panel). Se reescriben en cada
     ciclo: un aviso desaparece cuando desaparece su causa. Los nuevos se anotan en el log y se notifican.
     - código sin cargar: origin/main del laboratorio trae commits que este proceso no ha cargado;
     - bloqueo mutuo: tarjetas en cola 🟡 tras una tarea en pausa (comentario en cada una, con la raíz primero);
     - agente desactivado: tarjetas de To Do que nadie recoge porque su agente no está activo."""
-    global _codigo_revisado
     dc = D.config(cfg)
     avisos: list[dict] = []
-    if dc["comprobar_codigo_min"] > 0:  # 0 apaga el aviso de código sin cargar
-        traer = VIGILANDO and time.time() - _codigo_revisado >= dc["comprobar_codigo_min"] * 60
-        if traer:
-            _codigo_revisado = time.time()
-        a = D.estado_codigo(LAB, CODIGO_ARRANQUE, cfg["git_bin"], traer)
+    if PAUSA_ACTUALIZACION or _actualizacion["fallo"]:  # #161: pausa por actualización o actualización fallida
+        if PAUSA_ACTUALIZACION:
+            avisos.append(aviso_actualizacion(PAUSA_ACTUALIZACION, [
+                D._op("Actualizar ahora", "Botón «Actualizar ahora» del panel: pull, comprobación y reinicio en el "
+                      "primer hueco sin tareas en curso", True)]))
+        else:
+            avisos.append(_actualizacion["fallo"])
+    elif dc["comprobar_codigo_min"] > 0:  # 0 apaga el aviso de código sin cargar
+        _traer_si_toca(cfg)
+        a = D.estado_codigo(LAB, CODIGO_ARRANQUE, cfg["git_bin"], False)
         if a:
-            avisos.append(a)
+            avisos.append({**a, "actualizar": True})
     if en_cola:
         pausadas = {f["issue"]: {"causa": f["causa"] or "", "recuperacion": f["recuperacion"] or ""}
                     for f in con.execute("SELECT * FROM tareas WHERE repo=? AND estado='bloqueada'", (cfg["repo"],))}
@@ -6429,6 +6808,9 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
                     continue
             else:
                 por_delante.append({"repo": cfg["repo"], "numero": n, "archivos": archivos})
+        if PAUSA_ACTUALIZACION:  # #161: actualización pendiente; no se coge trabajo nuevo hasta reiniciar
+            resumen.setdefault("pausa_actualizacion", []).append(n)
+            continue
         prov = (ag or {}).get("proveedor", "?")
         if por_proveedor.get(prov, 0) >= cfg["max_por_proveedor"] or len(seleccion) >= cfg["max_trabajadores"]:
             resumen.setdefault("en_espera", []).append(n)
@@ -6802,11 +7184,19 @@ def cmd_vigilar(_a) -> None:
     cfg = cargar_config()
     VIGILANDO = True  # trae origin/main del laboratorio de vez en cuando para el aviso de código sin cargar
     STOP_PATH.unlink(missing_ok=True)
+    reiniciar = False
     with cerrojo_coordinador():
-        log(f"Vigilando {cfg['repo']} cada {cfg['intervalo_consulta_s']} s (python coordinador.py parar para detener)")
+        log(f"Vigilando {cfg['repo']} cada {cfg['intervalo_consulta_s']} s (python coordinador.py parar para detener)"
+            f" · actualización: {cfg['actualizacion']['modo']}")
         try:
             while not STOP_PATH.exists():
                 recargar_escalado(cfg)  # el panel puede activar, desactivar o ajustar el escalado en caliente
+                try:  # #161: aquí no hay tareas propias en curso (procesar_cola espera a que terminen)
+                    if revisar_actualizacion(cfg) == "reiniciar":
+                        reiniciar = True
+                        break
+                except Exception as e:  # noqa: BLE001 — la actualización nunca para el equipo
+                    log(f"Actualización: no pude comprobarla ({_corto(str(e), 200)})")
                 try:
                     res = procesar_cola(cfg)
                 except Transitorio as e:
@@ -6815,14 +7205,19 @@ def cmd_vigilar(_a) -> None:
                 if any(k in res for k in ("revision", "bloqueada")):
                     log(f"Ciclo: {res}")
                     continue
+                espera_desde = time.time()
                 for _ in range(int(cfg["intervalo_consulta_s"])):
-                    if STOP_PATH.exists():
+                    if STOP_PATH.exists() or _pedido_desde(espera_desde):  # «Actualizar ahora»: sin esperar el ciclo
                         break
                     time.sleep(1)
         except KeyboardInterrupt:
             log("Interrumpido por el usuario.")
-        STOP_PATH.unlink(missing_ok=True)
-        log("Coordinador detenido.")
+        reiniciar = reiniciar and not STOP_PATH.exists()  # «Parar» pedido justo ahora: se para, no se reinicia
+        if not reiniciar:
+            STOP_PATH.unlink(missing_ok=True)
+            log("Coordinador detenido.")
+    if reiniciar:  # fuera del cerrojo: el proceso nuevo lo vuelve a coger
+        reiniciar_coordinador()
 
 
 def cmd_parar(_a) -> None:

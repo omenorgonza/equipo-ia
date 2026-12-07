@@ -15,7 +15,7 @@ los mismos con `python3`.
 - Clona el repo del equipo (`omenorgonza/equipo-ia`) en la carpeta de trabajo; `.gitignore` deja fuera tu
   configuración, los tokens y las carpetas de cada proyecto (`proyectos/`).
 - El panel (`python3 equipo.py panel`) se abre en tu navegador de Windows: ver [Panel](panel.md).
-- Para actualizar tras integrar una mejora del equipo: [Guía de uso](guia-uso.md#actualizar-tu-instalación).
+- Para actualizar tras integrar una mejora del equipo: [Guía de uso](guia-uso.md#actualizar-el-equipo).
 
 ## Configuración inicial y diagnóstico
 

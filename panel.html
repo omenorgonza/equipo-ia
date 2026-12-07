@@ -132,7 +132,8 @@
   .at.atasco { background: #fdf3dc; }
   /* «¿Qué hago ahora?»: el siguiente paso de cada proyecto (T.recomendar) y el campo Siguiente por tarjeta. */
   .at.sig .t b { font-weight: 600; }
-  .at.sig .luego { display: block; color: var(--muted); font-size: 13px; }
+  .at.sig .luego, #actualizacion .luego { display: block; color: var(--muted); font-size: 13px; }
+  #actualizacion { margin-top: 16px; }
   .at .luego.opciones { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
   .aviso-pausa { width: 100%; }
   .aviso-pausa li { padding: 6px; margin-bottom: 4px; }
@@ -325,6 +326,8 @@
     </div>
   </section>
 
+  <div class="atencion" id="actualizacion" hidden></div>
+
   <h2>¿Qué hago ahora?</h2>
   <div class="atencion" id="siguiente"><div class="vacio">Cargando…</div></div>
 
@@ -364,11 +367,25 @@ async function post(url, cuerpo) {
 // Cada guardado (color, escalado) sube `guardados`: una carga que empezó antes y llega después traería los valores
 // viejos y pintaría como perdido lo que se acaba de guardar, así que se descarta y se pide otra.
 let guardados = 0;
+// #161: el panel se relanza solo con el código nuevo. Mientras no responde se reintenta cada 3 s; cuando vuelve con
+// otra `instancia`, se recarga la página (trae el TOKEN nuevo y el HTML nuevo).
+let instancia = null, reconectando = false;
 async function cargar(forzar) {
-  document.getElementById("gen").textContent = "actualizando…";
+  document.getElementById("gen").textContent = reconectando ? "reconectando con el panel…" : "actualizando…";
   const antes = guardados;
-  const r = await fetch("/api/estado" + (forzar ? "?refrescar=1" : ""));
-  const nuevos = await r.json();
+  let nuevos;
+  try {
+    const r = await fetch("/api/estado" + (forzar ? "?refrescar=1" : ""));
+    nuevos = await r.json();
+  } catch (e) {
+    reconectando = true;
+    document.getElementById("gen").textContent = "el panel se está reiniciando… reconectando";
+    setTimeout(() => cargar(false), 3000);
+    return;
+  }
+  if (nuevos.instancia && instancia && nuevos.instancia !== instancia) return location.reload();
+  instancia = instancia || nuevos.instancia;
+  reconectando = false;
   if (antes !== guardados) return cargar(forzar);
   datos = nuevos;
   if (datos.nombre_equipo) {  // por si cambia nombre_equipo en equipo.json con el panel abierto
@@ -408,7 +425,39 @@ function botonesPausa(p, a) {
     <p class="motivo-pausa">${esc(a.motivo_recomendacion)}</p></div>`;
 }
 
+const MODOS_ACT = {avisar: "Solo avisar", pausar: "Pausar y esperar a que actualice yo",
+                   automatica: "Actualizar sola en un hueco sin tareas"};
+function pintarActualizacion() {
+  const a = datos.actualizacion || {}, caja = document.getElementById("actualizacion");
+  const u = a.ultimo || null;
+  caja.hidden = false;  // siempre visible: aquí se elige el modo
+  const estado = a.en_curso ? "Actualizando el laboratorio…"
+    : a.pedida ? "Actualización pedida: los coordinadores actualizan y se reinician en el primer hueco sin tareas en curso"
+    : a.nuevo ? `Hay código nuevo del equipo en origin/main (${esc(a.remoto)}; tienes ${esc(a.local)})`
+      + (a.fallido && a.fallido === a.remoto ? " · ya falló la comprobación de humo: sigue con el anterior" : "")
+    : "El equipo está al día";
+  const ultimo = u ? `<span class="luego">Última: ${esc((u.fecha || "").slice(0, 16).replace("T", " "))} · ${esc(u.quien)} · ${esc(u.texto)}</span>` : "";
+  caja.innerHTML = `<div class="at ${a.nuevo ? "alta" : "info"}"><span class="p">Actualización</span>
+    <span class="t"><b>${estado}</b>${ultimo}
+      <span class="luego">Cuando llegue código nuevo:
+        <select id="modo-act" onchange="cambiarModoActualizacion(this.value)">${(a.modos || Object.keys(MODOS_ACT)).map(m =>
+          `<option value="${esc(m)}"${m === a.modo ? " selected" : ""}>${esc(MODOS_ACT[m] || m)}</option>`).join("")}</select></span></span>
+    ${a.nuevo && !a.pedida && !a.en_curso ? `<button class="mini primary" onclick="actualizarAhora()">Actualizar ahora</button>` : ""}
+  </div>`;
+}
+async function actualizarAhora() {
+  const r = await post("/api/actualizar");
+  toast(r.texto || r.error || "Pedido");
+  if (r.trabajo) seguir(r.trabajo); else setTimeout(() => cargar(true), 1500);
+}
+async function cambiarModoActualizacion(modo) {
+  const r = await post("/api/actualizacion/modo", {modo});
+  toast(r.ok ? `Actualización: ${MODOS_ACT[r.modo] || r.modo}` : (r.error || "No se guardó"));
+  setTimeout(() => cargar(false), 500);
+}
+
 function pintar() {
+  pintarActualizacion();
   const ps = datos.proyectos;
   document.getElementById("gen").textContent = `${ps.length} proyecto(s) · ${datos.generado.slice(11,16)}`;
   const at = [];
@@ -428,6 +477,7 @@ function pintar() {
       <div class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}
         ${a.tipo === "bloqueo" ? botonesPausa(a.proyecto, a) + htmlAvisoPausa(a) : (a.opciones || []).length ? `<span class="luego opciones">${a.opciones.map(esc).join("<br>")}</span>` : ""}</div>
       ${a.arrancar ? `<button class="mini primary" onclick="accion('${a.proyecto}','arrancar')">Arrancar equipo</button>` : ""}
+      ${a.actualizar ? `<button class="mini primary" onclick="actualizarAhora()">Actualizar ahora</button>` : ""}
       ${a.progreso ? `<button class="mini" onclick="verProgreso('${a.proyecto}', ${a.numero})">Ver progreso</button>` : ""}
     </div>`).join("") : `<div class="vacio">Nada urgente. El equipo puede seguir solo. 🎉</div>`;
 

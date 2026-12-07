@@ -2859,6 +2859,131 @@ C.avisos_del_equipo(cfg, Proc(), con, {}, {})
 assert D.leer_avisos(C.ESTADO) == []
 PY
 
+python3 - "$S.actualizar" "$ORIG" <<'PY' && ok "el equipo se actualiza solo (#161): pausar + «Actualizar ahora», automática solo sin tareas en curso, cambios locales (salvo lecciones/) lo impiden, humo fallido vuelve atrás, reinicio de vigilar y relanzado del panel" || mal "actualización automática del equipo (#161)"
+import json, os, sqlite3, subprocess, sys, time
+from pathlib import Path
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+import diagnosticos as D
+d, orig = Path(sys.argv[1]), Path(sys.argv[2]); d.mkdir(parents=True, exist_ok=True)
+def g(*a, cwd=None):
+    return subprocess.run(["git", *a], cwd=cwd or d, check=True, capture_output=True, text=True).stdout.strip()
+# Un laboratorio de verdad (copia del código del equipo) con su origin/main
+g("init", "-q", "--bare", "remoto.git"); g("init", "-q", "-b", "main", "lab"); lab = d / "lab"
+for rel in subprocess.run(["git", "ls-files"], cwd=orig, capture_output=True, text=True, check=True).stdout.splitlines():
+    if (orig / rel).is_file():
+        (lab / rel).parent.mkdir(parents=True, exist_ok=True); (lab / rel).write_bytes((orig / rel).read_bytes())
+g("add", "-A", cwd=lab); g("commit", "-qm", "base", cwd=lab)
+g("remote", "add", "origin", str(d / "remoto.git"), cwd=lab); g("push", "-q", "origin", "main", cwd=lab)
+g("clone", "-q", "-b", "main", "remoto.git", "otro"); otro = d / "otro"
+def integrar(rel, texto, msg):   # alguien integra una PR del equipo en main
+    p = otro / rel; p.write_text(p.read_text() + texto if p.exists() else texto)
+    g("add", "-A", cwd=otro); g("commit", "-qm", msg, cwd=otro); g("push", "-q", "origin", "main", cwd=otro)
+    g("fetch", "-q", "origin", cwd=lab)             # lo que hace `vigilar` cada comprobar_codigo_min
+    return g("rev-parse", "HEAD", cwd=otro)
+def registro():
+    p = lab / "estado" / "actualizaciones.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+C.LAB = lab
+cfg = C.cargar_config()
+assert cfg["actualizacion"] == {"modo": "avisar", "humo": []}, cfg["actualizacion"]
+assert C.normalizar_actualizacion({"modo": "Automática"})["modo"] == "automatica"
+assert C.normalizar_actualizacion({"modo": "raro"})["modo"] == "avisar"
+C.CODIGO_ARRANQUE = g("rev-parse", "HEAD", cwd=lab)
+
+# avisar: no toca nada
+r1 = integrar("docs/nuevo.md", "uno\n", "docs")
+cfg["actualizacion"] = {"modo": "avisar", "humo": []}
+assert C.revisar_actualizacion(cfg) is None and not C.PAUSA_ACTUALIZACION
+assert g("rev-parse", "HEAD", cwd=lab) == C.CODIGO_ARRANQUE
+
+# pausar: no coge tareas nuevas, el panel ve el motivo con el botón; «Actualizar ahora» → pull y reinicio
+cfg["actualizacion"] = {"modo": "pausar", "humo": []}
+assert C.revisar_actualizacion(cfg) is None
+assert "Actualizar ahora" in C.PAUSA_ACTUALIZACION, C.PAUSA_ACTUALIZACION
+class Proc:
+    cola, gh = None, None
+con = sqlite3.connect(C.DB_PATH); con.row_factory = sqlite3.Row
+C.avisos_del_equipo(cfg, Proc(), con, {}, {})
+av = [a for a in D.leer_avisos(C.ESTADO) if a["id"] == "actualizacion"]
+assert av and av[0]["actualizar"] and "No cojo tareas nuevas" in av[0]["texto"], D.leer_avisos(C.ESTADO)
+assert C.revisar_actualizacion(cfg) is None and g("rev-parse", "HEAD", cwd=lab) == C.CODIGO_ARRANQUE  # sigue esperando
+C.pedir_actualizacion()
+assert C.revisar_actualizacion(cfg) == "reiniciar"
+assert g("rev-parse", "HEAD", cwd=lab) == r1 and not C.pedido_actualizar_path().exists()
+assert registro()[-1]["estado"] == "hecha" and registro()[-1]["despues"] == r1, registro()
+C.CODIGO_ARRANQUE = r1                                              # el reinicio carga el código nuevo
+assert C.revisar_actualizacion(cfg) is None and not C.PAUSA_ACTUALIZACION   # vuelve a coger tareas
+
+# automática: con una tarea en curso (en otro proyecto) espera; sin ninguna, se actualiza sola y queda registrado
+cfg["actualizacion"] = {"modo": "automatica", "humo": []}
+r2 = integrar("docs/nuevo.md", "dos\n", "docs 2")
+ocupado = subprocess.Popen(["sleep", "60"])
+est = lab / "proyectos" / "otro" / "estado"; est.mkdir(parents=True)
+(est / "coordinador.lock").write_text(json.dumps({"pid": ocupado.pid}))
+(est / "progreso.json").write_text(json.dumps({"pid": ocupado.pid, "tareas": {"7": {"issue": 7}}}))
+assert C.revisar_actualizacion(cfg) is None
+assert "otro #7" in C.PAUSA_ACTUALIZACION and g("rev-parse", "HEAD", cwd=lab) == r1, C.PAUSA_ACTUALIZACION
+ocupado.kill(); ocupado.wait()
+assert C.revisar_actualizacion(cfg) == "reiniciar" and g("rev-parse", "HEAD", cwd=lab) == r2
+assert registro()[-1]["estado"] == "hecha" and "coordinador demo" in registro()[-1]["quien"], registro()[-1]
+C.CODIGO_ARRANQUE = r2
+
+# cambios locales en coordinador.py: no actualiza y avisa con la lista; solo en lecciones/: actualiza
+r3 = integrar("docs/nuevo.md", "tres\n", "docs 3")
+(lab / "coordinador.py").write_text((lab / "coordinador.py").read_text() + "# cambio local\n")
+assert C.revisar_actualizacion(cfg) is None and g("rev-parse", "HEAD", cwd=lab) == r2
+assert registro()[-1]["estado"] == "cambios-locales" and registro()[-1]["cambios"] == ["coordinador.py"], registro()[-1]
+C.avisos_del_equipo(cfg, Proc(), con, {}, {})
+av = [a for a in D.leer_avisos(C.ESTADO) if a["id"] == "actualizacion"]
+assert av and "coordinador.py" in av[0]["texto"], D.leer_avisos(C.ESTADO)
+g("checkout", "--", "coordinador.py", cwd=lab)
+(lab / "lecciones").mkdir(exist_ok=True)
+leccion = next((lab / "lecciones").glob("*.md"))
+leccion.write_text(leccion.read_text() + "- lección nueva sin confirmar\n")
+assert C.revisar_actualizacion(cfg) == "reiniciar" and g("rev-parse", "HEAD", cwd=lab) == r3
+assert "lección nueva sin confirmar" in leccion.read_text()           # la lección local sigue ahí
+C.CODIGO_ARRANQUE = r3
+
+# la comprobación de humo falla tras el pull: vuelve al commit anterior, avisa y no lo reintenta solo
+r4 = integrar("coordinador.py", "\ndef roto(:\n", "rompe el coordinador")
+n = len(registro())
+assert C.revisar_actualizacion(cfg) is None and g("rev-parse", "HEAD", cwd=lab) == r3
+assert registro()[-1]["estado"] == "humo" and "vuelto a" in registro()[-1]["texto"], registro()[-1]
+assert C.leer_estado_actualizacion()["fallido"] == r4 and "def roto" not in (lab / "coordinador.py").read_text()
+assert "lección nueva sin confirmar" in leccion.read_text()
+assert C.revisar_actualizacion(cfg) is None and len(registro()) == n + 1   # el mismo commit no se reintenta
+assert not C.PAUSA_ACTUALIZACION                                             # y el equipo sigue trabajando
+
+# vigilar: con «reiniciar» sale del bucle, suelta el cerrojo y se relanza
+llamadas = []
+C.revisar_actualizacion = lambda c: "reiniciar"
+C.reiniciar_coordinador = lambda: llamadas.append(C.LOCK_PATH.exists())
+C.cmd_vigilar(None)
+assert llamadas == [False], llamadas
+
+# panel: se relanza solo cuando el código del laboratorio cambia (fuera de «avisar») y el navegador se reconecta
+import equipo as E
+import panel as P
+E.LAB = lab
+E.cfg_actualizacion = lambda: {"git_bin": ["git"], "actualizacion": {"modo": "automatica", "humo": []}}
+P.PANEL_ARRANQUE = r2
+assert P.toca_relanzar() is True
+P.PANEL_ARRANQUE = r3
+assert P.toca_relanzar() is False
+P.PANEL_ARRANQUE = r2
+E.cfg_actualizacion = lambda: {"git_bin": ["git"], "actualizacion": {"modo": "avisar", "humo": []}}
+assert C.leer_estado_actualizacion()["reiniciar_a"] == r3
+assert P.toca_relanzar() is True                     # en «avisar», sí si el pull lo hizo «Actualizar ahora»…
+C._guardar_estado_actualizacion(reiniciar_a="")
+assert P.toca_relanzar() is False                    # …y no si fue un `git pull` a mano
+ea = P.estado_actualizacion()
+assert ea["nuevo"] is True and ea["fallido"] == r4[:10] and ea["ultimo"]["estado"] == "humo", ea
+h = (orig / "panel.html").read_text()
+assert "location.reload()" in h and "nuevos.instancia !== instancia" in h and "actualizarAhora()" in h
+assert "/api/actualizar" in (orig / "panel.py").read_text()
+PY
+
 python3 - "$S.ajeno" <<'PY' && ok "coordinador: red, dependencias y pruebas con su comentario y árbol; log de la CI sin secretos; cuota sin arreglo automático sin promesas; index.lock ajeno intacto y sin «Esperar»; CI en rojo aunque el log cite index.lock" || mal "comentarios del coordinador por caso / index.lock ajeno"
 import os, subprocess, sys, time
 from pathlib import Path
