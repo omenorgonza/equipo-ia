@@ -225,7 +225,7 @@ Windows (también desde WSL), sale un globo de notificación si existe `powershe
 | **Conflictos con `main`** que un merge resuelve limpio | Hace el merge de `main` en la rama, lo sube y sigue (CI y revisión) **sin llamar al agente**. Un conflicto real no se toca: se ofrecen las opciones. |
 | **`index.lock` olvidado** | Solo el del **worktree de la tarea**: si es más viejo que `index_lock_viejo_s` **y** comprueba que ningún proceso git trabaja en ese worktree (tampoco uno abierto en tu terminal, como un `git add -p`), lo retira y reanuda. Uno reciente, uno con un git en marcha o uno que no se puede comprobar (sin `/proc`, o un `git.exe` de Windows abierto si el worktree está en `/mnt/c/…`) se deja para el ciclo siguiente; uno de otro repositorio no se toca nunca. En esos casos decides tú. |
 | **«fatal error in commit_refs»** al subir la rama | Comprueba en GitHub: si la rama ya tiene el commit, la tarea sigue. Si no, Bloqueo con opciones. |
-| **Cuota agotada** | Programa la reanudación a la hora que da el CLI (o tras `espera_cuota_min`) y la tarea sigue sola entonces. Con `arreglar_solos: false` no se programa: el comentario lo dice y recomienda reanudarla tú cuando se renueve la cuota. |
+| **Cuota agotada** | Programa la reanudación a la hora que da el CLI (o tras `espera_cuota_min`) y la tarea sigue sola entonces. Con `arreglar_solos: false` no se programa: el comentario lo dice y recomienda reanudarla tú cuando se renueve la cuota. Si se agota haciendo de autor, no hay Bloqueo: ver [Cuando se acaba la cuota](#cuando-se-acaba-la-cuota). |
 
 Lo que se cita del log en los comentarios (p. ej. la aserción de la CI) pasa antes por el filtro de secretos y de
 menciones. El globo de Windows recibe el texto como datos (variables de entorno), nunca dentro del código de PowerShell.
@@ -376,6 +376,57 @@ como otro intento ni se repite el aviso.
   (`/opcion 1` = A, `/opcion 2` = B…; `/opcion A` también vale). En el ejemplo, `/opcion 4` elige cambiar de agente
   y el equipo te contesta pidiendo el nombre: responde `/agente codex`. Reglas y detalles en
   [Responder desde el móvil](#responder-desde-el-móvil).
+
+## Cuando se acaba la cuota
+
+Claude (Pro) y Codex (ChatGPT Plus) tienen cuota; cuando el CLI de un agente dice que se ha agotado, **no es un
+fallo de la tarea** y el equipo no activa nunca uso de pago.
+
+**Qué avisa el equipo:**
+
+- En la issue de la tarea donde se agotó, un comentario **«⏸ Sin cuota: Claude (Pro) · autor · se renueva a las
+  15:31»**: qué servicio, en qué papel (autor o revisor) y cuándo vuelve. Si el CLI no dio la hora: «… · hora de
+  renovación desconocida, reintento a las 14:02». El aviso se publica una sola vez por pausa, aunque haya varias
+  tareas del mismo motor.
+- Las demás tareas de ese motor que esperan llevan su propio comentario **«⏳ En espera: `claude` no tiene cuota
+  ahora»** con la hora del próximo intento.
+- Cuando el motor vuelve a trabajar, **«▶️ `claude` vuelve a estar disponible»**.
+- En el panel, junto al motor afectado: en la tarjeta del proyecto, en sus tareas de To Do y en su nodo de la vista
+  Motores sale **«⏸ Claude (Pro) sin cuota hasta 15:31»** (o «… sin cuota · hora desconocida, reintento a las
+  14:02»), con el papel y desde qué hora. Si llega la hora y aún no se ha comprobado la cuota, sigue ahí como
+  «reintento pendiente»; desaparece solo cuando el motor vuelve a estar disponible (ver
+  [Panel](panel.md#motores-sin-cuota)).
+
+**Solo se pausa ese motor.** El coordinador deja de darle tareas a ese agente y sigue con las de los demás
+(p. ej. `local`). El motor y su hora quedan en `proyectos/<nombre>/estado/cuotas.json`: la pausa es de cada
+proyecto, así que otro proyecto que use el mismo servicio lo descubre en su propia tarea y se pausa igual.
+
+**Sus tareas esperan en To Do, sin Bloqueo.** La tarea donde se agotó vuelve a To Do (los intentos del agente y el
+worktree se conservan: no cuenta como fallo suyo) y las demás del mismo motor no arrancan; no tienes que hacer
+nada. Cuando llega la hora, el reparto las vuelve a coger solas.
+
+**Cómo se reintenta:**
+
+- Si el CLI dijo la hora (Claude la da en el aviso; «try again in 2 hours»…), se reintenta a **esa hora del servicio**
+  (con un minuto de margen).
+- Si no la dijo, se prueba con **esperas crecientes: 30 min, 1 h, 2 h y 4 h**, y a partir de ahí cada 4 h. Cada
+  reintento que vuelve a encontrar la cuota agotada alarga la espera, sin repetir el aviso.
+- El primer trabajo que el motor hace sin quejarse de la cuota lo da por disponible: sale de `cuotas.json`, se avisa
+  y vuelve a recibir tareas.
+
+**La revisión pasa a la reserva.** Si el que se queda sin cuota es un **revisor** (p. ej. Codex), revisa en esa
+ronda su reserva de `revision.reservas` (p. ej. `{"codex": "claude"}`) y la PR lleva una nota que lo dice; la
+tarea no se para. Reglas completas en [Agentes y lecciones](agentes-y-lecciones.md).
+
+**Forzar el reintento (`reanudar`):**
+
+- Las tareas que esperan por cuota no tienen Bloqueo, tampoco cuando se agota al aplicar las correcciones de una
+  revisión (ahí el agente sigue siendo el autor): están en To Do y no hay nada que reanudar.
+- **Reanudar** en el panel, `/opcion` o `python3 equipo.py <proyecto> reanudar N` son para tareas en pausa con
+  Bloqueo por otra causa, y no levantan la pausa del motor.
+- Para forzar que un motor pausado vuelva a intentarlo antes de su hora (p. ej. has renovado el plan), borra su entrada de `proyectos/<nombre>/estado/cuotas.json` (o el archivo entero
+  si solo está ese motor). En el ciclo siguiente vuelve a recibir tareas; si sigue sin cuota, se pausa otra vez y
+  avisa con la hora nueva.
 
 ## Responder desde el móvil
 

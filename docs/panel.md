@@ -25,6 +25,8 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
   (ver [Dejar varias tareas en To Do](guia-uso.md#dejar-varias-tareas-en-to-do)).
 - **Motores** (botón de la cabecera): el esquema del equipo en directo, con qué modelo trabaja ahora, en qué papel
   y en qué tarea (ver [Vista Motores](#vista-motores)).
+- **Motores sin cuota**: «⏸ Claude (Pro) sin cuota hasta HH:MM» en la tarjeta del proyecto, en sus tareas de To Do
+  y en el nodo del motor (ver [Motores sin cuota](#motores-sin-cuota)).
 
 ## Arrancar / Parar / Ver log
 
@@ -201,3 +203,26 @@ caso, `alias@proyecto#2`…; un ID nunca se reutiliza—, `nombre`, `modelo`, `p
 `estado`, `por_papel`, `carga`, sus `tareas` con `papel`, `paso`, `minutos` y `autor`, y `metricas`), `autores` y
 `revisores` (ids), `flechas` (`de`, `a` como ids, `de_nombre`, `a_nombre`, `tipo`: `reparte` / `revisa` / `ci`,
 `activa` y sus `tareas`), `coordinador` (`estado`, `en_marcha`, `proyectos`, `tareas`), `ci`, `gpu` y `errores`.
+Cada nodo lleva además `sin_cuota` y la respuesta, la lista `sin_cuota` de todos los proyectos (ver abajo).
+
+## Motores sin cuota
+
+Cuando Claude o Codex agotan su cuota, el coordinador anota el motor en `proyectos/<nombre>/estado/cuotas.json` y
+solo pausa ese motor (ver [Cuando se acaba la cuota](guia-uso.md#cuando-se-acaba-la-cuota)). El panel lo lee y lo
+muestra junto al motor afectado:
+
+- en la **tarjeta del proyecto**, una línea por motor: «claude ⏸ Claude (Pro) sin cuota hasta 15:31 (al hacer de
+  autor · desde las 13:12)»;
+- en cada **tarea de To Do** asignada a ese agente, el mismo aviso: espera ahí, sin Bloqueo;
+- en el **nodo** del agente de la vista Motores (con borde discontinuo) y en la línea «Ahora: … en pausa por cuota».
+
+Si el CLI no dio la hora, sale «Claude (Pro) sin cuota · hora desconocida, reintento a las 14:02». Llegar la hora
+no basta para quitar el aviso: mientras el coordinador no compruebe que el motor vuelve a tener cuota, sigue
+saliendo como «Claude (Pro) sin cuota · reintento pendiente (previsto a las 14:02)». Desaparece solo cuando el motor
+vuelve a estar disponible, es decir, cuando el coordinador lo quita de `cuotas.json`. Sin el archivo, o si está
+ilegible, no se muestra nada.
+
+API: `GET /api/estado` (cada proyecto) y `GET /api/motores` (cada nodo y el total) devuelven `sin_cuota`, una lista
+con `proyecto`, `motor`, `servicio`, `papel` (`autor` / `revisor`), `desde` y `renueva` (epoch), `desde_hora` y
+`renueva_hora` (HH:MM, o «dd/mm HH:MM» si no es hoy), `hora_conocida`, `reintento_pendiente` (ya pasó la hora pero
+falta confirmar la cuota), `intentos` y `texto` (el aviso ya redactado).

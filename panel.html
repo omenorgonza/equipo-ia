@@ -178,6 +178,11 @@
   .nodo.esperando { border-color: var(--warn); background: #fdf3dc; }
   .nodo.esperando .est { background: var(--warn); color: #fff; }
   .nodo.inactivo { opacity: .75; }
+  /* #178: motor sin cuota (estado/cuotas.json): aviso junto al nodo, en la tarjeta del proyecto y en sus tareas de To Do. */
+  .sin-cuota { display: inline-block; color: #8a5a00; background: #fdf3dc; border-radius: 6px; padding: 1px 6px; font-size: 12px; }
+  .nodo .sin-cuota { display: block; margin: 3px 0; }
+  .nodo.agotado { border-style: dashed; border-color: var(--warn); opacity: 1; }
+  .cuotas { margin: 6px 0; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
   .flechas path { fill: none; stroke: var(--line); stroke-width: 2; }
   .flechas path.activa { stroke: #d64545; stroke-width: 3.5; }
   .flechas marker path { fill: var(--muted); stroke: none; }
@@ -516,6 +521,8 @@ function pintar() {
       ${rd.estado ? `<div class="estado">${esc(rd.estado)}</div>` : ""}
       ${rd.resumen ? `<p class="desc">${esc(rd.resumen)} <a href="${esc(rd.url)}" target="_blank" rel="noopener">README</a></p>` : ""}
       ${p.error ? `<div class="estado">Tablero: ${esc(p.error)}</div>` : ""}
+      ${(p.sin_cuota || []).length ? `<div class="cuotas">${p.sin_cuota.map(s =>
+        `<div class="cuota"><b>${esc(s.motor)}</b> ${htmlSinCuota([s], false)}</div>`).join("")}</div>` : ""}
       <div class="cols">${COLS.map(c => `<div class="col ${c === "Testing / Review" && p.columnas[c] ? "hot" : ""}">
         <b>${p.columnas[c] || 0}</b><span>${CORTO[c] || c}</span></div>`).join("")}</div>
       <div class="repos">${p.repos.map(r => {
@@ -535,6 +542,7 @@ function pintar() {
         ${activas.map(t => `<div class="tarj"><span>${esc(CORTO[t.e] || t.e)}</span>
           <a href="${esc(t.pr || t.url)}" target="_blank" rel="noopener">#${t.numero} ${esc(t.titulo)}</a>
           <span class="pr">${esc((t.prioridad || "").slice(0,2))}</span> ${htmlAgente(p, t)}
+          ${t.e === "To Do" ? htmlSinCuota((p.sin_cuota || []).filter(s => s.motor === t.agente), false) : ""}
           ${htmlDistintivo(t)}${htmlSubtareas(t)}
           ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
             `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
@@ -945,10 +953,30 @@ function textoMetricas(a) {
 function textoTarea(t) {
   return `${t.proyecto}#${t.numero} · paso ${t.paso} · ${t.minutos} min${t.esperando_turno ? " · esperando turno" : ""}`;
 }
-function htmlNodo(id, nombre, sub, estado, tareas, met) {
-  return `<div class="nodo ${esc(estado)}" data-nodo="${esc(id)}" title="${esc(nombre)}: ${esc(ESTADO_MOTOR[estado] || estado)}">
+// #178: motor sin cuota (estado/cuotas.json): «Claude (Pro) sin cuota hasta HH:MM» o, si el CLI no dio la hora,
+// «… sin cuota · hora desconocida, reintento a las HH:MM». Pasada la hora sigue saliendo («reintento pendiente»)
+// hasta que el coordinador confirma que hay cuota y lo quita de cuotas.json; solo entonces la API deja de enviarlo.
+function avisoSinCuota(s) {
+  const servicio = s.servicio || s.motor || "servicio desconocido";
+  if (!s.renueva_hora) return `${servicio} sin cuota · hora desconocida`;
+  if (s.reintento_pendiente) return `${servicio} sin cuota · reintento pendiente (previsto a las ${s.renueva_hora})`;
+  return s.hora_conocida === false
+    ? `${servicio} sin cuota · hora desconocida, reintento a las ${s.renueva_hora}`
+    : `${servicio} sin cuota hasta ${s.renueva_hora}`;
+}
+function textoSinCuota(s, conProyecto) {
+  const extra = [s.papel ? `al ${s.papel === "revisor" ? "revisar" : "hacer de autor"}` : "",
+                 s.desde_hora ? `desde las ${s.desde_hora}` : "", conProyecto && s.proyecto ? s.proyecto : ""].filter(Boolean);
+  return `⏸ ${avisoSinCuota(s)}${extra.length ? ` (${extra.join(" · ")})` : ""}`;
+}
+function htmlSinCuota(lista, conProyecto) {
+  return (lista || []).map(s => `<span class="sin-cuota" title="Solo se pausa este motor; sus tareas esperan en To Do sin Bloqueo">${esc(textoSinCuota(s, conProyecto))}</span>`).join("");
+}
+function htmlNodo(id, nombre, sub, estado, tareas, met, sinCuota) {
+  return `<div class="nodo ${esc(estado)}${(sinCuota || []).length ? " agotado" : ""}" data-nodo="${esc(id)}" title="${esc(nombre)}: ${esc(ESTADO_MOTOR[estado] || estado)}">
       <b>${esc(nombre)}</b>${sub ? `<span class="modelo">${esc(sub)}</span>` : ""}
       <span class="est">${esc(ESTADO_MOTOR[estado] || estado)}</span>
+      ${htmlSinCuota(sinCuota, true)}
       ${tareas.map(t => `<span class="tarea">${esc(textoTarea(t))}</span>`).join("")}
       ${met ? `<span class="met">${esc(met)}</span>` : ""}
     </div>`;
@@ -958,7 +986,7 @@ function nodoAgente(a, papel) {
   const estado = (a.por_papel || {})[papel] || "inactivo";
   // Si el mismo alias usa modelos distintos según el proyecto, cada modelo es un nodo: se indica el proyecto.
   const sub = (a.modelo || a.proveedor || "") + (a.id !== a.nombre ? ` · ${(a.proyectos || []).join(", ")}` : "");
-  return htmlNodo(`${papel}:${a.id || a.nombre}`, a.nombre, sub, estado, tareas, textoMetricas(a));
+  return htmlNodo(`${papel}:${a.id || a.nombre}`, a.nombre, sub, estado, tareas, textoMetricas(a), a.sin_cuota);
 }
 // Resumen bajo el diagrama: solo lo que de verdad pasa (flechas activas, esperas de turno, pasos del coordinador).
 function resumenMotores(m) {
@@ -971,6 +999,7 @@ function resumenMotores(m) {
   const partes = activas.map(f => `<b>${esc(f.de_nombre || f.de)} → ${esc(f.a_nombre || (f.a === "ci" ? "CI" : f.a))}${f.tipo === "revisa" ? " (revisor)" : ""}</b> ${esc((f.tareas || []).filter(x => f.a === "ci" || !enEspera.has(x)).join(", "))}`);
   if (esperan.length) partes.push("esperan turno: " + esperan.map(t => `${esc(t.motor)} (${esc(t.papel || "")}) ${esc(t.proyecto)}#${t.numero}`).join(", "));
   if (coord.length) partes.push("el coordinador hace sus pasos en " + coord.map(t => `${esc(t.proyecto)}#${t.numero} (${esc(t.paso)})`).join(", "));
+  if ((m.sin_cuota || []).length) partes.push("en pausa por cuota: " + m.sin_cuota.map(s => `${esc(s.motor)} (${esc(avisoSinCuota(s))}, ${esc(s.proyecto)})`).join(", "));
   if (partes.length) return "Ahora: " + partes.join(" · ");
   return tareas.length ? "Tareas en curso, sin ningún modelo trabajando ahora mismo." : "Sin tareas en curso: todos inactivos.";
 }
