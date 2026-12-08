@@ -893,7 +893,7 @@ assert "revisión LAXA" in pl and '"clase": "seguridad"' in pl and "CARRERAS" in
 p3 = C.prompt_revisor(1, "t", datos, "local", 3, 3, "regresiones", "", "", {}, 2)
 assert "Esta es la ronda 3: solo bloquea lo que incumple un criterio" in p3, p3
 assert "Esta es la ronda" not in C.prompt_revisor(1, "t", datos, "local", 2, 2, "regresiones", "", "", {}, 2)
-# 4) Crecimiento del diff: más del 50 %, sin mínimo de líneas; 0 lo apaga.
+# 4) Crecimiento del diff: más del 50 % desde el primer diff del autor, a partir de 10 líneas.
 diff = "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-uno\n+dos\n+tres\n contexto\n"
 assert C.lineas_diff(diff) == 3
 # Contenido que empieza por «-- » o «++ » (comentarios SQL…) cuenta: no son cabeceras dentro de un fragmento.
@@ -907,8 +907,34 @@ assert C.lineas_diff(quita) == 2, C.lineas_diff(quita)
 dos = diff + "--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n"
 assert C.lineas_diff(dos) == 5, C.lineas_diff(dos)
 assert C.crecimiento_excesivo(40, 61, 50) and not C.crecimiento_excesivo(40, 60, 50)
-assert C.crecimiento_excesivo(10, 16, 50) and C.crecimiento_excesivo(2, 10, 50) and not C.crecimiento_excesivo(10, 15, 50)
+assert C.crecimiento_excesivo(10, 16, 50) and not C.crecimiento_excesivo(10, 15, 50)
 assert not C.crecimiento_excesivo(40, 100, 0)
+assert not C.crecimiento_excesivo(4, 150, 50) and C.crecimiento_excesivo(300, 600, 50)
+
+from unittest.mock import Mock, patch
+
+def freno(rondas, autor, lineas, bloquea):
+    p = Mock(cfg={"revision": C.REVISION_DEFECTO})
+    p.git.run.return_value = f"@@ -0,0 +1,{lineas} @@\n" + "+línea\n" * lineas
+    rev = {"rondas": [
+        {"n": n, "autor": agente, "lineas": total, "tipo": "cambios", "sha": "abc",
+         "revisor": "revisor", "hallazgos": []}
+        for n, (agente, total) in enumerate(rondas, 1)
+    ]}
+    with patch.object(C, "log"):
+        try:
+            C.Procesador._frenar_crecimiento(p, None, 1, None, "main", rev, {}, autor)
+        except C.Bloqueo as fallo:
+            assert bloquea and "sin más rondas" in fallo.causa, fallo.causa
+        else:
+            assert not bloquea, rev
+    assert bool(rev.get("agotada")) == bloquea
+
+freno([("junior", 4)], "junior", 150, False)
+freno([("junior", 300)], "junior", 600, True)
+freno([("junior", 300), ("junior", 400)], "senior", 700, False)
+freno([("junior", 300), ("senior", 700)], "senior", 900, False)
+freno([("junior", 300), ("senior", 700), ("senior", 900)], "senior", 1100, True)
 # 5) Bloqueos sin «Reintentar con el agente»: las tres opciones, sin `--desde agente`.
 o = C.opciones_sin_rondas(9)
 assert "1)" in o and "2)" in o and "3)" in o and "--aceptar-revision" in o and "--desde agente" not in o, o
@@ -988,17 +1014,41 @@ PY
 
 N=$(nueva_rev rev-crece local crece ci)
 python3 equipo.py demo una-vez > "$S.rev-crece.log" 2>&1 || true
-comprobar_rev "$N" "corrección que hace crecer el diff más de un 50 %: Bloqueo con el mensaje de crecimiento, sin más rondas" <<'PY' || cat "$S.rev-crece.log"
+comprobar_rev "$N" "una corrección grande sobre un diff inicial casi vacío pasa a la ronda 2" <<'PY' || cat "$S.rev-crece.log"
 from revlib import *
-import re
-b = campos.get("Bloqueo") or ""
-m = re.search(r"hace crecer el diff de (\d+) a (\d+) líneas \(\+\d+ %, más del 50 % permitido\)", b)
-assert campos["Estado"] == "To Do" and m and "sin más rondas" in b, campos
-assert int(m.group(2)) - int(m.group(1)) >= 40, m.groups()
-assert f"reanudar {n} --desde agente" not in b and f"reanudar {n} --aceptar-revision" in b, b
-assert len(com) == 1 and "1 bloqueante(s)" in com[0], com   # solo la ronda 1: no hay ronda 2
-assert not os.path.exists(f"proyectos/demo/estado/prompts/issue-{n}-revision-2.md")
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(com) == 2 and "1 bloqueante(s)" in com[0] and "aprobada" in com[1], com
+assert "Guarda contra otra carrera 39" in prompt_revision(2)
 PY
+
+N=$(nueva_rev rev-sin-cambios claude agota ci)
+python3 equipo.py demo una-vez > "$S.rev-sin-cambios.log" 2>&1 || true
+WT="proyectos/demo/worktrees/issue-$N"
+HEAD_ANTERIOR=$(git -C "$WT" rev-parse HEAD)
+python3 equipo.py demo reanudar "$N" --desde agente > /dev/null
+EQUIPO_IA_PROYECTO=demo python3 - una-vez > "$S.rev-sin-cambios2.log" 2>&1 <<'PY' || true
+from subprocess import CompletedProcess
+import coordinador as C
+
+invocar = C.invocar_agente
+
+def corregir_sin_cambios(cfg, agente, wt, prompt, archivo, *args, **kwargs):
+    if kwargs.get("cocina", (None, None))[1] == "autor" and "[REV:agota]" in prompt:
+        assert "Falta la explicación (agota, ronda 3)" in prompt
+        return CompletedProcess([agente], 0, "Los hallazgos ya están resueltos.", ""), {}
+    return invocar(cfg, agente, wt, prompt.replace("[REV:agota]", "[REV:ok]"), archivo, *args, **kwargs)
+
+C.invocar_agente = corregir_sin_cambios
+C.main()
+PY
+comprobar_rev "$N" "reintento sin cambios con hallazgos pendientes: nota y rondas nuevas" <<'PY' || cat "$S.rev-sin-cambios2.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(com) == 6 and "nota:" in com[3] and "sin modificar archivos" in com[3], com
+assert all("aprobada" in c for c in com[4:]), com
+assert "sin modificar archivos" in pr["body"], pr["body"]
+PY
+[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_ANTERIOR" ] && ok "el reintento conserva el commit" || mal "el reintento cambió el commit"
 
 criterio_demo laxa -
 N=$(nueva_rev rev-laxa local laxa ci)

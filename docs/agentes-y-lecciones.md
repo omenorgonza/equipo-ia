@@ -105,10 +105,13 @@ de una persona eso gasta cuota y tiempo sin mejorar nada. Con `normal` y `laxa`,
 - **Desde la ronda 3, solo criterios.** En la ronda 3 y siguientes (salvo la intensiva), un bloqueante que no cita un
   criterio de aceptación de la tarea en su campo `criterio` (el texto, un fragmento reconocible o su número en la
   lista) cuenta como menor. El prompt del revisor se lo dice en esa ronda.
-- **Freno al crecimiento del diff.** Antes de cada ronda tras una corrección, si el diff de la PR ha crecido más de
-  `crecimiento_max` % (50 por defecto) respecto a la ronda anterior hay **Bloqueo sin más
-  rondas**: «la corrección de la revisión 1 hace crecer el diff de 120 a 260 líneas (+117 %, más del 50 %
-  permitido)…». `"crecimiento_max": 0` lo apaga. También vale con `estricto`.
+- **Freno al crecimiento del diff.** Tras una corrección, si el diff de la PR supera en más de
+  `crecimiento_max` % (50 por defecto) el primer diff revisado del autor actual, hay **Bloqueo sin más rondas**.
+  Se aplica si ese primer diff tiene al menos 10 líneas añadidas o eliminadas. Tras un escalado, la primera
+  ronda que revisa el trabajo del nuevo autor fija su referencia. `"crecimiento_max": 0` lo apaga.
+  También vale con `estricto`.
+- **Reintento sin cambios.** Si «Reintentar con el agente» recibe hallazgos pendientes y termina sin modificar
+  archivos, el diff ya confirmado pasa a un ciclo nuevo de revisión con una nota en la PR.
 - **Las tres opciones de Óscar.** Ese Bloqueo, y el de unas rondas agotadas por segunda vez en la misma tarea, no
   ofrecen «Reintentar con el agente» (ni en el texto ni en el panel), solo:
   1. **Aceptar el código tal cual**: `reanudar N --aceptar-revision`. La PR pasa a Testing / Review y su sección dice
