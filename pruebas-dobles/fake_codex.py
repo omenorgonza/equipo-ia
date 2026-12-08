@@ -4,6 +4,7 @@
 
 Guion por la marca [CODEX:…] del objetivo de la tarea:
   cuota    Codex no tiene cuota (como autor y como revisor).
+  cuota:N  sin cuota, con renovación en N minutos.
   escribe  como revisor, escribe en el worktree la primera vez (la ronda no debe contar).
   nom02    como revisor, pide cambios con un bloqueante que cita la regla NOM-02 de los estándares (`regla`).
 Variables: FAKE_CODEX_LOGIN = chatgpt (por defecto) | apikey | ninguna; FAKE_CODEX_LOG = archivo donde se anota cada
@@ -39,7 +40,8 @@ if a[:1] != ["exec"] or a[-2:] != ["--json", "-"]:
 prompt = sys.stdin.read()
 revisor = "=== REVISIÓN ENTRE AGENTES" in prompt
 sandbox = a[a.index("--sandbox") + 1] if "--sandbox" in a else ""
-guion = (re.search(r"\[CODEX:(\w+)\]", prompt) or [None, ""])[1]
+marca = re.search(r"\[CODEX:(\w+)(?::(\d+))?\]", prompt)
+guion, minutos = marca.groups() if marca else ("", None)
 issue = (re.search(r"issue #(\d+)", prompt) or [None, "0"])[1]
 if os.environ.get("FAKE_CODEX_LOG"):
     with open(os.environ["FAKE_CODEX_LOG"], "a", encoding="utf-8") as f:
@@ -57,7 +59,8 @@ def mensaje(texto: str) -> None:
 ev({"type": "thread.started", "thread_id": "fake-hilo"})
 ev({"type": "turn.started"})
 if guion == "cuota":
-    ev({"type": "error", "message": "You've hit your usage limit. Try again later."})
+    reintento = f"Try again in {minutos} min." if minutos is not None else "Try again later."
+    ev({"type": "error", "message": f"You've hit your usage limit. {reintento}"})
     ev({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}})
     sys.exit(1)
 if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:  # planificador (#68): solo lectura y un plan en piezas de 2 archivos

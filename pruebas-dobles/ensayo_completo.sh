@@ -1525,17 +1525,28 @@ notas = [c for c in com if "nota: el revisor `codex` no tiene cuota: su reserva 
 rondas = [c for c in com if "· revisor:" in c]
 assert notas and len(rondas) == 2 and all("revisor: local" in c for c in rondas), com
 assert "no tiene cuota" in pr["body"], pr["body"]
+assert len(codex("revisor")) == 1, codex("revisor")
+a = avisos_cuota()
+assert len(a) == 1 and "Codex (ChatGPT Plus) · revisor · hora de renovación desconocida" in a[0], a
+q = cuotas()["codex"]
+assert q["papel"] == "revisor" and not q["hora_conocida"] and q["renueva"] - q["desde"] == 1800, q
 PY
 
-N=$(nueva_motor motor-revcuota2 claude "[CODEX:cuota] [REV:cuotaoc]")
-python3 equipo.py demo una-vez > "$S.motor-revcuota2.log" 2>&1 || true
+N=$(nueva_motor motor-revcuota2 claude "[CODEX:cuota:12] [REV:cuotaoc]")
+EQUIPO_AHORA=$(renueva_de codex) python3 equipo.py demo una-vez > "$S.motor-revcuota2.log" 2>&1 || true
 comprobar_rev "$N" "codex y su sustituto (local) sin cuota: manda la reserva de codex y revisa otro agente activo (local-plus)" <<'PY' || cat "$S.motor-revcuota2.log"
 from revlib import *
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
 assert any("nota: el revisor `local` no tiene cuota: la reserva de `codex` `claude` es el autor del cambio, así que "
            "revisa `local-plus`" in c for c in com), com
 rondas = [c for c in com if "· revisor:" in c]
-assert len(rondas) == 2 and "revisor: local-plus" in rondas[0] and "revisor: local " in rondas[1] + " ", rondas
+assert len(rondas) == 2 and all("revisor: local-plus" in c for c in rondas), rondas
+assert len(codex("revisor")) == 1, codex("revisor")
+a = avisos_cuota()
+assert len(a) == 1 and "· revisor ·" in a[0] and "Codex (ChatGPT Plus)" not in a[0], a
+q = cuotas()["codex"]
+assert q["papel"] == "revisor" and q["hora_conocida"] and q["intentos"] == 2, q
+assert abs(q["renueva"] - q["desde"] - 1801 - 13 * 60) < 1, q
 PY
 
 python3 - <<'PY'
@@ -1545,7 +1556,7 @@ c["agentes"]["local-plus"]["activo"] = False       # solo queda local, y se qued
 json.dump(c, open(ruta, "w"), indent=2)
 PY
 N=$(nueva_motor motor-revcuota3 claude "[CODEX:cuota] [REV:cuotaoc]")
-python3 equipo.py demo una-vez > "$S.motor-revcuota3.log" 2>&1 || true
+EQUIPO_AHORA=$(renueva_de local) python3 equipo.py demo una-vez > "$S.motor-revcuota3.log" 2>&1 || true
 cp "$S.demo-motores.json" proyectos/demo/config.json
 comprobar_rev "$N" "codex y su sustituto sin cuota y nadie más activo: claude revisa su propio cambio y la nota de la PR lo dice" <<'PY' || cat "$S.motor-revcuota3.log"
 from revlib import *
@@ -1574,6 +1585,16 @@ notas = [c for c in com if "no hay otro agente activo que pueda revisar" in c an
 rondas = [c for c in com if "· revisor:" in c]
 assert notas and len(rondas) == 2 and all("revisor: claude" in c for c in rondas), com
 assert "revisa su propio cambio" in pr["body"], pr["body"]
+assert not codex("revisor") and not avisos_cuota(), (codex("revisor"), issue["comments"])
+PY
+python3 - <<'PY'
+import json
+from pathlib import Path
+p = Path("proyectos/demo/estado/cuotas.json")
+q = json.loads(p.read_text())
+for motor in ("codex", "local"):
+    q.pop(motor, None)
+p.write_text(json.dumps(q))
 PY
 
 N=$(nueva_motor motor-cuota codex "[CODEX:cuota]")
@@ -1616,7 +1637,17 @@ PY
 NC1=$(nueva_motor cuota-claude1 claude "")
 NC2=$(nueva_motor cuota-claude2 claude "")
 NL=$(nueva_fallo cuota-local local ok)
+# La pausa de Claude se aplica también cuando le toca revisar una tarea de local.
+python3 - <<'PY'
+import json
+ruta = "proyectos/demo/config.json"
+c = json.load(open(ruta))
+c["revision"]["revisores"]["local"] = "claude"
+c["revision"]["reservas"]["claude"] = "codex"
+json.dump(c, open(ruta, "w"), indent=2)
+PY
 FAKE_CLAUDE_CUOTA=hora FAKE_CUOTA_ESPERA_S=5400 python3 equipo.py demo una-vez > "$S.cuota-claude1.log" 2>&1 || true
+cp "$S.demo-motores.json" proyectos/demo/config.json
 export LOGU="$S.cuota-claude1.log"
 NC2="$NC2" NL="$NL" comprobar_rev "$NC1" "Claude sin cuota con hora de renovación: aviso con «Claude (Pro)», «autor» y HH:MM, cuotas.json con esa hora, en To Do sin Bloqueo y la tarea de local avanza en la misma pasada" <<'PY' || cat "$S.cuota-claude1.log"
 from revlib import *
@@ -1635,6 +1666,9 @@ for k in (n, nc2):  # cada tarea de Claude tiene su motivo visible: el aviso o e
     c = de(k)["comments"]
     assert len(avisos_cuota(c)) + len(esperas(c)) == 1, (k, c)
 assert campos_n(nl)["Estado"] == "Testing / Review" and not campos_n(nl).get("Bloqueo"), campos_n(nl)
+pr_local = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{nl}"))
+rondas = [c for c in pr_local["comments"] if "· revisor:" in c]
+assert len(rondas) == 2 and all("revisor: codex" in c for c in rondas), rondas
 r = resumen_de()
 assert n in r.get("sin_cuota", []) and nl in r.get("revision", []), r          # local avanza en la misma pasada
 # NC2 esperaba turno detrás de NC1 (max_por_proveedor: 1): al quedarse Claude sin cuota ya espera por la cuota
