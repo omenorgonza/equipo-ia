@@ -2528,8 +2528,22 @@ assert sig.startswith("🧩 dividida 2/3"), sig
 st = os.environ["FAKE_GH_STATE"]
 p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 fm = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
-antes = fm.get("Estado"); fm["Estado"] = "Planning"; json.dump(s, open(st, "w"), indent=1)
+antes = (fm.get("Estado"), fm.get("Siguiente"))
+# la madre vuelve a Planning con un valor anterior en Siguiente: la sincronización real debe reescribirlo
+fm["Estado"] = "Planning"; fm["Siguiente"] = "▶ valor anterior"; json.dump(s, open(st, "w"), indent=1)
+def campo_madre():
+    s2 = json.load(open(st))
+    p2 = [p for p in s2["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
+    return next(it["fields"] for it in p2["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 try:
+    tb = P.E.cfg_proyecto("demo")["tablero"]
+    tab = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), P.E.gh_bin())
+    its = tab.items()
+    assert next(i for i in its if i["numero"] == n)["siguiente"] == "▶ valor anterior"
+    rec = tab.siguiente(["oscar/demo-app"], escribir=True, items=its)
+    assert rec["error_prs"] is None and rec["escritas"], rec
+    f = campo_madre()
+    assert f.get("Estado") == "Planning" and (f.get("Siguiente") or "").startswith("🧩 dividida 2/3"), f
     e = P.estado_proyecto("demo", forzar=True)
     t = next(t for ts in e["tarjetas"].values() for t in ts if t["numero"] == n)
     assert t["siguiente"].startswith("🧩 dividida 2/3") and t["subtareas"]["hechas"] == 2, t
@@ -2537,7 +2551,12 @@ try:
 finally:
     s = json.load(open(st))
     p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
-    next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")["Estado"] = antes
+    f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+    for clave, valor in zip(("Estado", "Siguiente"), antes):
+        if valor is None:
+            f.pop(clave, None)
+        else:
+            f[clave] = valor
     json.dump(s, open(st, "w"), indent=1)
 PY
 # La última hija pasa a Done con su issue aún abierta: no cuenta, la madre sigue abierta
