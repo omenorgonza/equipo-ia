@@ -954,10 +954,12 @@ function textoTarea(t) {
   return `${t.proyecto}#${t.numero} · paso ${t.paso} · ${t.minutos} min${t.esperando_turno ? " · esperando turno" : ""}`;
 }
 // #178: motor sin cuota (estado/cuotas.json): «Claude (Pro) sin cuota hasta HH:MM» o, si el CLI no dio la hora,
-// «… sin cuota · hora desconocida, reintento a las HH:MM». La API deja de enviarlo cuando vuelve a estar disponible.
+// «… sin cuota · hora desconocida, reintento a las HH:MM». Pasada la hora sigue saliendo («reintento pendiente»)
+// hasta que el coordinador confirma que hay cuota y lo quita de cuotas.json; solo entonces la API deja de enviarlo.
 function avisoSinCuota(s) {
   const servicio = s.servicio || s.motor || "servicio desconocido";
   if (!s.renueva_hora) return `${servicio} sin cuota · hora desconocida`;
+  if (s.reintento_pendiente) return `${servicio} sin cuota · reintento pendiente (previsto a las ${s.renueva_hora})`;
   return s.hora_conocida === false
     ? `${servicio} sin cuota · hora desconocida, reintento a las ${s.renueva_hora}`
     : `${servicio} sin cuota hasta ${s.renueva_hora}`;

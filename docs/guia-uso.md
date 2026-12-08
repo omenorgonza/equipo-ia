@@ -393,7 +393,8 @@ fallo de la tarea** y el equipo no activa nunca uso de pago.
 - Cuando el motor vuelve a trabajar, **«▶️ `claude` vuelve a estar disponible»**.
 - En el panel, junto al motor afectado: en la tarjeta del proyecto, en sus tareas de To Do y en su nodo de la vista
   Motores sale **«⏸ Claude (Pro) sin cuota hasta 15:31»** (o «… sin cuota · hora desconocida, reintento a las
-  14:02»), con el papel y desde qué hora. Desaparece solo en cuanto el motor vuelve a estar disponible (ver
+  14:02»), con el papel y desde qué hora. Si llega la hora y aún no se ha comprobado la cuota, sigue ahí como
+  «reintento pendiente»; desaparece solo cuando el motor vuelve a estar disponible (ver
   [Panel](panel.md#motores-sin-cuota)).
 
 **Solo se pausa ese motor.** El coordinador deja de darle tareas a ese agente y sigue con las de los demás
@@ -419,11 +420,11 @@ tarea no se para. Reglas completas en [Agentes y lecciones](agentes-y-lecciones.
 
 **Forzar el reintento (`reanudar`):**
 
-- Si una tarea sí quedó en pausa con Bloqueo «Cuota agotada» (p. ej. se agotó al corregir la PR), cuando sepas
-  que la cuota ya se ha renovado pulsa **Reanudar** en el panel, responde `/opcion` con la recomendada o ejecuta
-  `python3 equipo.py <proyecto> reanudar N`.
-- `reanudar` no levanta la pausa del motor: si quieres que un motor pausado vuelva a intentarlo antes de su hora
-  (p. ej. has renovado el plan), borra su entrada de `proyectos/<nombre>/estado/cuotas.json` (o el archivo entero
+- Las tareas que esperan por cuota no tienen Bloqueo, tampoco cuando se agota al aplicar las correcciones de una
+  revisión (ahí el agente sigue siendo el autor): están en To Do y no hay nada que reanudar.
+- **Reanudar** en el panel, `/opcion` o `python3 equipo.py <proyecto> reanudar N` son para tareas en pausa con
+  Bloqueo por otra causa, y no levantan la pausa del motor.
+- Para forzar que un motor pausado vuelva a intentarlo antes de su hora (p. ej. has renovado el plan), borra su entrada de `proyectos/<nombre>/estado/cuotas.json` (o el archivo entero
   si solo está ese motor). En el ciclo siguiente vuelve a recibir tareas; si sigue sin cuota, se pausa otra vez y
   avisa con la hora nueva.
 

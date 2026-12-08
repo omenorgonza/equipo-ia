@@ -216,11 +216,13 @@ muestra junto al motor afectado:
 - en cada **tarea de To Do** asignada a ese agente, el mismo aviso: espera ahí, sin Bloqueo;
 - en el **nodo** del agente de la vista Motores (con borde discontinuo) y en la línea «Ahora: … en pausa por cuota».
 
-Si el CLI no dio la hora, sale «Claude (Pro) sin cuota · hora desconocida, reintento a las 14:02». El aviso
-desaparece en cuanto el motor vuelve a estar disponible: cuando el coordinador lo quita de `cuotas.json` o cuando ya
-ha pasado la hora (desde ese momento el coordinador vuelve a darle tareas). Sin el archivo, o si está ilegible, no
-se muestra nada.
+Si el CLI no dio la hora, sale «Claude (Pro) sin cuota · hora desconocida, reintento a las 14:02». Llegar la hora
+no basta para quitar el aviso: mientras el coordinador no compruebe que el motor vuelve a tener cuota, sigue
+saliendo como «Claude (Pro) sin cuota · reintento pendiente (previsto a las 14:02)». Desaparece solo cuando el motor
+vuelve a estar disponible, es decir, cuando el coordinador lo quita de `cuotas.json`. Sin el archivo, o si está
+ilegible, no se muestra nada.
 
 API: `GET /api/estado` (cada proyecto) y `GET /api/motores` (cada nodo y el total) devuelven `sin_cuota`, una lista
 con `proyecto`, `motor`, `servicio`, `papel` (`autor` / `revisor`), `desde` y `renueva` (epoch), `desde_hora` y
-`renueva_hora` (HH:MM, o «dd/mm HH:MM» si no es hoy), `hora_conocida`, `intentos` y `texto` (el aviso ya redactado).
+`renueva_hora` (HH:MM, o «dd/mm HH:MM» si no es hoy), `hora_conocida`, `reintento_pendiente` (ya pasó la hora pero
+falta confirmar la cuota), `intentos` y `texto` (el aviso ya redactado).

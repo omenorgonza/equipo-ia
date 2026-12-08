@@ -411,8 +411,10 @@ def _epoch(v) -> float | None:
 
 def motores_sin_cuota(nombre: str, cfg: dict | None = None) -> list[dict]:
     """#178: motores del proyecto sin cuota según estado/cuotas.json (lo escribe el coordinador, #175/#176): servicio,
-    papel, desde y hasta cuándo, o «hora desconocida, reintento a las HH:MM». Sin el archivo, ilegible o con la hora ya
-    pasada (el coordinador vuelve a darle tareas: `motor_sin_cuota` es falso), el motor no sale. Nunca lanza."""
+    papel, desde y hasta cuándo, o «hora desconocida, reintento a las HH:MM». Sin el archivo o ilegible, no sale nada.
+    Llegar la hora no basta para quitar el aviso: el motor sigue saliendo mientras esté en cuotas.json (el coordinador
+    solo lo borra cuando un trabajo confirma que vuelve a tener cuota); pasada la hora, `reintento_pendiente` es
+    verdadero y el texto dice que el reintento está pendiente. Nunca lanza."""
     try:
         cuotas = D.leer_cuotas(E.PROYECTOS / nombre / "estado")
     except Exception:  # noqa: BLE001 — el panel nunca se cae por las cuotas
@@ -424,9 +426,9 @@ def motores_sin_cuota(nombre: str, cfg: dict | None = None) -> list[dict]:
         ahora = time.time()
     salida = []
     for motor, e in sorted(cuotas.items()):
-        renueva, desde = _epoch(e.get("renueva")), _epoch(e.get("desde"))
-        if renueva is None or ahora >= renueva:
+        if not isinstance(e, dict):
             continue
+        renueva, desde = _epoch(e.get("renueva")), _epoch(e.get("desde"))
         servicio = e.get("servicio") if isinstance(e.get("servicio"), str) and e.get("servicio").strip() else None
         if not servicio:
             try:
@@ -435,14 +437,22 @@ def motores_sin_cuota(nombre: str, cfg: dict | None = None) -> list[dict]:
                 servicio = motor
         papel = e.get("papel") if e.get("papel") in ("autor", "revisor") else None
         conocida = e.get("hora_conocida") is not False
-        hasta = D.hora_local(renueva)
-        texto = (f"{servicio} sin cuota hasta {hasta}" if conocida
-                 else f"{servicio} sin cuota · hora desconocida, reintento a las {hasta}")
+        hasta = D.hora_local(renueva) if renueva is not None else None
+        pendiente = renueva is not None and ahora >= renueva
+        if hasta is None:
+            texto = f"{servicio} sin cuota · hora desconocida"
+        elif pendiente:
+            # La hora ya llegó pero el coordinador aún no ha comprobado que haya cuota: el aviso sigue.
+            texto = f"{servicio} sin cuota · reintento pendiente (previsto a las {hasta})"
+        elif conocida:
+            texto = f"{servicio} sin cuota hasta {hasta}"
+        else:
+            texto = f"{servicio} sin cuota · hora desconocida, reintento a las {hasta}"
         intentos = e.get("intentos") if isinstance(e.get("intentos"), int) and not isinstance(e.get("intentos"), bool) else None
         salida.append({"proyecto": nombre, "motor": motor, "servicio": servicio, "papel": papel,
                        "desde": desde, "desde_hora": D.hora_local(desde) if desde is not None else None,
                        "renueva": renueva, "renueva_hora": hasta, "hora_conocida": conocida,
-                       "intentos": intentos, "texto": texto})
+                       "reintento_pendiente": pendiente, "intentos": intentos, "texto": texto})
     return salida
 
 
