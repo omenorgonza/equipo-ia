@@ -1505,9 +1505,12 @@ import sys
 t = open(sys.argv[1], encoding="utf-8").read()
 for x in ("Motores del equipo:", "codex (codex, agent:codex, activo)", "codex-cli 0.0.0-fake", "Logged in using ChatGPT",
           "ollama/gpt-oss:20b-32k no está en el catálogo de OpenCode", "--standalone --model ollama/gpt-oss:20b-32k",
-          "Cadena de escalado: local → local-plus → claude", "reserva si no tiene cuota: claude"):
+          "Cadena de escalado: local → local-plus → claude", "reserva si no tiene cuota: claude",
+          # #187: el contexto de cada modelo local y lo que le cabe
+          "contexto: por defecto del servidor", "contexto: ? (modelo no instalado)",
+          "tareas que le caben (max_kb_archivos):"):
     assert x in t, x
-assert "c2VjcmV0bw" not in t and "firma-secreta" not in t, "diagnostico muestra el token de Codex"
+assert t.count("tareas que le caben (max_kb_archivos):") >= 2, t   # local y local-plus (solo los locales)assert "c2VjcmV0bw" not in t and "firma-secreta" not in t, "diagnostico muestra el token de Codex"
 assert "⚠ Codex" not in t, "aviso de sesión con la cuenta ChatGPT bien iniciada"
 PY
 FAKE_CODEX_LOGIN=apikey python3 equipo.py demo diagnostico > "$S.diag-apikey.log" 2>&1 || true
@@ -1804,6 +1807,135 @@ t = [x for x in turnos() if not x["revisor"]]
 assert [x["modelo"] for x in t] == ["ollama/qwen2.5-coder:14b"] * 2 + ["ollama/gpt-oss:20b-32k"] * 2, t
 assert all(x["standalone"] for x in t), t
 PY
+
+echo "== 4 novies bis. Agentes locales: tareas que les caben y escalado al desbordarse (#187)"
+# OpenCode se corta como gpt-oss en la #178 («Response still truncated after two output token limit continuations»):
+# local-plus no repite, la tarea escala a claude con el diagnóstico de espacio y sin Bloqueo «sin diagnóstico»
+N=$(nueva_motor motor-desborde local-plus "[FALLO:desborde]")
+python3 equipo.py demo una-vez > "$S.motor-desborde.log" 2>&1 || true
+export LOGU="$S.motor-desborde.log"
+comprobar_rev "$N" "#187: OpenCode desbordado (código 1) → escala a claude con el diagnóstico de espacio, sin Bloqueo ni repetir" <<'PY' || cat "$S.motor-desborde.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"], issue["labels"]
+assert (logs_agente("local-plus"), logs_agente("claude")) == (1, 1), (logs_agente("local-plus"), logs_agente("claude"))
+esc = [c for c in issue["comments"] if "pasa a `claude` (senior)" in c]
+assert len(esc) == 1, issue["comments"]
+for x in ("Diagnóstico de espacio: Agente desbordado","se quedó sin espacio", "Response still truncated", "`local-plus` la ha intentado 1 vez"):
+    assert x in esc[0], (x, esc[0])
+assert not any("sin diagnóstico" in c for c in issue["comments"]), issue["comments"]
+PY
+# Sale con código 0 sin tocar nada (solo el aviso en la salida): tampoco es «sin modificar archivos»; cada local
+# desbordado pasa al siguiente escalón sin gastar su segundo intento
+N=$(nueva_fallo motor-desborde0 local desborde0)
+python3 equipo.py demo una-vez > "$S.motor-desborde0.log" 2>&1 || true
+export LOGU="$S.motor-desborde0.log"
+comprobar_rev "$N" "#187: OpenCode desbordado con código 0 → local → local-plus → claude, un intento cada local" <<'PY' || cat "$S.motor-desborde0.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert (logs_agente("local"), logs_agente("local-plus"), logs_agente("claude")) == (1, 1, 1), \
+    (logs_agente("local"), logs_agente("local-plus"), logs_agente("claude"))
+assert any("pasa a `local-plus`" in c and "Agente desbordado" in c for c in issue["comments"]), issue["comments"]
+assert any("pasa a `claude`" in c and "Agente desbordado" in c for c in issue["comments"]), issue["comments"]
+assert not any("terminó sin modificar archivos" in c for c in issue["comments"]), issue["comments"]
+PY
+
+# max_kb_archivos: 40 en local-plus y una tarea cuyos archivos suman 120 KB → salta a claude sin gastar intentos
+D187=$(mktemp -d "$S.grande.XXXXXX")
+git clone -q --branch main "$REM" "$D187/c"
+mkdir -p "$D187/c/datos"
+python3 -c "import sys; open(sys.argv[1], 'w').write(('x' * 1023 + '\n') * 120)" "$D187/c/datos/grande-187.txt"
+git -C "$D187/c" add -A && git -C "$D187/c" commit -qm "Datos grandes (#187)" && git -C "$D187/c" push -q origin main
+rm -rf "$D187"
+python3 - <<'PY'
+import json
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c["agentes"]["local-plus"]["max_kb_archivos"] = 40
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+N=$(nueva_motor motor-grande local-plus "")
+NR="$N" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+i = s["issues"][f"oscar/demo-app#{os.environ['NR']}"]
+i["body"] = i["body"].replace("### Archivos permitidos\n\ndocs/motor-grande.md",
+                              "### Archivos permitidos\n\ndocs/motor-grande.md\ndatos/*", 1)
+assert "datos/*" in i["body"], i["body"]
+json.dump(s, open(st, "w"))
+PY
+python3 equipo.py demo una-vez > "$S.motor-grande.log" 2>&1 || true
+cp "$S.demo-motores.json" proyectos/demo/config.json
+export LOGU="$S.motor-grande.log"
+comprobar_rev "$N" "#187: max_kb_archivos 40 en local-plus y 120 KB de archivos → salta a claude con la nota, sin gastar intentos" <<'PY' || cat "$S.motor-grande.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"] and "### Agente\n\nclaude\n" in issue["body"], (issue["labels"], issue["body"])
+assert (logs_agente("local-plus"), logs_agente("claude")) == (0, 1), (logs_agente("local-plus"), logs_agente("claude"))
+assert pendientes("local-plus") == 0, pendientes("local-plus")
+esc = [c for c in issue["comments"] if "pasa a `claude` (senior)" in c]
+assert len(esc) == 1 and "**120 KB**" in esc[0] and "**40 KB**" in esc[0] and "max_kb_archivos" in esc[0] \
+    and "sin gastar intentos de `local-plus`" in esc[0] and "la ha intentado" not in esc[0], esc
+import sqlite3
+t = json.loads(sqlite3.connect("proyectos/demo/estado/registro.db").execute(
+    "SELECT tiempos FROM tareas WHERE repo='oscar/demo-app' AND issue=?", (n,)).fetchone()[0])
+assert not (t.get("fallos_cuenta") or {}).get("local-plus") and t.get("kb_archivos") == 120, t
+PY
+
+# Diagnóstico y planificador sin red: el caso «desborde» del catálogo y ninguna subtarea a un local al que no le cabe
+D187=$(mktemp -d "$S.plan187.XXXXXX")
+python3 - "$D187" <<'PY' && ok "#187: desborde con diagnóstico propio; planificar no sugiere un local para una subtarea que supera su límite" || mal "#187: diagnóstico de desborde o planificador"
+import subprocess, sys
+from pathlib import Path
+raiz = Path(sys.argv[1])
+sys.argv = ["coordinador.py"]
+import coordinador as C
+import diagnosticos as D
+# el error de OpenCode se reconoce (código 1 y código 0) y tiene caso propio en el catálogo, con su texto sencillo
+msg = "Error: Response still truncated after two output token limit continuations"
+for codigo in (1, 0):
+    b = C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], codigo, "the user hasn't asked anything\n", msg))
+    assert b and C.es_desborde(b) and b.culpa and "Response still truncated" in b.causa, b
+try:
+    C.clasificar_fallo_agente(subprocess.CompletedProcess(["opencode"], 1, "", msg))
+    raise AssertionError("no lanzó Bloqueo")
+except C.Bloqueo as e:
+    assert C.es_desborde(e), e.causa
+# solo el final de la salida: el patrón citado a mitad de un trabajo largo no cuenta
+assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, msg + "\n" + "ok\n" * 2000, "")) is None
+causa = f"{C.CAUSA_DESBORDE} (contexto o salida): {msg} · 1 intento(s): claude ✗"
+assert D.clasificar(causa) == "desborde", D.clasificar(causa)
+diag = D.diagnosticar(causa, 7, cfg={})
+assert diag["titulo"].startswith("Agente desbordado") and "sin espacio" in diag["que_ha_pasado"], diag
+assert diag["opciones"][0]["recomendada"] and diag["opciones"][0]["accion"] == {"tipo": "agente"}, diag["opciones"]
+assert not D._PROHIBIDAS_RE.search(diag["que_ha_pasado"] + diag["perdido"]), diag["que_ha_pasado"]
+# planificador: datos/grande.txt suma 120 KB; local admite 40 → esa subtarea pasa a claude, la pequeña sigue en local
+subprocess.run(["git", "init", "-q", str(raiz)], check=True)
+(raiz / "datos").mkdir()
+(raiz / "datos" / "grande.txt").write_text(("x" * 1023 + "\n") * 120)
+(raiz / "docs").mkdir()
+(raiz / "docs" / "a.md").write_text("# a\n")
+subprocess.run(["git", "-C", str(raiz), "add", "-A"], check=True)
+assert C.kb_archivos(raiz, ["datos/*"]) == 120.0 and C.kb_archivos(raiz, ["docs/a.md"]) < 1, C.kb_archivos(raiz, ["datos/*"])
+cfg = {"agentes": {"local": {"proveedor": "ollama", "etiqueta": "agent:local", "max_kb_archivos": 40},
+                   "claude": {"proveedor": "anthropic", "etiqueta": "agent:claude"}},
+       "revision": {"senior": "claude"}, "planificacion": {"max_subtareas": 6, "max_archivos": 5}}
+P = object.__new__(C.Procesador)
+P.cfg = cfg
+plan = [{"titulo": "Grande", "archivos": ["datos/grande.txt", "docs/a.md"], "agente": "local"},
+        {"titulo": "Pequeña", "archivos": ["docs/a.md"], "agente": "local"}]
+plan = P._plan_que_cabe(1, plan, raiz)
+assert [s["agente"] for s in plan] == ["claude", "local"], plan
+p = C.prompt_planificador(cfg, 1, "t", {"archivos": ["datos/*", "docs/a.md"], "objetivo": "", "criterios": ""}, "local")
+assert "como mucho 40 KB" in p, p
+# cadena con local-plus (40 KB): con 120 KB se salta hasta claude; con 10 KB, local-plus
+cfg["agentes"]["local-plus"] = {"proveedor": "ollama", "etiqueta": "agent:local-plus", "max_kb_archivos": 40}
+cfg["cadena_escalado"] = ["local", "local-plus", "claude"]
+assert P._siguiente_escalon("local", 120) == "claude" and P._siguiente_escalon("local", 10) == "local-plus"
+assert P._escalon_que_cabe("local-plus", 120) == "claude" and P._escalon_que_cabe("local-plus", 39) == "local-plus"
+assert C.max_kb_agente(cfg, "claude") is None and C.max_kb_agente({"agentes": {"x": {"max_kb_archivos": "0"}}}, "x") is None
+assert C.kb_sugerido(32768) == 42 and C.kb_sugerido(None) is None
+PY
+rm -rf "$D187"
 
 NA=$(nueva_motor motor-turno-a local "")
 NB=$(nueva_motor motor-turno-b local-plus "")

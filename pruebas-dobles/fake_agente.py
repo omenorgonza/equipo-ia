@@ -340,6 +340,13 @@ elif "Crea el archivo docs/" in prompt:
             renueva = int(_t.time()) + int(os.environ.get("FAKE_CUOTA_ESPERA_S", "3600"))
             print(f"Claude AI usage limit reached|{renueva}", file=sys.stderr)
             sys.exit(1)
+    # #187: el local (opencode) se desborda como gpt-oss en la #178: llena el contexto y se corta. desborde: sale con
+    # código 1; desborde0: sale con 0 sin tocar archivos (el aviso solo está en la salida).
+    if fallo in ("desborde", "desborde0") and local:
+        Path(os.environ.get("FAKE_AGENTE_LOG", "/dev/null")).open("a").write(f"desborde {fallo}\n")
+        print("Read diagnosticos.py (offset 1200)\nthe user hasn't asked anything", flush=True)
+        print("Error: Response still truncated after two output token limit continuations", file=sys.stderr)
+        sys.exit(1 if fallo == "desborde" else 0)
     if fallo == "cuota2" and vez_local == 2:
         print("Claude AI usage limit reached|1700000000", file=sys.stderr)
         sys.exit(1)
