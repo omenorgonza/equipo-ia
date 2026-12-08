@@ -3556,9 +3556,12 @@ def lineas_diff(diff: str) -> int:
     return total
 
 
+MIN_LINEAS_FRENO = 10
+
+
 def crecimiento_excesivo(antes: int, ahora_: int, maximo: int) -> bool:
-    """¿La corrección hace crecer el diff más de `maximo` %? (0 lo desactiva)"""
-    if maximo <= 0 or antes <= 0:
+    """Aplica el límite porcentual a partir de un diff inicial de 10 líneas (0 lo desactiva)."""
+    if maximo <= 0 or antes < MIN_LINEAS_FRENO:
         return False
     return ahora_ * 100 > antes * (100 + maximo)
 
@@ -5199,8 +5202,9 @@ class Procesador:
                 prompt += ("\nEn el intento anterior la CI del proyecto falló. Corrige la causa sin salirte de los "
                            "archivos permitidos. Extracto del log:\n```\n" + fallo_ci[-4000:] + "\n```\n")
             t = self._tiempos(con, numero)
-            prompt += prompt_correccion(t.get("revision") or {}, t.get("revision_meta") or {}, agente,
-                                        self.cfg["revision"]["rondas_minimas"])
+            correccion = prompt_correccion(t.get("revision") or {}, t.get("revision_meta") or {}, agente,
+                                           self.cfg["revision"]["rondas_minimas"])
+            prompt += correccion
             prompt += prompt_reintento(t.get("fallos_agente") or [], agente,
                                        agente == self.cfg["revision"].get("senior"))
             with self.turno(numero, agente), self._log_si_fuera(numero, f"agente-{agente}"):
@@ -5224,11 +5228,17 @@ class Procesador:
                     b.culpa = b.causa.startswith(("El agente terminó con código", "Tiempo máximo excedido"))
                     raise
             self._motor_disponible(numero, agente)
-            if not self.git.run("status", "--porcelain", cwd=wt, comprobar=False):
-                raise Bloqueo("El agente terminó sin modificar archivos",
-                              "Revisa permisos de escritura y soporte de herramientas del modelo; ejecuta `reanudar`.",
-                              f"Log: {logp}", culpa=True)
-            tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
+            tiempos = self._tiempos(con, numero)
+            if not self._sucio(wt):
+                if not correccion or not self.git.run("diff", "--name-only", commit, "HEAD", cwd=wt):
+                    raise Bloqueo("El agente terminó sin modificar archivos",
+                                  "Revisa permisos de escritura y soporte de herramientas del modelo; ejecuta `reanudar`.",
+                                  f"Log: {logp}", culpa=True)
+                tiempos["revision"]["repetir"] = True
+                nota = (f"`{agente}` terminó la corrección sin modificar archivos. "
+                        "Se abren rondas nuevas sobre el diff existente.")
+                tiempos["revision"]["nota_reintento"] = nota
+                log(f"#{numero}: {nota}")
             tiempos["evidencia_agente"] = evid
             actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
             self._marcar(con, numero, "agente", t0)
@@ -5271,7 +5281,10 @@ class Procesador:
             self._marcar(con, numero, "verificada", t0)
             # 4. commit
             self._paso(numero, "commit", lim_git)
-            self.git.run("commit", "-m", f"Issue #{numero}: {titulo}\n\nAgente-IA: {agente}\nCommit-base: {commit}", cwd=wt)
+            if not ((self._tiempos(con, numero).get("revision") or {}).get("nota_reintento")
+                    and self._git_bytes(wt, "diff", "--cached", "--quiet", "HEAD") is not None):
+                self.git.run("commit", "-m", f"Issue #{numero}: {titulo}\n\nAgente-IA: {agente}\nCommit-base: {commit}",
+                             cwd=wt)
             self._limpiar(wt)  # lo que queda son restos de las pruebas: el trabajo del agente ya está en el commit
             self._marcar(con, numero, "commit", t0)
             tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
@@ -6013,7 +6026,10 @@ class Procesador:
             return agente
         if rev.get("agotada") or rev.get("repetir") or rev.get("completa_sha"):  # código o intento nuevo: ciclo nuevo
             meta["historial"] = (meta.get("historial") or [])[-2:] + [{"rondas": rev.get("rondas", []), "hasta": ahora()}]
+            nota = rev.get("nota_reintento")
             rev = {}
+            if nota:
+                rev["avisos"] = [{"n": 1, "publicada": False, "texto": nota}]
         rev.setdefault("rondas", [])
         self._guardar_revision(con, numero, rev, meta)
         if (meta.get("escalada") or {}).get("avisada") is False:
@@ -6033,8 +6049,8 @@ class Procesador:
             if rev.get("correccion") == "escrita" or self._sucio(wt):
                 self._cerrar_correccion(con, numero, datos, agente, wt, rama, base, rev, meta, publicada)
             # 1 bis. la corrección no puede inflar el diff: más guardas no hacen converger la revisión (#71)
-            if ultima and bloqueantes(ultima) and ultima.get("lineas") and self._head(wt) != ultima["sha"]:
-                self._frenar_crecimiento(con, numero, wt, base, rev, meta, ultima)
+            if ultima and bloqueantes(ultima) and self._head(wt) != ultima["sha"]:
+                self._frenar_crecimiento(con, numero, wt, base, rev, meta, agente)
 
             # 2. ronda
             intensiva = antes and self._toca_intensiva(con, numero, meta)
@@ -6101,15 +6117,19 @@ class Procesador:
         self._guardar_revision(con, numero, rev, meta)
         return agente
 
-    def _frenar_crecimiento(self, con, numero: int, wt: Path, base: str, rev: dict, meta: dict, ultima: dict) -> None:
-        """Tras una corrección: si el diff ha crecido más de revision.crecimiento_max % respecto a la ronda anterior,
-        Bloqueo sin más rondas (las tres opciones de Óscar, sin reintento con el agente)."""
+    def _frenar_crecimiento(self, con, numero: int, wt: Path, base: str, rev: dict, meta: dict, agente: str) -> None:
+        """Compara con el primer diff revisado del autor actual, si tiene tamaño suficiente."""
+        antes = 0
+        for ronda in reversed(rev["rondas"]):
+            if ronda["autor"] != agente:
+                break
+            antes = ronda.get("lineas") or 0
         maximo = int(self.cfg["revision"].get("crecimiento_max", 50) or 0)
-        if maximo <= 0:
+        if maximo <= 0 or antes < MIN_LINEAS_FRENO:
             return
         diff = self.git.run("-c", "core.quotepath=false", "diff", self._base_del_diff(wt, base, con, numero), "HEAD",
                             cwd=wt, comprobar=False)
-        antes, ahora_ = int(ultima["lineas"]), lineas_diff(diff)
+        ahora_ = lineas_diff(diff)
         if not crecimiento_excesivo(antes, ahora_, maximo):
             return
         rev["agotada"] = True
@@ -6118,7 +6138,7 @@ class Procesador:
         pct = round((ahora_ - antes) * 100 / antes)
         log(f"#{numero}: la corrección hace crecer el diff de {antes} a {ahora_} líneas (+{pct} %); sin más rondas")
         raise Bloqueo(
-            f"Revisión entre agentes: la corrección de la revisión {ultima['n']} hace crecer el diff de {antes} a "
+            f"Revisión entre agentes: la corrección de la revisión {rev['rondas'][-1]['n']} hace crecer el diff de {antes} a "
             f"{ahora_} líneas (+{pct} %, más del {maximo} % permitido). Más guardas no hacen converger la revisión: "
             "sin más rondas.",
             opciones_sin_rondas(numero),
