@@ -382,7 +382,7 @@ def metricas_agente(ag: dict, ollama_url: str, gpu: dict) -> dict:
     if prov != "ollama":
         return {"tipo": "cuota", "cuota_pct": None, "motivo": SIN_CUOTA}
     modelo = nombre_modelo_ollama(ag.get("modelo"))
-    salida = {"tipo": "ollama", "modelo": modelo, "cargado": False, "vram_mb": None, "gpu_pct": None,
+    salida = {"tipo": "ollama", "modelo": modelo, "cargado": False, "vram_mb": None, "gpu_pct": None, "cuota_pct": None,
               "uso_gpu_pct": gpu.get("uso_pct"), "uso_gpu_motivo": gpu.get("motivo"), "error": None}
     if not ollama_local(ollama_url):
         # nvidia-smi mide la GPU del panel, no la del servidor de Ollama: mezclarla con la VRAM remota engañaría.
@@ -402,6 +402,8 @@ def metricas_agente(ag: dict, ollama_url: str, gpu: dict) -> dict:
                 if isinstance(total, (int, float)) and not isinstance(total, bool) and total > 0:
                     salida["gpu_pct"] = max(0, min(100, round(vram * 100 / total)))
             break
+    # set quota percentage same as gpu_pct
+    salida["cuota_pct"] = salida.get("gpu_pct")
     return salida
 
 
