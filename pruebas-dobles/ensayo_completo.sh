@@ -1637,6 +1637,8 @@ for k in (n, nc2):  # cada tarea de Claude tiene su motivo visible: el aviso o e
 assert campos_n(nl)["Estado"] == "Testing / Review" and not campos_n(nl).get("Bloqueo"), campos_n(nl)
 r = resumen_de()
 assert n in r.get("sin_cuota", []) and nl in r.get("revision", []), r          # local avanza en la misma pasada
+# NC2 esperaba turno detrás de NC1 (max_por_proveedor: 1): al quedarse Claude sin cuota ya espera por la cuota
+assert nc2 in r.get("sin_cuota", []) and nc2 not in r.get("en_espera", []), r
 PY
 FAKE_CLAUDE_CUOTA=hora python3 equipo.py demo una-vez > "$S.cuota-claude2.log" 2>&1 || true
 export LOGU="$S.cuota-claude2.log"

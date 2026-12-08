@@ -7111,6 +7111,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     por_delante: list[dict] = []  # tarjetas que van antes en la cola (elegidas o esperando su turno)
     en_cola = leer_cola_solapes() if respetar else {}
     reloj_ciclo = reloj()  # #176: motores sin cuota (estado/cuotas.json), con la misma hora para toda la pasada
+    esperan_turno: list[tuple[int, str, object]] = []  # sin hueco en esta pasada (max_por_proveedor/max_trabajadores)
     for issue in candidatos:
         n = issue["number"]
         etq = {l["name"] for l in issue.get("labels", [])}
@@ -7173,6 +7174,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         prov = (ag or {}).get("proveedor", "?")
         if por_proveedor.get(prov, 0) >= cfg["max_por_proveedor"] or len(seleccion) >= cfg["max_trabajadores"]:
             resumen.setdefault("en_espera", []).append(n)
+            esperan_turno.append((n, agente, f))
             continue
         if not reservar(con, cfg["repo"], n, agente, issue["title"],
                         reencolar_bloqueada=("ready" in etq) or cola.nombre == "tablero"):
@@ -7219,8 +7221,27 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             futuros = {ex.submit(proc.procesar, i): i["number"] for i, _ in seleccion}
             for fut, n in futuros.items():
                 resumen.setdefault(fut.result(), []).append(n)
+        motivo_tras_pasada(proc, esperan_turno, resumen)
         actualizar_siguiente(cfg)
     return resumen
+
+
+def motivo_tras_pasada(proc: "Procesador", esperan_turno: list, resumen: dict) -> None:
+    """#176: una tarea que esperaba turno detrás de otra del mismo motor, y ese motor se ha quedado sin cuota durante
+    la pasada, ya no espera turno sino cuota: lleva su motivo visible desde ahora, no desde la pasada siguiente."""
+    if not esperan_turno:
+        return
+    reloj_fin = reloj()
+    for n, agente, f in esperan_turno:
+        try:
+            if not CUOTAS.motor_sin_cuota(ESTADO, agente, reloj_fin):
+                continue
+            if n in resumen.get("en_espera", []):
+                resumen["en_espera"].remove(n)
+            resumen.setdefault("sin_cuota", []).append(n)
+            proc.motivo_sin_cuota(n, agente, f)
+        except Exception as e:  # noqa: BLE001 — el motivo se repone en la pasada siguiente; nunca para el ciclo
+            log(f"#{n}: no pude anotar la espera por cuota ({_corto(str(e), 160)})")
 
 
 # --------------------------------------------------------------------------- comandos
