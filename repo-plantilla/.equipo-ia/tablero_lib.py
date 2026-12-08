@@ -375,7 +375,8 @@ def progreso_subtareas(madre: dict, items: list[dict]) -> dict | None:
 
 
 def texto_dividida(p: dict) -> str:
-    return f"🧩 dividida en {p['total']} subtareas · {p['hechas']}/{p['total']} hechas"
+    """Campo Siguiente de una madre (#192): «🧩 dividida x/N», x hijas hechas de N, en cualquier columna."""
+    return f"🧩 dividida {p['hechas']}/{p['total']}"
 
 
 def solape_inofensivo(ruta: str) -> bool:
