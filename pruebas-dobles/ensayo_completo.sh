@@ -1525,17 +1525,28 @@ notas = [c for c in com if "nota: el revisor `codex` no tiene cuota: su reserva 
 rondas = [c for c in com if "· revisor:" in c]
 assert notas and len(rondas) == 2 and all("revisor: local" in c for c in rondas), com
 assert "no tiene cuota" in pr["body"], pr["body"]
+assert len(codex("revisor")) == 1, codex("revisor")
+a = avisos_cuota()
+assert len(a) == 1 and "Codex (ChatGPT Plus) · revisor · hora de renovación desconocida" in a[0], a
+q = cuotas()["codex"]
+assert q["papel"] == "revisor" and not q["hora_conocida"] and q["renueva"] - q["desde"] == 1800, q
 PY
 
-N=$(nueva_motor motor-revcuota2 claude "[CODEX:cuota] [REV:cuotaoc]")
-python3 equipo.py demo una-vez > "$S.motor-revcuota2.log" 2>&1 || true
+N=$(nueva_motor motor-revcuota2 claude "[CODEX:cuota:12] [REV:cuotaoc]")
+EQUIPO_AHORA=$(renueva_de codex) python3 equipo.py demo una-vez > "$S.motor-revcuota2.log" 2>&1 || true
 comprobar_rev "$N" "codex y su sustituto (local) sin cuota: manda la reserva de codex y revisa otro agente activo (local-plus)" <<'PY' || cat "$S.motor-revcuota2.log"
 from revlib import *
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
 assert any("nota: el revisor `local` no tiene cuota: la reserva de `codex` `claude` es el autor del cambio, así que "
            "revisa `local-plus`" in c for c in com), com
 rondas = [c for c in com if "· revisor:" in c]
-assert len(rondas) == 2 and "revisor: local-plus" in rondas[0] and "revisor: local " in rondas[1] + " ", rondas
+assert len(rondas) == 2 and all("revisor: local-plus" in c for c in rondas), rondas
+assert len(codex("revisor")) == 1, codex("revisor")
+a = avisos_cuota()
+assert len(a) == 1 and "· revisor ·" in a[0] and "Codex (ChatGPT Plus)" not in a[0], a
+q = cuotas()["codex"]
+assert q["papel"] == "revisor" and q["hora_conocida"] and q["intentos"] == 2, q
+assert abs(q["renueva"] - q["desde"] - 1801 - 13 * 60) < 1, q
 PY
 
 python3 - <<'PY'
@@ -1545,7 +1556,7 @@ c["agentes"]["local-plus"]["activo"] = False       # solo queda local, y se qued
 json.dump(c, open(ruta, "w"), indent=2)
 PY
 N=$(nueva_motor motor-revcuota3 claude "[CODEX:cuota] [REV:cuotaoc]")
-python3 equipo.py demo una-vez > "$S.motor-revcuota3.log" 2>&1 || true
+EQUIPO_AHORA=$(renueva_de local) python3 equipo.py demo una-vez > "$S.motor-revcuota3.log" 2>&1 || true
 cp "$S.demo-motores.json" proyectos/demo/config.json
 comprobar_rev "$N" "codex y su sustituto sin cuota y nadie más activo: claude revisa su propio cambio y la nota de la PR lo dice" <<'PY' || cat "$S.motor-revcuota3.log"
 from revlib import *
@@ -1574,6 +1585,16 @@ notas = [c for c in com if "no hay otro agente activo que pueda revisar" in c an
 rondas = [c for c in com if "· revisor:" in c]
 assert notas and len(rondas) == 2 and all("revisor: claude" in c for c in rondas), com
 assert "revisa su propio cambio" in pr["body"], pr["body"]
+assert not codex("revisor") and not avisos_cuota(), (codex("revisor"), issue["comments"])
+PY
+python3 - <<'PY'
+import json
+from pathlib import Path
+p = Path("proyectos/demo/estado/cuotas.json")
+q = json.loads(p.read_text())
+for motor in ("codex", "local"):
+    q.pop(motor, None)
+p.write_text(json.dumps(q))
 PY
 
 N=$(nueva_motor motor-cuota codex "[CODEX:cuota]")

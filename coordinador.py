@@ -4484,6 +4484,22 @@ class Procesador:
             # otra tarea del mismo motor ya publicó el aviso de esta pausa: esta lleva su propio motivo de espera
             self.motivo_sin_cuota(numero, motor, None)
 
+    def _pausar_revisor_por_cuota(self, numero: int, motor: str, texto: str) -> None:
+        servicio = CUOTAS.servicio_de(motor, self.cfg)
+        with _CERROJO_AVISO_CUOTA:
+            previa = CUOTAS.leer_cuotas(ESTADO).get(motor) or {}
+            e = CUOTAS.registrar_sin_cuota(ESTADO, motor, servicio, "revisor", texto, reloj())
+            if previa.get("avisado_sin_cuota"):
+                CUOTAS.marcar_avisado(ESTADO, motor)
+                return
+            aviso = CUOTAS.texto_aviso_cuota(servicio, "revisor", e["renueva"], e["hora_conocida"])
+            log(f"#{numero}: {aviso}")
+            try:
+                self.gh.comentar(numero, f"**⏸ {aviso}**")
+                CUOTAS.marcar_avisado(ESTADO, motor)
+            except Exception as ex:  # noqa: BLE001 — la revisión sigue con la reserva
+                log(f"#{numero}: no pude publicar el aviso de cuota ({_corto(str(ex), 160)})")
+
     def _guardar_pausa_cuota(self, con, numero: int, motor: str, aviso: str, e: dict, s: SinCuota,
                              avisada: bool) -> None:
         """La tarea vuelve a To Do sin Bloqueo, con el motivo en el registro y en el log. `avisada`: el aviso «Sin
@@ -6132,42 +6148,61 @@ class Procesador:
                                 criterio, estandares)
         intento, usados = 0, {revisor}
         while intento < 2:
-            intento += 1
-            log(f"#{numero}: revisión {n}/{total} · revisor: {revisor} ({TIPOS_REVISION[tipo][0]})")
-            foto = self._foto(wt)
-            with self.turno(numero, revisor, "revisor"):
-                r, _evid = invocar_agente(self.cfg, revisor, wt, prompt, PROMPTS / f"issue-{numero}-revision-{n}.md",
-                                          al_linea=lambda texto: progreso_actividad(numero, texto and f"[revisor] {texto}"),
-                                          solo_lectura=True, cocina=(numero, "revisor"))
-            logp = self._log_archivo(numero, f"revision-{n}-{intento}-{revisor}", redactar(
-                f"CMD: {r.args}\nCODIGO: {r.returncode}\n--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))
-            motivo = ""
-            escritura = intento_de_escritura(r.stdout)
-            if self._foto(wt) != foto:
-                self.git.run("checkout", "-f", foto[1], cwd=wt, comprobar=False)
-                self._limpiar(wt, foto[0])
-                motivo = "el revisor modificó archivos (cambios descartados)"
-            elif escritura:
-                motivo = f"el revisor intentó modificar archivos ({escritura})"
-            elif r.returncode != 0:
-                try:
-                    clasificar_fallo_agente(r)
-                except Bloqueo as b:
-                    reserva, nota = self._reserva_revisor(revisor, usados, autor, original)
-                    if b.causa.startswith("Cuota agotada") and reserva:
-                        # revisor sin cuota: revisa la reserva (revision.reservas), sin gastar el intento de la ronda
-                        log(f"#{numero}: el revisor '{revisor}' no tiene cuota; {nota.replace('`', chr(39))}")
-                        rev.setdefault("avisos", []).append({
-                            "n": n, "publicada": False, "texto": f"el revisor `{revisor}` no tiene cuota: {nota}"})
-                        self._guardar_revision(con, numero, rev, meta)
-                        if publicada:
-                            self._publicar_rondas(con, numero, rev, meta)
-                        revisor, intento = reserva, intento - 1
-                        usados.add(reserva)
-                        continue
-                    b.causa = f"Revisión entre agentes ({revisor}): {b.causa}"
-                    b.evidencia = f"Log: {logp}"
-                    raise
+            sin_cuota = CUOTAS.motor_sin_cuota(ESTADO, revisor, reloj())
+            evidencia_cuota = ""
+            turno = contextlib.nullcontext() if sin_cuota else self.turno(numero, revisor, "revisor")
+            with turno:
+                sin_cuota = sin_cuota or CUOTAS.motor_sin_cuota(ESTADO, revisor, reloj())
+                if not sin_cuota:
+                    intento += 1
+                    log(f"#{numero}: revisión {n}/{total} · revisor: {revisor} ({TIPOS_REVISION[tipo][0]})")
+                    foto = self._foto(wt)
+                    r, _evid = invocar_agente(self.cfg, revisor, wt, prompt, PROMPTS / f"issue-{numero}-revision-{n}.md",
+                                              al_linea=lambda texto: progreso_actividad(numero, texto and f"[revisor] {texto}"),
+                                              solo_lectura=True, cocina=(numero, "revisor"))
+                    logp = self._log_archivo(numero, f"revision-{n}-{intento}-{revisor}", redactar(
+                        f"CMD: {r.args}\nCODIGO: {r.returncode}\n--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))
+                    motivo = ""
+                    escritura = intento_de_escritura(r.stdout)
+                    if self._foto(wt) != foto:
+                        self.git.run("checkout", "-f", foto[1], cwd=wt, comprobar=False)
+                        self._limpiar(wt, foto[0])
+                        motivo = "el revisor modificó archivos (cambios descartados)"
+                    elif escritura:
+                        motivo = f"el revisor intentó modificar archivos ({escritura})"
+                    elif r.returncode != 0:
+                        try:
+                            clasificar_fallo_agente(r)
+                        except Bloqueo as b:
+                            if not es_sin_cuota(b):
+                                if motor_respondio(r):
+                                    self._motor_disponible(numero, revisor)
+                                b.causa = f"Revisión entre agentes ({revisor}): {b.causa}"
+                                b.evidencia = f"Log: {logp}"
+                                raise
+                            self._pausar_revisor_por_cuota(numero, revisor, texto_fallo_agente(r))
+                            evidencia_cuota = f"Log: {logp}"
+                            sin_cuota = True
+                            intento -= 1
+                    if r.returncode == 0:
+                        self._motor_disponible(numero, revisor)
+            if sin_cuota:
+                reserva, nota = self._reserva_revisor(revisor, usados, autor, original)
+                if not reserva:
+                    raise Bloqueo(f"Revisión entre agentes ({revisor}): Cuota agotada o límite de uso alcanzado",
+                                  "Espera a que se renueve la cuota y ejecuta `reanudar`. No se activa uso de pago.",
+                                  evidencia_cuota)
+                texto = f"el revisor `{revisor}` no tiene cuota: {nota}"
+                log(f"#{numero}: {texto}")
+                avisos = rev.setdefault("avisos", [])
+                if not any(x["texto"] == texto for x in avisos):
+                    avisos.append({"n": n, "publicada": False, "texto": texto})
+                    self._guardar_revision(con, numero, rev, meta)
+                    if publicada:
+                        self._publicar_rondas(con, numero, rev, meta)
+                revisor = reserva
+                usados.add(reserva)
+                continue
             veredicto = None if motivo else extraer_veredicto(texto_de_agente(self.cfg, revisor, r))
             if veredicto:
                 rojas = [{"gravedad": "bloqueante", "archivo": "(pruebas)", "origen": "pruebas",
@@ -6214,7 +6249,8 @@ class Procesador:
         se revisa a sí mismo en una sesión nueva y la nota lo dice claramente."""
         def libre(x) -> bool:
             ag = self.cfg["agentes"].get(x or "")
-            return bool(x and x not in usados and ag and ag.get("activo", True))
+            return bool(x and x not in usados and ag and ag.get("activo", True)
+                        and not CUOTAS.motor_sin_cuota(ESTADO, x, reloj()))
         reservas = self.cfg["revision"].get("reservas") or {}
         cadena = list(dict.fromkeys(x for x in (reservas.get(revisor), reservas.get(original or revisor)) if x))
         if not cadena:
@@ -6224,7 +6260,7 @@ class Procesador:
             return r, f"revisa `{r}` (reserva)"
         de = "su reserva" if reservas.get(revisor) else f"la reserva de `{original}`"
         motivo = (f"{de} `{autor}` es el autor del cambio" if autor in cadena
-                  else f"{de} `{cadena[0]}` no está disponible (inactiva o ya probada)")
+                  else f"{de} `{cadena[0]}` no está disponible (sin cuota, inactiva o ya probada)")
         otro = next((x for x in [self.cfg["revision"].get("senior"), *self.cfg["agentes"]] if x != autor and libre(x)),
                     None)
         if otro:
