@@ -1172,14 +1172,55 @@ p = open(f"proyectos/demo/estado/prompts/issue-{n}.md", encoding="utf-8").read()
 assert "ha escalado a ti, el agente senior" in p and "Intento 2 (local" in p, p
 PY
 
+cat >> "$S.revlib/revlib.py" <<'PY'
+def cuotas():  # estado/cuotas.json del proyecto demo (#176)
+    p = "proyectos/demo/estado/cuotas.json"
+    return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+def avisos_cuota(comentarios=None):  # avisos «Sin cuota» (uno por pausa del motor)
+    return [c for c in (issue["comments"] if comentarios is None else comentarios) if c.startswith("**⏸ Sin cuota: ")]
+def avisos_disponible(motor, comentarios=None):  # avisos «vuelve a estar disponible»
+    return [c for c in (issue["comments"] if comentarios is None else comentarios)
+            if c.startswith(f"**▶️ `{motor}` vuelve a estar disponible**")]
+def registro_estado():
+    import sqlite3
+    return sqlite3.connect("proyectos/demo/estado/registro.db").execute(
+        "SELECT estado FROM tareas WHERE issue=?", (n,)).fetchone()[0]
+PY
+quitar_marca() {  # quitar_marca <issue> <marca>: la marca del guion desaparece del cuerpo (el doble deja de fallar)
+  NR="$1" MARCA="$2" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+i = s["issues"][f"oscar/demo-app#{os.environ['NR']}"]
+i["body"] = i["body"].replace(os.environ["MARCA"], "")
+json.dump(s, open(st, "w"))
+PY
+}
+renueva_de() {  # renueva_de <motor> → hora (epoch, entera) de renovación o reintento anotada en cuotas.json, +1 s
+  MOTOR="$1" python3 -c 'import json, os; print(int(json.load(open("proyectos/demo/estado/cuotas.json"))[os.environ["MOTOR"]]["renueva"]) + 1)'
+}
+
 N=$(nueva_fallo fallo-cuota local cuota)
 python3 equipo.py demo una-vez > "$S.fallo-cuota.log" 2>&1 || true
 export LOGU="$S.fallo-cuota.log"
-comprobar_rev "$N" "cuota agotada: Bloqueo como hoy, sin reintento ni escalado" <<'PY' || cat "$S.fallo-cuota.log"
+comprobar_rev "$N" "cuota agotada (#176): sin Bloqueo; en To Do con el aviso, motor en pausa y sin reintento ni escalado" <<'PY' || cat "$S.fallo-cuota.log"
 from revlib import *
-b = campos.get("Bloqueo") or ""
-assert campos["Estado"] == "To Do" and "Cuota agotada" in b and "intento(s)" not in b, campos
+assert campos["Estado"] == "To Do" and not campos.get("Bloqueo"), campos
 assert issue["labels"] == ["agent:local"] and logs_agente("local") == 1 and logs_agente("claude") == 0, issue["labels"]
+a = avisos_cuota()
+assert len(a) == 1 and "Sin cuota: local · autor · hora de renovación desconocida, reintento a las" in a[0], issue["comments"]
+q = cuotas()["local"]
+assert q["papel"] == "autor" and not q["hora_conocida"] and q["intentos"] == 1 and q["avisado_sin_cuota"], q
+assert registro_estado() == "pendiente" and pendientes("local") == 0
+PY
+# Ya hay cuota: sin la marca del guion y con el reloj simulado pasada la hora del reintento, la tarea se retoma sola
+quitar_marca "$N" "[FALLO:cuota]"
+EQUIPO_AHORA=$(renueva_de local) python3 equipo.py demo una-vez > "$S.fallo-cuota2.log" 2>&1 || true
+export LOGU="$S.fallo-cuota2.log"
+comprobar_rev "$N" "cuota agotada (#176): pasada la hora del reintento, la tarea se retoma sola y local vuelve a estar disponible" <<'PY' || cat "$S.fallo-cuota2.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert logs_agente("local") == 1 and "local" not in cuotas(), cuotas()
+assert len(avisos_cuota()) == 1 and len(avisos_disponible("local")) == 1, issue["comments"]
 PY
 
 config_demo ollama_url '"http://127.0.0.1:9"'
@@ -1287,20 +1328,22 @@ PY
 N=$(nueva_fallo fallo-reanuda local cuota2)
 python3 equipo.py demo una-vez > "$S.fallo-reanuda.log" 2>&1 || true
 export LOGU="$S.fallo-reanuda.log"
-comprobar_rev "$N" "el junior falla y después agota la cuota: Bloqueo tras dos intentos" <<'PY' || cat "$S.fallo-reanuda.log"
+comprobar_rev "$N" "el junior falla y después agota la cuota: sin Bloqueo, espera en To Do tras dos intentos (#176)" <<'PY' || cat "$S.fallo-reanuda.log"
 from revlib import *
-b = campos.get("Bloqueo") or ""
-assert campos["Estado"] == "To Do" and "Cuota agotada" in b, campos
+assert campos["Estado"] == "To Do" and not campos.get("Bloqueo"), campos
 assert issue["labels"] == ["agent:local"] and logs_agente("local") == 2 and logs_agente("claude") == 0, issue["labels"]
+assert "local" in cuotas() and len(avisos_cuota()) == 1 and registro_estado() == "pendiente", (cuotas(), issue["comments"])
 PY
-python3 equipo.py demo reanudar "$N" > /dev/null
-python3 equipo.py demo una-vez > "$S.fallo-reanuda2.log" 2>&1 || true
+# Sin `reanudar`: a la hora del reintento (reloj simulado) la tarea se retoma sola
+EQUIPO_AHORA=$(renueva_de local) python3 equipo.py demo una-vez > "$S.fallo-reanuda2.log" 2>&1 || true
 export LOGU="$S.fallo-reanuda2.log"
-comprobar_rev "$N" "tras Bloqueo y reanudar, el junior solo tiene el intento que le quedaba" <<'PY' || cat "$S.fallo-reanuda2.log"
+comprobar_rev "$N" "a la hora del reintento se retoma sola y el junior solo tiene el intento que le quedaba" <<'PY' || cat "$S.fallo-reanuda2.log"
 from revlib import *
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
 assert issue["labels"] == ["agent:claude"], issue["labels"]
 assert logs_agente("local") == 1 and logs_agente("claude") == 1, (logs_agente("local"), logs_agente("claude"))
+# local ha respondido sin quejarse de la cuota (aunque fallara la tarea): vuelve a estar disponible, con un solo aviso
+assert "local" not in cuotas() and len(avisos_disponible("local")) == 1 and len(avisos_cuota()) == 1, issue["comments"]
 PY
 
 ci_demo() {  # ci_demo success|failure: resultado de la CI simulada de demo-app
@@ -1536,12 +1579,129 @@ PY
 N=$(nueva_motor motor-cuota codex "[CODEX:cuota]")
 python3 equipo.py demo una-vez > "$S.motor-cuota.log" 2>&1 || true
 export LOGU="$S.motor-cuota.log"
-comprobar_rev "$N" "codex sin cuota como autor: Bloqueo «Cuota agotada» sin culpa (sin reintento ni escalado)" <<'PY' || cat "$S.motor-cuota.log"
+comprobar_rev "$N" "codex sin cuota como autor (#176): sin Bloqueo, en To Do con el aviso y sin reintento ni escalado" <<'PY' || cat "$S.motor-cuota.log"
 from revlib import *
-b = campos.get("Bloqueo") or ""
-assert campos["Estado"] == "To Do" and "Cuota agotada" in b and "intento(s)" not in b, campos
+assert campos["Estado"] == "To Do" and not campos.get("Bloqueo"), campos
 assert issue["labels"] == ["agent:codex"] and logs_agente("codex") == 1 and logs_agente("claude") == 0, issue["labels"]
 assert pendientes("codex") == 0, pendientes("codex")
+a = avisos_cuota()
+assert len(a) == 1 and "Sin cuota: Codex (ChatGPT Plus) · autor · hora de renovación desconocida" in a[0], issue["comments"]
+q = cuotas()["codex"]
+assert q["servicio"] == "Codex (ChatGPT Plus)" and q["papel"] == "autor" and not q["hora_conocida"], q
+PY
+# La tarjeta sale de la cola y codex recupera la cuota: los ensayos siguientes lo usan como autor y revisor
+NR="$N" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+for p in s["projects"].values():
+    for it in p["items"].values():
+        if it.get("issue") == f"oscar/demo-app#{os.environ['NR']}":
+            it["fields"]["Estado"] = "Backlog"
+json.dump(s, open(st, "w"))
+q = "proyectos/demo/estado/cuotas.json"; d = json.load(open(q)); d.pop("codex", None); json.dump(d, open(q, "w"))
+PY
+
+# #176: Claude sin cuota como autor. Solo se pausa ese motor: sus tareas esperan en To Do (sin Bloqueo, con el motivo)
+# y el reparto sigue con las de otros agentes; a su hora (reloj simulado con EQUIPO_AHORA) se reintentan solas.
+cat >> "$S.revlib/revlib.py" <<'PY'
+def de(k):  # issue k del estado simulado
+    return s["issues"][f"oscar/demo-app#{k}"]
+def campos_n(k):  # campos de la tarjeta de la issue k
+    return [it["fields"] for it in tablero["items"].values() if it.get("issue") == f"oscar/demo-app#{k}"][0]
+def resumen_de(var="LOGU"):  # resumen JSON que imprime `una-vez` en su última línea
+    return json.loads(open(os.environ[var], encoding="utf-8").read().strip().splitlines()[-1])
+def esperas(comentarios, motor="claude"):  # motivo de las tareas que esperan a que el motor tenga cuota
+    return [c for c in comentarios if c.startswith(f"**⏳ En espera: `{motor}` no tiene cuota ahora**")]
+PY
+NC1=$(nueva_motor cuota-claude1 claude "")
+NC2=$(nueva_motor cuota-claude2 claude "")
+NL=$(nueva_fallo cuota-local local ok)
+FAKE_CLAUDE_CUOTA=hora FAKE_CUOTA_ESPERA_S=5400 python3 equipo.py demo una-vez > "$S.cuota-claude1.log" 2>&1 || true
+export LOGU="$S.cuota-claude1.log"
+NC2="$NC2" NL="$NL" comprobar_rev "$NC1" "Claude sin cuota con hora de renovación: aviso con «Claude (Pro)», «autor» y HH:MM, cuotas.json con esa hora, en To Do sin Bloqueo y la tarea de local avanza en la misma pasada" <<'PY' || cat "$S.cuota-claude1.log"
+from revlib import *
+import time
+assert campos["Estado"] == "To Do" and not campos.get("Bloqueo"), campos
+assert logs_agente("claude") == 1 and registro_estado() == "pendiente", (logs_agente("claude"), registro_estado())
+q = cuotas()["claude"]
+assert q["servicio"] == "Claude (Pro)" and q["papel"] == "autor" and q["hora_conocida"] and q["intentos"] == 1, q
+assert time.time() + 5300 < q["renueva"] < time.time() + 5600, q
+hhmm = time.strftime("%H:%M", time.localtime(q["renueva"]))
+nc2, nl = int(os.environ["NC2"]), int(os.environ["NL"])
+a = avisos_cuota(issue["comments"] + de(nc2)["comments"])                    # un solo aviso por pausa del motor
+assert len(a) == 1 and a[0].startswith("**⏸ Sin cuota: Claude (Pro) · autor · se renueva a las ") and hhmm in a[0], (hhmm, a)
+assert campos_n(nc2)["Estado"] == "To Do" and not campos_n(nc2).get("Bloqueo"), campos_n(nc2)
+for k in (n, nc2):  # cada tarea de Claude tiene su motivo visible: el aviso o el comentario de espera, uno solo
+    c = de(k)["comments"]
+    assert len(avisos_cuota(c)) + len(esperas(c)) == 1, (k, c)
+assert campos_n(nl)["Estado"] == "Testing / Review" and not campos_n(nl).get("Bloqueo"), campos_n(nl)
+r = resumen_de()
+assert n in r.get("sin_cuota", []) and nl in r.get("revision", []), r          # local avanza en la misma pasada
+# NC2 esperaba turno detrás de NC1 (max_por_proveedor: 1): al quedarse Claude sin cuota ya espera por la cuota
+assert nc2 in r.get("sin_cuota", []) and nc2 not in r.get("en_espera", []), r
+PY
+FAKE_CLAUDE_CUOTA=hora python3 equipo.py demo una-vez > "$S.cuota-claude2.log" 2>&1 || true
+export LOGU="$S.cuota-claude2.log"
+NC2="$NC2" comprobar_rev "$NC1" "Claude sin cuota: antes de la hora no recibe tareas; esperan en To Do con el motivo, sin repetir avisos" <<'PY' || cat "$S.cuota-claude2.log"
+from revlib import *
+nc2 = int(os.environ["NC2"])
+assert "invocando agente 'claude'" not in open(os.environ["LOGU"], encoding="utf-8").read(), "claude recibió una tarea sin cuota"
+assert campos["Estado"] == "To Do" and campos_n(nc2)["Estado"] == "To Do" and not campos_n(nc2).get("Bloqueo")
+r = resumen_de()
+assert n in r.get("sin_cuota", []) and nc2 in r.get("sin_cuota", []), r
+# ni avisos repetidos ni tareas sin motivo: cada una conserva exactamente un aviso o un comentario de espera
+assert len(avisos_cuota(issue["comments"] + de(nc2)["comments"])) == 1, (issue["comments"], de(nc2)["comments"])
+for k in (n, nc2):
+    c = de(k)["comments"]
+    assert len(avisos_cuota(c)) + len(esperas(c)) == 1, (k, c)
+PY
+RENUEVA=$(renueva_de claude 2>/dev/null || echo 0)
+EQUIPO_AHORA=$RENUEVA python3 equipo.py demo una-vez > "$S.cuota-claude3.log" 2>&1 || true
+EQUIPO_AHORA=$RENUEVA python3 equipo.py demo una-vez > "$S.cuota-claude4.log" 2>&1 || true   # NC2, si esperó turno
+export LOGU="$S.cuota-claude3.log"
+NC2="$NC2" comprobar_rev "$NC1" "Claude sin cuota: pasada la hora de renovación (reloj simulado) se reintenta sola; un aviso «sin cuota» y uno «vuelve a estar disponible»" <<'PY' || cat "$S.cuota-claude3.log" "$S.cuota-claude4.log"
+from revlib import *
+nc2 = int(os.environ["NC2"])
+assert logs_agente("claude") == 1, logs_agente("claude")                       # en la pasada siguiente a la hora
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert campos_n(nc2)["Estado"] == "Testing / Review" and not campos_n(nc2).get("Bloqueo"), campos_n(nc2)
+assert "claude" not in cuotas(), cuotas()
+todos = issue["comments"] + de(nc2)["comments"]
+assert len(avisos_cuota(todos)) == 1 and len(avisos_disponible("claude", todos)) == 1, todos
+PY
+
+# Sin hora de renovación: reintentos a +30 min, +1 h, +2 h, +4 h, +4 h (reloj simulado) y un solo aviso en total
+NC3=$(nueva_motor cuota-claude3 claude "")
+T=$(date +%s)
+: > "$S.cuota-esperas"
+for k in 1 2 3 4 5; do
+  EQUIPO_AHORA=$T FAKE_CLAUDE_CUOTA=sinhora python3 equipo.py demo una-vez > "$S.cuota-sinhora$k.log" 2>&1 || true
+  R=$(renueva_de claude 2>/dev/null || echo 0)
+  echo "$T $R" >> "$S.cuota-esperas"
+  T=$R
+done
+EQUIPO_AHORA=$T python3 equipo.py demo una-vez > "$S.cuota-sinhora6.log" 2>&1 || true
+export LOGU="$S.cuota-sinhora6.log"
+ESPERAS="$S.cuota-esperas" comprobar_rev "$NC3" "Claude sin cuota y sin hora: reintentos a +30 min, +1 h, +2 h, +4 h, +4 h; después vuelve y termina, con un aviso de cada" <<'PY' || cat "$S.cuota-sinhora"*.log
+from revlib import *
+pares = [tuple(map(int, l.split())) for l in open(os.environ["ESPERAS"]) if l.strip()]
+assert [r - 1 - t for t, r in pares] == [1800, 3600, 7200, 14400, 14400], pares
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert logs_agente("claude") == 1 and "claude" not in cuotas(), cuotas()
+a = avisos_cuota()
+assert len(a) == 1 and "Sin cuota: Claude (Pro) · autor · hora de renovación desconocida, reintento a las" in a[0], a
+assert len(avisos_disponible("claude")) == 1 and not esperas(issue["comments"]), issue["comments"]
+PY
+# Un reintento que agota el tiempo máximo o no encuentra el ejecutable no confirma que el motor tenga cuota: la
+# pausa sigue; uno que termina por sí mismo (aunque falle por otra cosa) sí
+python3 - <<'PY' || mal "#176: un tiempo máximo excedido no debe dar el motor por disponible"
+import subprocess, sys
+sys.argv = ["coordinador.py"]
+import coordinador as C
+r = subprocess.CompletedProcess(["claude"], -9, "", ""); r.timeout = True
+assert not C.motor_respondio(r)
+assert not C.motor_respondio(subprocess.CompletedProcess(["claude"], 127, "", ""))
+assert C.motor_respondio(subprocess.CompletedProcess(["claude"], 1, "", "boom"))
 PY
 
 N=$(nueva_fallo motor-cadena local junior)
@@ -3608,11 +3768,46 @@ a = arreglos()
 assert len(a) == 1 and "Error al subir la rama" in a[0] and "fatal error in commit_refs" in a[0] and "@oscar" in a[0], issue["comments"]
 PY
 
-# Cuota agotada: Bloqueo con la hora de renovación del CLI y reanudación programada (sin tocar nada)
+# Cuota agotada del autor (#176): sin Bloqueo ni diagnóstico; aviso con la hora de renovación del CLI, la tarea espera
+# en To Do y se retoma sola a esa hora (reloj simulado)
 NDQ=$(diag_tarea diag-cuota "[FALLO:cuota1]")
 FAKE_CUOTA_ESPERA_S=600 python3 equipo.py demo una-vez > "$S.diag-cuota1.log" 2>&1 || true
 python3 equipo.py demo una-vez > "$S.diag-cuota2.log" 2>&1 || true
-L2="$S.diag-cuota2.log" comprobar_rev "$NDQ" "cuota agotada: diagnóstico con la hora de reanudación y la tarea espera hasta entonces" <<'PY' || cat "$S.diag-cuota1.log" "$S.diag-cuota2.log"
+L2="$S.diag-cuota2.log" comprobar_rev "$NDQ" "cuota agotada del autor: aviso con la hora de renovación, sin Bloqueo, y la tarea espera hasta entonces" <<'PY' || cat "$S.diag-cuota1.log" "$S.diag-cuota2.log"
+from revlib import *
+import time
+assert campos["Estado"] == "To Do" and not campos.get("Bloqueo"), campos
+q = cuotas()["local"]
+assert q["hora_conocida"] and time.time() + 500 < q["renueva"] < time.time() + 800, q
+a = avisos_cuota()
+assert len(a) == 1 and time.strftime("%H:%M", time.localtime(q["renueva"])) in a[0] and "se renueva a las" in a[0], a
+assert not diagnosticos() and "reanudar_en" not in json.loads(registro()["tiempos"]), issue["comments"]
+assert f"#{n}: invocando agente" not in log_de("L2"), "se reanudó antes de la hora"
+PY
+EQUIPO_AHORA=$(renueva_de local) python3 equipo.py demo una-vez > "$S.diag-cuota-renovada.log" 2>&1 || true
+comprobar_rev "$NDQ" "cuota del autor renovada (reloj simulado): la tarea se retoma sola y termina en Review; local vuelve a estar disponible" <<'PY' || cat "$S.diag-cuota-renovada.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert "local" not in cuotas() and len(avisos_cuota()) == 1 and len(avisos_disponible("local")) == 1, issue["comments"]
+assert not arreglos() and not diagnosticos(), issue["comments"]
+PY
+
+# Una cuota agotada fuera del trabajo del autor (p. ej. del planificador) sigue siendo
+# un Bloqueo con diagnóstico y reanudación programada (#58): el panel recomienda esperar y, a la hora, se reanuda sola
+NDQ=$(diag_tarea diag-cuota-bloqueo "")
+NQ="$NDQ" python3 - <<'PY' || mal "no pude preparar el Bloqueo de cuota del ensayo"
+import os, sys, time
+sys.argv = ["coordinador.py"]
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+cfg = C.cargar_config(); n = int(os.environ["NQ"])
+p, con = C.Procesador(cfg), C.db()
+assert C.reservar(con, cfg["repo"], n, "local", "Diag diag-cuota-bloqueo", True)
+p._bloquear(con, n, C.Bloqueo("Cuota agotada o límite de uso alcanzado",
+                              "Espera a que se renueve la cuota y ejecuta `reanudar`. No se activa uso de pago.",
+                              f"Claude AI usage limit reached|{int(time.time()) + 600}"))
+PY
+comprobar_rev "$NDQ" "cuota agotada en otro paso: Bloqueo con diagnóstico y la hora de reanudación" <<'PY' || true
 from revlib import *
 import time
 assert "Cuota agotada" in (campos.get("Bloqueo") or ""), campos
@@ -3621,7 +3816,6 @@ assert time.time() + 500 < t["reanudar_en"] < time.time() + 800, t.get("reanudar
 d = diagnosticos()
 assert len(d) == 1 and "**Diagnóstico: Cuota agotada** · @oscar" in d[0] and "se reanuda sola a las" in d[0], issue["comments"]
 assert "- ⭐ **A. Esperar** (recomendada)" in d[0] and "**B. Cambiar de agente**" in d[0], d[0]
-assert f"#{n}: invocando agente" not in log_de("L2"), "se reanudó antes de la hora"
 PY
 # Panel: con la reanudación programada recomienda esperar; si se desactivan los arreglos automáticos con la tarea en
 # pausa, la hora sigue en el registro pero el coordinador ya no la reanuda: el panel deja de recomendar esperar

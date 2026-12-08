@@ -89,6 +89,20 @@ def comprobar_estandares() -> None:
 
 
 comprobar_estandares()
+# #176: Claude como autor sin cuota (FAKE_CLAUDE_CUOTA). hora: límite de uso con hora de renovación futura (la hora
+# simulada EQUIPO_AHORA, o la real, + FAKE_CUOTA_ESPERA_S); sinhora: límite de uso sin decir cuándo se renueva.
+# Solo claude (prompt por stdin) y solo como autor: el revisor y el planificador responden como siempre.
+cuota_claude = os.environ.get("FAKE_CLAUDE_CUOTA", "")
+if cuota_claude and "--file" not in a and "=== REVISIÓN ENTRE AGENTES" not in prompt \
+        and "=== PLANIFICACIÓN DE SUBTAREAS" not in prompt:
+    import time as _t
+    if cuota_claude == "hora":
+        base = float(os.environ.get("EQUIPO_AHORA") or _t.time())
+        renueva = int(base) + int(os.environ.get("FAKE_CUOTA_ESPERA_S", "3600"))
+        print(f"Claude AI usage limit reached|{renueva}", file=sys.stderr)
+    else:
+        print("You've hit your usage limit. Try again later.", file=sys.stderr)
+    sys.exit(1)
 if modo == "cuota":
     print("Claude AI usage limit reached|1700000000", file=sys.stderr)
     sys.exit(1)
