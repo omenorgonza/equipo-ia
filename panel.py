@@ -382,7 +382,7 @@ def metricas_agente(ag: dict, ollama_url: str, gpu: dict) -> dict:
     if prov != "ollama":
         return {"tipo": "cuota", "cuota_pct": None, "motivo": SIN_CUOTA}
     modelo = nombre_modelo_ollama(ag.get("modelo"))
-    salida = {"tipo": "ollama", "modelo": modelo, "cargado": False, "vram_mb": None, "gpu_pct": None, "cuota_pct": None,
+    salida = {"tipo": "ollama", "modelo": modelo, "cargado": False, "vram_mb": None, "gpu_pct": None,
               "uso_gpu_pct": gpu.get("uso_pct"), "uso_gpu_motivo": gpu.get("motivo"), "error": None}
     if not ollama_local(ollama_url):
         # nvidia-smi mide la GPU del panel, no la del servidor de Ollama: mezclarla con la VRAM remota engañaría.
@@ -402,8 +402,47 @@ def metricas_agente(ag: dict, ollama_url: str, gpu: dict) -> dict:
                 if isinstance(total, (int, float)) and not isinstance(total, bool) and total > 0:
                     salida["gpu_pct"] = max(0, min(100, round(vram * 100 / total)))
             break
-    # set quota percentage same as gpu_pct
-    salida["cuota_pct"] = salida.get("gpu_pct")
+    return salida
+
+
+def _epoch(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def motores_sin_cuota(nombre: str, cfg: dict | None = None) -> list[dict]:
+    """#178: motores del proyecto sin cuota según estado/cuotas.json (lo escribe el coordinador, #175/#176): servicio,
+    papel, desde y hasta cuándo, o «hora desconocida, reintento a las HH:MM». Sin el archivo, ilegible o con la hora ya
+    pasada (el coordinador vuelve a darle tareas: `motor_sin_cuota` es falso), el motor no sale. Nunca lanza."""
+    try:
+        cuotas = D.leer_cuotas(E.PROYECTOS / nombre / "estado")
+    except Exception:  # noqa: BLE001 — el panel nunca se cae por las cuotas
+        return []
+    reloj = getattr(C, "reloj", None)
+    try:
+        ahora = float(reloj()) if callable(reloj) else time.time()
+    except Exception:  # noqa: BLE001
+        ahora = time.time()
+    salida = []
+    for motor, e in sorted(cuotas.items()):
+        renueva, desde = _epoch(e.get("renueva")), _epoch(e.get("desde"))
+        if renueva is None or ahora >= renueva:
+            continue
+        servicio = e.get("servicio") if isinstance(e.get("servicio"), str) and e.get("servicio").strip() else None
+        if not servicio:
+            try:
+                servicio = D.servicio_de(motor, cfg or {})
+            except Exception:  # noqa: BLE001
+                servicio = motor
+        papel = e.get("papel") if e.get("papel") in ("autor", "revisor") else None
+        conocida = e.get("hora_conocida") is not False
+        hasta = D.hora_local(renueva)
+        texto = (f"{servicio} sin cuota hasta {hasta}" if conocida
+                 else f"{servicio} sin cuota · hora desconocida, reintento a las {hasta}")
+        intentos = e.get("intentos") if isinstance(e.get("intentos"), int) and not isinstance(e.get("intentos"), bool) else None
+        salida.append({"proyecto": nombre, "motor": motor, "servicio": servicio, "papel": papel,
+                       "desde": desde, "desde_hora": D.hora_local(desde) if desde is not None else None,
+                       "renueva": renueva, "renueva_hora": hasta, "hora_conocida": conocida,
+                       "intentos": intentos, "texto": texto})
     return salida
 
 
@@ -431,7 +470,7 @@ def estado_motores(solo: str | None = None) -> dict:
         ags = cfg.get("agentes") if isinstance(cfg.get("agentes"), dict) else {}
         activos = C.agentes_activos(ags)
         url = cfg.get("ollama_url") or "http://127.0.0.1:11434"
-        cfgs[nombre] = {"agentes": ags, "url": url}
+        cfgs[nombre] = {"agentes": ags, "url": url, "sin_cuota": motores_sin_cuota(nombre, cfg)}
         cfg_rev = {"agentes": {n: a for n, a in ags.items() if isinstance(a, dict)},
                    "revision": C.fusionar(C.REVISION_DEFECTO, cfg.get("revision") or {})}
         for n in activos:
@@ -496,9 +535,12 @@ def estado_motores(solo: str | None = None) -> dict:
             clave_de[(n, f)] = clave
             a = v["cfg"]
             agentes[clave] = {"id": clave, "nombre": n, "proveedor": a.get("proveedor"), "modelo": a.get("modelo"),
-                              "proyectos": [], "tareas": [], "metricas": metricas_agente(a, v["url"], gpu)}
+                              "proyectos": [], "tareas": [], "sin_cuota": [],
+                              "metricas": metricas_agente(a, v["url"], gpu)}
         agentes[clave]["proyectos"].append(proy)
         nodo_de[(proy, n)] = clave
+        # #178: el motor sin cuota en este proyecto lleva el aviso en su nodo (en cuanto vuelve a tenerla, desaparece)
+        agentes[clave]["sin_cuota"] += [s for s in cfgs.get(proy, {}).get("sin_cuota", []) if s["motor"] == n]
     revisa: dict[str, set[str]] = {}
     for proy, n, r in revisa_cfg:
         revisa.setdefault(nodo_de[(proy, n)], set()).add(nodo_de[(proy, r)])
@@ -547,6 +589,7 @@ def estado_motores(solo: str | None = None) -> dict:
             "coordinador": {"estado": "trabajando" if en_coord else "inactivo", "en_marcha": bool(coordinadores),
                             "proyectos": coordinadores, "tareas": en_coord},
             "ci": {"estado": "trabajando" if en_ci else "inactivo", "tareas": en_ci},
+            "sin_cuota": [s for c in cfgs.values() for s in c["sin_cuota"]],
             "gpu": gpu, "errores": errores}
 
 
@@ -722,7 +765,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
               "activo": E.coordinador_activo(nombre), "columnas": {e: 0 for e in T.ESTADOS}, "atencion": [],
               "tarjetas": {}, "error": None, "pruebas": pruebas_proyecto(cfg), "progreso": [],
               "siguiente": siguiente_json({}), "escalado": escalado_proyecto(cfg),
-              "agentes": agentes_proyecto(cfg), "agentes_tablero": C.agentes_activos(cfg.get("agentes"))}
+              "agentes": agentes_proyecto(cfg), "agentes_tablero": C.agentes_activos(cfg.get("agentes")),
+              "sin_cuota": motores_sin_cuota(nombre, cfg)}
     try:
         prog = progreso_tareas(nombre, cfg)
     except Exception:  # noqa: BLE001 — el panel nunca se cae por el progreso
