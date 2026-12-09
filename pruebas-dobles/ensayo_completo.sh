@@ -3806,8 +3806,25 @@ try:
     assert C.revisar_actualizacion(cfg_a) is None
     assert "tablero de b sin leer" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
     (pb / "config.json").write_text(json.dumps({"tablero": tablero_b}))
-    tb.mover(it_na["item_id"], T.BACKLOG)
-    assert C.revisar_actualizacion(cfg_a) == "reiniciar" and head() == r2, C.PAUSA_ACTUALIZACION
+    # d) #194: esa misma tarjeta, abierta en Doing, pasa a ser una madre dividida (con su registro «dividida»):
+    # no cuenta como en curso y la actualización automática encuentra el hueco y se aplica
+    st_gh = os.environ["FAKE_GH_STATE"]; clave_na = f"{cfg_t['repo']}#{NA}"
+    s_gh = json.load(open(st_gh)); cuerpo_na = s_gh["issues"][clave_na]["body"]
+    s_gh["issues"][clave_na]["body"] = cuerpo_na + "\n\n### Subtareas\n\n- #900001 parte 1\n- #900002 parte 2\n"
+    json.dump(s_gh, open(st_gh, "w"), indent=1)
+    (pb / "estado").mkdir()
+    reg = sqlite3.connect(pb / "estado" / "registro.db")
+    reg.execute("CREATE TABLE tareas(repo TEXT, issue INTEGER, estado TEXT, pid INTEGER)")
+    reg.execute("INSERT INTO tareas VALUES (?, ?, 'dividida', NULL)", (cfg_t["repo"], NA)); reg.commit(); reg.close()
+    try:
+        na_doing = next(it for it in tb.items() if it["numero"] == NA)
+        assert na_doing["estado"] == T.DOING and na_doing["abierta"] and T.es_madre(na_doing), na_doing
+        assert C.revisar_actualizacion(cfg_a) == "reiniciar" and head() == r2, C.PAUSA_ACTUALIZACION
+        assert f"#{NA}" not in C.PAUSA_ACTUALIZACION, C.PAUSA_ACTUALIZACION
+    finally:
+        s_gh = json.load(open(st_gh)); s_gh["issues"][clave_na]["body"] = cuerpo_na
+        json.dump(s_gh, open(st_gh, "w"), indent=1)
+        tb.mover(it_na["item_id"], T.BACKLOG)
     shutil.rmtree(pa)
     shutil.rmtree(pb)
     (lab / "equipo.json").unlink()
