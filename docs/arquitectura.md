@@ -52,6 +52,18 @@ equipo-ia-lab/
   pruebas-dobles/     gh/claude/opencode/Ollama falsos para probar el coordinador sin red
 ```
 
+## Tamaño de los módulos Python
+
+La CI ejecuta `python3 herramientas/tamanos.py` antes del ensayo completo.
+La comprobación cuenta líneas físicas de los archivos Python de Git y de los
+archivos nuevos que Git no ignora. El límite general es de 800 líneas.
+`herramientas/tamanos.json` registra los topes individuales de los módulos
+que ya superaban ese límite cuando se introdujo la regla.
+
+Al acortar uno de esos módulos, ejecuta `python3 herramientas/tamanos.py --actualizar`
+e incluye el cambio del JSON en la misma PR. El comando solo reduce topes y
+conserva las reducciones incluso por debajo de 800 líneas.
+
 ## Dónde viven los worktrees
 
 Un worktree tiene un **archivo** `.git`, no una carpeta. Si vive dentro de otro repositorio (el lab es un repo
