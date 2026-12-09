@@ -1510,7 +1510,8 @@ for x in ("Motores del equipo:", "codex (codex, agent:codex, activo)", "codex-cl
           "contexto: por defecto del servidor", "contexto: ? (modelo no instalado)",
           "tareas que le caben (max_kb_archivos):"):
     assert x in t, x
-assert t.count("tareas que le caben (max_kb_archivos):") >= 2, t   # local y local-plus (solo los locales)assert "c2VjcmV0bw" not in t and "firma-secreta" not in t, "diagnostico muestra el token de Codex"
+assert t.count("tareas que le caben (max_kb_archivos):") >= 2, t   # local y local-plus (solo los locales)
+assert "c2VjcmV0bw" not in t and "firma-secreta" not in t, "diagnostico muestra el token de Codex"
 assert "⚠ Codex" not in t, "aviso de sesión con la cuenta ChatGPT bien iniciada"
 PY
 FAKE_CODEX_LOGIN=apikey python3 equipo.py demo diagnostico > "$S.diag-apikey.log" 2>&1 || true
@@ -2849,7 +2850,7 @@ assert op[0]["recomendada"] and op[0]["titulo"] == "Primero, desbloquea #10 (tar
 assert D.bloqueos_mutuos({"5": {"tras": 6}, "6": {"tras": 5}}, {}) == []  # cola circular sin pausas: sin aviso
 PY
 
-python3 - <<'PY' && ok "aviso sencillo para los diez diagnósticos" || mal "aviso sencillo"
+python3 - <<'PY' && ok "aviso sencillo para los once diagnósticos" || mal "aviso sencillo"
 import re
 import diagnosticos as D
 
@@ -2863,9 +2864,10 @@ casos = {
     "red": "Error de red",
     "dependencias": "Dependencias pendientes",
     "pruebas": "Pruebas fallidas",
+    "desborde": "Agente desbordado (contexto o salida): Response still truncated",  # #187
     "otro": "Fallo imprevisto",
 }
-assert set(casos) == set(D.PLANTILLAS_AVISO)
+assert set(casos) == set(D.PLANTILLAS_AVISO), set(casos) ^ set(D.PLANTILLAS_AVISO)
 prohibidas = re.compile(r"\b(?:" + "|".join(map(re.escape, D.PALABRAS_PROHIBIDAS)) + r")\b", re.I)
 error = "AssertionError: el total no coincide"
 for caso, causa in casos.items():
