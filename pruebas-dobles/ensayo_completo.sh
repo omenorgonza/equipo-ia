@@ -1840,6 +1840,18 @@ assert any("pasa a `local-plus`" in c and "Agente desbordado" in c for c in issu
 assert any("pasa a `claude`" in c and "Agente desbordado" in c for c in issue["comments"]), issue["comments"]
 assert not any("terminó sin modificar archivos" in c for c in issue["comments"]), issue["comments"]
 PY
+# Deja un archivo permitido a medias, se corta y sale con código 0: lo que dejó no se entrega; escala a claude
+N=$(nueva_motor motor-desbordep local-plus "[FALLO:desbordeparcial]")
+python3 equipo.py demo una-vez > "$S.motor-desbordep.log" 2>&1 || true
+export LOGU="$S.motor-desbordep.log"
+comprobar_rev "$N" "#187: OpenCode desbordado con código 0 y cambios a medias → escala a claude, sin entregar lo parcial" <<'PY' || cat "$S.motor-desbordep.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"], issue["labels"]
+assert (logs_agente("local-plus"), logs_agente("claude")) == (1, 1), (logs_agente("local-plus"), logs_agente("claude"))
+assert any("pasa a `claude`" in c and "Diagnóstico de espacio: Agente desbordado" in c for c in issue["comments"]), \
+    issue["comments"]
+PY
 
 # max_kb_archivos: 40 en local-plus y una tarea cuyos archivos suman 120 KB → salta a claude sin gastar intentos
 D187=$(mktemp -d "$S.grande.XXXXXX")
@@ -1924,8 +1936,8 @@ P = object.__new__(C.Procesador)
 P.cfg = cfg
 plan = [{"titulo": "Grande", "archivos": ["datos/grande.txt", "docs/a.md"], "agente": "local"},
         {"titulo": "Pequeña", "archivos": ["docs/a.md"], "agente": "local"}]
-plan = P._plan_que_cabe(1, plan, raiz)
-assert [s["agente"] for s in plan] == ["claude", "local"], plan
+plan, motivo = P._plan_que_cabe(1, plan, raiz)
+assert not motivo and [s["agente"] for s in plan] == ["claude", "local"], (plan, motivo)
 p = C.prompt_planificador(cfg, 1, "t", {"archivos": ["datos/*", "docs/a.md"], "objetivo": "", "criterios": ""}, "local")
 assert "como mucho 40 KB" in p, p
 # cadena con local-plus (40 KB): con 120 KB se salta hasta claude; con 10 KB, local-plus
@@ -1935,6 +1947,25 @@ assert P._siguiente_escalon("local", 120) == "claude" and P._siguiente_escalon("
 assert P._escalon_que_cabe("local-plus", 120) == "claude" and P._escalon_que_cabe("local-plus", 39) == "local-plus"
 assert C.max_kb_agente(cfg, "claude") is None and C.max_kb_agente({"agentes": {"x": {"max_kb_archivos": "0"}}}, "x") is None
 assert C.kb_sugerido(32768) == 42 and C.kb_sugerido(None) is None
+# sin claude, a ningún agente activo le caben 120 KB: el plan no vale (nunca se sugiere a local-plus, que tampoco
+# puede) y la tarea no se le da a un local que no puede con ella (Bloqueo sin gastar intentos, no escalado)
+cfg["agentes"]["claude"]["activo"] = False
+grande = [{"titulo": "Grande", "archivos": ["datos/grande.txt"], "agente": "local"},
+          {"titulo": "Pequeña", "archivos": ["docs/a.md"], "agente": "local"}]
+plan, motivo = P._plan_que_cabe(1, grande, raiz)
+assert plan is None and "120 KB" in motivo and "ningún agente" in motivo, (plan, motivo)
+assert grande[0]["agente"] == "local"
+assert P._destino_que_cabe("local", 120) is None and P._destino_que_cabe("local", 10) == "local"
+P.repo = "oscar/demo-app"
+P._tiempos = lambda con, n: {}
+C.actualizar = lambda *a, **k: None
+for ag in ("local", "local-plus"):
+    try:
+        P._comprobar_tamano(None, {"number": 1}, 1, ag, raiz, {"archivos": ["datos/*"]})
+        raise AssertionError(f"'{ag}' recibió una tarea que no le cabe")
+    except C.Bloqueo as e:
+        assert "120 KB" in e.causa and "max_kb_archivos" in e.causa and not e.culpa, e.causa
+assert P._comprobar_tamano(None, {"number": 1}, 1, "local-plus", raiz, {"archivos": ["docs/a.md"]}) == "local-plus"
 PY
 rm -rf "$D187"
 
@@ -2614,6 +2645,38 @@ assert not any(f"de #{n})" in i["title"] for i in s["issues"].values()), "no deb
 p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 assert "Planificación: el plan no es válido" in (f.get("Bloqueo") or "") and "modificó archivos" in f["Bloqueo"], f
+PY
+# #187, por el flujo real: el planificador sugiere a local (max_kb_archivos 40) una subtarea con 120 KB de archivos
+# (datos/grande-187.txt, subido antes) → la hija se crea y se anuncia para otro agente, nunca para local
+cp proyectos/demo/config.json "$S.demo-plan187.bak"
+python3 - <<'PY'
+import json
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c["agentes"]["local"]["max_kb_archivos"] = 40
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+GE=$(python3 equipo.py demo tablero nueva "Grande e" --agente local --prioridad P0 \
+  --objetivo "Tarea grande e. [PLAN:grande]" --archivo "docs/*.md" --archivo README.md --archivo "datos/*" \
+  --archivo "grande/e-1.py" --archivo "grande/e-2.py" --archivo "grande/e-3.py" \
+  --archivo "grande/e-4.py" --archivo "grande/e-5.py" --archivo "grande/e-6.py" \
+  --criterio "las seis piezas existen" --prueba ci --todo | sed -n 's/^#\([0-9]*\) creada.*/\1/p')
+: > "$S.grande-e.log"
+hasta_resultado "$GE" "$S.grande-e.log"
+cp "$S.demo-plan187.bak" proyectos/demo/config.json
+GE="$GE" LOGE="$S.grande-e.log" python3 - <<'PY' && ok "#187: planificar publica la subtarea que no le cabe a local para otro agente" \
+  || { tail -30 "$S.grande-e.log"; mal "#187: planificar sugiere un local para una subtarea que supera su límite"; }
+import json, os, re
+n = os.environ["GE"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
+madre = s["issues"][f"oscar/demo-app#{n}"]
+assert "### Subtareas" in madre["body"], madre["body"]
+hijas = [int(x) for x in re.findall(r"^- #(\d+)", madre["body"].split("### Subtareas", 1)[1], re.M)]
+h1 = s["issues"][f"oscar/demo-app#{hijas[0]}"]
+assert "datos/grande-187.txt" in h1["body"], h1["body"]
+ag = [l.split(":", 1)[1] for l in h1["labels"] if l.startswith("agent:")]
+assert len(ag) == 1 and ag[0] != "local" and f"### Agente\n\n{ag[0]}" in h1["body"], (h1["labels"], h1["body"])
+com = next(c for c in madre["comments"] if "Tarea dividida en" in c)
+assert re.search(rf"1\. #{hijas[0]} .*agente sugerido: `{ag[0]}`", com), com
+assert "subtarea 1: sus archivos suman 120 KB" in open(os.environ["LOGE"]).read()
 PY
 [ ! -e proyectos/demo/repo/escrito-por-el-planificador.txt ] && [ -z "$(ls -d proyectos/demo/worktrees/issue-"$GB"-plan proyectos/demo/worktrees/issue-"$GC"-plan proyectos/demo/worktrees/issue-"$GD"-plan 2>/dev/null)" ] \
   && ok "lo que escribe el planificador se descarta con su worktree" || mal "restos del planificador"

@@ -5026,11 +5026,13 @@ class Procesador:
         limite = max_kb_agente(self.cfg, agente)
         if limite is None or kb <= limite:
             return agente
-        destino = self._escalon_que_cabe(agente, kb) or self._siguiente_escalon(agente, kb)
+        destino = self._destino_que_cabe(agente, kb)
         if not destino or destino == agente:
-            log(f"#{numero}: ⚠ los archivos de la tarea suman {kb:g} KB y '{agente}' admite {limite} KB, pero no hay "
-                "otro agente al que le quepan; sigue con él")
-            return agente
+            # no se le da a quien no puede con ella: se perdería el intento (contexto lleno, tarea olvidada)
+            raise Bloqueo(f"Los archivos de la tarea suman {kb:g} KB y '{agente}' admite {limite} KB "
+                          "(max_kb_archivos); no hay otro agente activo al que le quepan",
+                          "Divide la tarea en piezas con menos archivos, activa un agente con más contexto (o sube "
+                          f"max_kb_archivos de '{agente}' si su contexto lo permite) y ejecuta `reanudar`.")
         nota = (f"Los archivos permitidos de la tarea suman **{kb:g} KB** y `{agente}` admite como mucho **{limite} KB** "
                 f"(`max_kb_archivos`): no le caben en la cabeza (su contexto se llenaría y olvidaría la tarea). Pasa a "
                 f"`{destino}` sin gastar intentos de `{agente}`.")
@@ -5363,13 +5365,15 @@ class Procesador:
                                                   CAUSA_DESBORDE))
                     raise
             self._motor_disponible(numero, agente)
+            # #187: OpenCode puede cortarse así y salir con código 0, con o sin cambios a medias: lo que dejó no es
+            # una entrega (el reintento o el escalado limpian el worktree)
+            desborde = bloqueo_desborde(r)
+            if desborde:
+                desborde.evidencia = f"Log: {logp}"
+                raise desborde
             tiempos = self._tiempos(con, numero)
             if not self._sucio(wt):
                 if not correccion or not self.git.run("diff", "--name-only", commit, "HEAD", cwd=wt):
-                    desborde = bloqueo_desborde(r)  # #187: OpenCode puede cortarse así y salir con código 0
-                    if desborde:
-                        desborde.evidencia = f"Log: {logp}"
-                        raise desborde
                     raise Bloqueo("El agente terminó sin modificar archivos",
                                   "Revisa permisos de escritura y soporte de herramientas del modelo; ejecuta `reanudar`.",
                                   f"Log: {logp}", culpa=True)
@@ -5596,7 +5600,9 @@ class Procesador:
                     plan, motivo = validar_plan(texto_de_agente(self.cfg, planificador, r), datos, activos,
                                                 p["max_subtareas"], autor, p["max_archivos"])
                     if plan:
-                        return self._plan_que_cabe(numero, plan, wt)
+                        plan, motivo = self._plan_que_cabe(numero, plan, wt)
+                    if plan:
+                        return plan
                 log(f"#{numero}: el plan no cuenta: {motivo}" + ("; lo pido otra vez" if intento == 1 else ""))
             raise Bloqueo(f"Planificación: el plan no es válido ({motivo})",
                           f"Revisa el log del planificador ({planificador}) y ejecuta `reanudar {numero}` (se pide otro "
@@ -5606,19 +5612,33 @@ class Procesador:
                 self.git.run("worktree", "remove", "--force", str(wt), comprobar=False)
             shutil.rmtree(wt, ignore_errors=True)
 
-    def _plan_que_cabe(self, numero: int, plan: list[dict], wt: Path) -> list[dict]:
+    def _destino_que_cabe(self, agente: str, kb: float | None) -> str | None:
+        """#187: a quién dar una tarea que no le cabe a `agente`: el primer escalón de la cadena al que le caben sus
+        archivos; si ninguno, el senior o cualquier otro agente activo al que le quepan. Nunca uno que no puede."""
+        destino = self._escalon_que_cabe(agente, kb)
+        if destino:
+            return destino
+        senior = self.cfg["revision"].get("senior")
+        candidatos = ([senior] if senior else []) + agentes_activos(self.cfg["agentes"])
+        return next((x for x in candidatos if x != agente and x in self.cfg["agentes"]
+                     and self.cfg["agentes"][x].get("activo", True) and self._cabe(x, kb)), None)
+
+    def _plan_que_cabe(self, numero: int, plan: list[dict], wt: Path) -> tuple[list[dict] | None, str]:
         """#187: ninguna subtarea se sugiere a un agente al que no le caben sus archivos (`max_kb_archivos`): sube
-        por la cadena de escalado hasta el primero al que le caben (o el senior)."""
+        por la cadena de escalado hasta el primero al que le caben (o el senior u otro activo al que le quepan). Si
+        una subtarea no le cabe a ningún agente activo, el plan no vale: devuelve (None, motivo)."""
         for i, s in enumerate(plan, 1):
             kb = kb_archivos(wt, s["archivos"])
             if self._cabe(s["agente"], kb):
                 continue
-            nuevo = self._escalon_que_cabe(s["agente"], kb) or self._siguiente_escalon(s["agente"], kb)
-            if nuevo and nuevo != s["agente"]:
-                log(f"#{numero}: subtarea {i}: sus archivos suman {kb:g} KB, más de los "
-                    f"{max_kb_agente(self.cfg, s['agente'])} KB de '{s['agente']}'; la sugiero a '{nuevo}'")
-                s["agente"] = nuevo
-        return plan
+            nuevo = self._destino_que_cabe(s["agente"], kb)
+            if not nuevo:
+                return None, (f"los archivos de la subtarea {i} suman {kb:g} KB y no le caben a ningún agente activo "
+                              "(max_kb_archivos); divídela en piezas más pequeñas")
+            log(f"#{numero}: subtarea {i}: sus archivos suman {kb:g} KB, más de los "
+                f"{max_kb_agente(self.cfg, s['agente'])} KB de '{s['agente']}'; la sugiero a '{nuevo}'")
+            s["agente"] = nuevo
+        return plan, ""
 
     def _crear_subtareas(self, con, numero: int, titulo: str, datos: dict) -> list[tuple[int, str]]:
         """Crea (o completa, tras una caída) las hijas del plan guardado: issue con la etiqueta de su agente, tarjeta

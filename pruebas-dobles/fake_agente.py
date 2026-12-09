@@ -119,7 +119,8 @@ if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:
     # Planificador (#68), en solo lectura. La marca [PLAN:…] del objetivo elige el guion: escribe (escribe un archivo
     # la primera vez), invalido (JSON roto la primera vez), escribe2 (escribe SIEMPRE, pero devuelve un plan válido:
     # la escritura invalida la ronda igual y hay Bloqueo tras la repetición), invalido2 (JSON roto siempre),
-    # fuera (pide un archivo fuera de los permitidos). Sin marca: una subtarea por cada dos archivos de código, en
+    # fuera (pide un archivo fuera de los permitidos), grande (#187: la primera subtarea, sugerida a local, lleva
+    # datos/grande-187.txt, de 120 KB). Sin marca: una subtarea por cada dos archivos de código, en
     # orden, con el agente sugerido alternando local y claude.
     import re as _re
     if {"acceptEdits", "--auto", "Read,Edit,Write,Glob,Grep"} & set(a):
@@ -142,7 +143,8 @@ if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:
         sys.exit(0)
     bloque = prompt.split("Archivos permitidos:\n", 1)[1].split("\n\n", 1)[0]
     archivos = [l[2:].strip() for l in bloque.splitlines() if l.startswith("- ")]
-    codigo = [x for x in archivos if not (x.startswith("docs/") or x.endswith(".md") or "ensayo" in x)]
+    codigo = [x for x in archivos if not (x.startswith("docs/") or x.endswith(".md") or "ensayo" in x
+                                          or x.startswith("datos/"))]
     grupos = [codigo[i:i + 2] for i in range(0, len(codigo), 2)]
     subtareas = [{"titulo": f"Parte {k} de la tarea {issue}",
                   "objetivo": f"Crea el archivo docs/parte-{issue}-{k}.md con un título. " + " ".join(
@@ -152,6 +154,9 @@ if "=== PLANIFICACIÓN DE SUBTAREAS" in prompt:
                   "agente": "local" if k % 2 else "claude"} for k, g in enumerate(grupos, 1)]
     if guion == "fuera":
         subtareas[0]["archivos"].append("/etc/passwd")
+    if guion == "grande":  # #187: sugiere a local una subtarea con un archivo de datos de 120 KB
+        subtareas[0]["archivos"].append("datos/grande-187.txt")
+        subtareas[0]["agente"] = "local"
     responder("Divido la tarea en partes pequeñas.\n```json\n"
               + json.dumps({"subtareas": subtareas}, ensure_ascii=False) + "\n```")
     sys.exit(0)
@@ -341,9 +346,12 @@ elif "Crea el archivo docs/" in prompt:
             print(f"Claude AI usage limit reached|{renueva}", file=sys.stderr)
             sys.exit(1)
     # #187: el local (opencode) se desborda como gpt-oss en la #178: llena el contexto y se corta. desborde: sale con
-    # código 1; desborde0: sale con 0 sin tocar archivos (el aviso solo está en la salida).
-    if fallo in ("desborde", "desborde0") and local:
+    # código 1; desborde0: sale con 0 sin tocar archivos (el aviso solo está en la salida); desbordeparcial: deja
+    # un archivo permitido a medias y sale con 0.
+    if fallo in ("desborde", "desborde0", "desbordeparcial") and local:
         Path(os.environ.get("FAKE_AGENTE_LOG", "/dev/null")).open("a").write(f"desborde {fallo}\n")
+        if fallo == "desbordeparcial":
+            Path(ruta).write_text("# A medias (desbordado)\n")
         print("Read diagnosticos.py (offset 1200)\nthe user hasn't asked anything", flush=True)
         print("Error: Response still truncated after two output token limit continuations", file=sys.stderr)
         sys.exit(1 if fallo == "desborde" else 0)
