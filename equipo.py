@@ -9,6 +9,7 @@
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
   python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
+  python3 equipo.py <proyecto> estandares init --perfil PERFIL [--opcion CLAVE=VALOR …]
   python3 equipo.py importar <nombre> --repo owner/repo [--repo owner/otro] [--descripcion "…"]
   python3 equipo.py nuevo <nombre> --repo nombre-repo [--repo otro] --stack python|vacio [--descripcion "…"]
   python3 equipo.py migrar                          Convierte la instalación de un proyecto (v3) en proyectos/ensayo
@@ -692,11 +693,11 @@ def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None 
         git("clone", f"https://github.com/{repo}.git", str(clon), cwd=raiz)
         base = git("symbolic-ref", "--short", "HEAD", cwd=clon)
         destino = clon / DESTINO_ESTANDARES
-        if destino.exists() or destino.is_symlink():
+        for ruta in (*reversed(destino.parents), destino):
+            if ruta.is_symlink():
+                raise RuntimeError(f"{repo}: {ruta} es un enlace simbólico.")
+        if destino.exists():
             raise RuntimeError(f"{repo} ya tiene estándares en {DESTINO_ESTANDARES} ({base}).")
-        # No escribir a través de un enlace que venga del repositorio.
-        if destino.parent.is_symlink():
-            raise RuntimeError(f"{repo}: {DESTINO_ESTANDARES.parent} es un enlace simbólico.")
         abiertas = json.loads(gh("pr", "list", "--repo", repo, "--head", rama, "--state", "open",
                                  "--json", "url") or "[]")
         if abiertas:
@@ -723,9 +724,15 @@ def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None 
         git("add", "--", str(DESTINO_ESTANDARES), *en_raiz, cwd=clon)
         git("commit", "-m", titulo, cwd=clon)
         # Un reintento tras un fallo de gh puede reutilizar la rama si contiene el mismo árbol.
-        remota = git("rev-parse", "--verify", f"refs/remotes/origin/{rama}^{{tree}}", cwd=clon,
+        ref_remota = f"refs/remotes/origin/{rama}"
+        remota = git("rev-parse", "--verify", f"{ref_remota}^{{tree}}", cwd=clon,
                      comprobar=False)
         if not remota or remota != git("rev-parse", "HEAD^{tree}", cwd=clon):
+            if remota and git("merge-base", "HEAD", ref_remota, cwd=clon, comprobar=False) != git(
+                    "rev-parse", ref_remota, cwd=clon):
+                raise RuntimeError(f"{repo}: la rama remota «{rama}» tiene cambios distintos y no hay una PR "
+                                   "abierta. Si ya no necesitas esos cambios, borra la rama remota en GitHub "
+                                   "y vuelve a ejecutar el comando.")
             git("push", "origin", rama, cwd=clon)
         return gh("pr", "create", "--repo", repo, "--head", rama, "--base", base, "--title", titulo,
                   "--body-file", "-",
@@ -768,6 +775,8 @@ def comando_estandares(args: list[str], nombre: str | None = None) -> None:
 
 def crear_proyecto(nombre: str, repos: list[str], crear_repos: bool, stack: str, descripcion: str,
                    log=print) -> dict:
+    if nombre == "estandares":
+        raise ValueError("«estandares» es un nombre reservado para un comando de equipo.py")
     if not NOMBRE_OK.match(nombre):
         raise ValueError("Nombre de proyecto: minúsculas, números y guiones (2-41 caracteres)")
     if (PROYECTOS / nombre / "config.json").exists():
@@ -982,7 +991,8 @@ def main() -> None:
             return
         res = actualizar_equipo()
         sys.exit(0 if res["ok"] else 1)
-    if a[0] == "estandares":
+    if a[0] == "estandares" and (
+            len(a) == 1 or a[1] in ("init", "-h", "--help") or "estandares" not in proyectos()):
         comando_estandares(a[1:])
         return
     if a[0] == "panel":
