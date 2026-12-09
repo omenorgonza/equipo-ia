@@ -3205,10 +3205,32 @@ def texto_fallo_agente(r: subprocess.CompletedProcess) -> str:
     return (r.stdout or "")[-4000:] + (r.stderr or "")[-4000:]
 
 
+_RE_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _ultima_linea(texto: str | None) -> str:
+    for l in reversed(_RE_ANSI.sub("", texto or "").splitlines()):
+        if l.strip():
+            return l.strip()
+    return ""
+
+
 def bloqueo_desborde(r: subprocess.CompletedProcess) -> Bloqueo | None:
     """Bloqueo de desbordamiento (#187) si el final de la salida del agente dice que se quedó sin contexto o sin
     salida (p. ej. OpenCode: «Response still truncated after two output token limit continuations»). Solo se mira
-    el final: un agente que edita este mismo patrón lo imprime a mitad de su trabajo."""
+    el final: un agente que edita este mismo patrón lo imprime a mitad de su trabajo.
+
+    Con código 0 la exigencia es mayor: la última línea de stdout o de stderr tiene que SER el error (empezar por él,
+    con «Error:» delante o sin él). Un resumen de una entrega válida que lo cite («Documenté el error Response still
+    truncated…») no es un desborde y no se descarta."""
+    if r.returncode == 0:
+        linea = next((l for l in (_ultima_linea(r.stderr), _ultima_linea(r.stdout))
+                      if PATRONES_DESBORDE.match(re.sub(r"^error\b[:\s]*", "", l, flags=re.I))), "")
+        if not linea:
+            return None
+        return Bloqueo(f"{CAUSA_DESBORDE} (contexto o salida): {_corto(redactar(linea), 200)}",
+                       "Dale la tarea a un agente con más contexto (o divídela en piezas con menos archivos) y "
+                       "ejecuta `reanudar`.", culpa=True)
     texto = (r.stdout or "")[-1500:] + "\n" + (r.stderr or "")[-1500:]
     m = PATRONES_DESBORDE.search(texto)
     if not m:

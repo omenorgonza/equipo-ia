@@ -1915,6 +1915,14 @@ except C.Bloqueo as e:
     assert C.es_desborde(e), e.causa
 # solo el final de la salida: el patrón citado a mitad de un trabajo largo no cuenta
 assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, msg + "\n" + "ok\n" * 2000, "")) is None
+# código 0: una entrega válida cuyo resumen final CITA el error no es un desborde (no se descarta ni escala)
+cita = "Documenté el error Response still truncated after two output token limit continuations"
+for out, err in ((cita + "\n", ""), ("", cita + "\n"), ("Listo.\n" + cita, "")):
+    assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, out, err)) is None, (out, err)
+# …pero sí lo es si la última línea ES el error, aunque venga con colores ANSI
+assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, "", "\x1b[91mError: \x1b[0m"
+                                                      "Response still truncated after two output token limit "
+                                                      "continuations\n"))
 causa = f"{C.CAUSA_DESBORDE} (contexto o salida): {msg} · 1 intento(s): claude ✗"
 assert D.clasificar(causa) == "desborde", D.clasificar(causa)
 diag = D.diagnosticar(causa, 7, cfg={})
