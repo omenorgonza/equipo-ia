@@ -331,6 +331,8 @@ def api(s, a):
         texto = s["repos"].get(repo, {}).get("readme") or (
             f"# {repo}\n\nProyecto de prueba con una descripción suficientemente larga para el panel.\n\n> Estado: en pruebas.\n")
         return {"content": base64.b64encode(texto.encode()).decode(), "html_url": f"https://github.com/{repo}#readme"}
+    if sub == "issues?state=all&per_page=100":
+        return [{**issue_rest(i), "body": i["body"]} for i in s["issues"].values() if i["repo"] == repo]
     if sub.startswith("dependabot/alerts"):
         if os.environ.get("FAKE_GH_ALERTS_ERROR"):
             print("HTTP 403: Resource not accessible", file=sys.stderr); sys.exit(1)
@@ -528,6 +530,11 @@ elif a[:2] == ["issue", "create"]:
     s["issues"][k] = {"id": iid, "repo": repo, "number": n, "title": opt(a, "--title"), "body": body(a), "state": "OPEN",
                       "labels": opt(a, "--label", True), "assignees": opt(a, "--assignee", True),
                       "author": os.environ.get("FAKE_GH_AUTHOR", LOGIN), "comments": [], "createdAt": ahora(s)}
+    madre = os.environ.get("FAKE_GH_FALLO_CREAR_HIJA")
+    if madre and s["issues"][k]["title"].endswith(f"(2/3 de #{madre})"):
+        save(s)
+        print("Fallo simulado tras crear la segunda hija", file=sys.stderr)
+        sys.exit(1)
     texto = f"https://github.com/{repo}/issues/{n}"
 elif a[:2] == ["issue", "list"]:
     repo, lab, st = repo_de(a), opt(a, "--label"), (opt(a, "--state") or "open").upper()

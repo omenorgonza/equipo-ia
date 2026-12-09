@@ -281,7 +281,8 @@ def normalizar_criterio(valor) -> str:
 
 # Tareas grandes (#68): con más de `max_archivos` archivos de código (sin README, docs ni ensayos) una tarjeta de To Do
 # no arranca; pasa por el paso `planificar` y se divide en subtareas pequeñas en Planning. false: comportamiento anterior.
-PLANIFICACION_DEFECTO = {"activa": True, "max_archivos": 5, "max_subtareas": 6, "planificador": ""}
+PLANIFICACION_DEFECTO = {"activa": True, "autorizar_hijas": True, "max_archivos": 5,
+                        "max_subtareas": 6, "planificador": ""}
 
 
 def _entero(valor, defecto: int, minimo: int, maximo: int, clave: str) -> int:
@@ -303,6 +304,8 @@ def normalizar_planificacion(valor) -> dict:
     if valor is not None and not isinstance(valor, dict):
         log(f"⚠ planificacion: debe ser un objeto ({valor!r}); uso los valores por defecto")
     return {"activa": normalizar_bool(p.get("activa", AUSENTE), True, "planificacion.activa"),
+            "autorizar_hijas": normalizar_bool(p.get("autorizar_hijas", AUSENTE),
+                                               PLANIFICACION_DEFECTO["autorizar_hijas"], "planificacion.autorizar_hijas"),
             "max_archivos": _entero(p.get("max_archivos", PLANIFICACION_DEFECTO["max_archivos"]), 5, 1, 100,
                                     "planificacion.max_archivos"),
             "max_subtareas": _entero(p.get("max_subtareas", PLANIFICACION_DEFECTO["max_subtareas"]), 6, 2, 12,
@@ -5248,7 +5251,7 @@ class Procesador:
                 raise Bloqueo(f"Dependencias pendientes: {', '.join(p if isinstance(p, str) else '#'+str(p) for p in pend)}",
                               "Cuando estén en review o cerradas, vuelve a poner ready o ejecuta `reanudar`.")
 
-        # 0. planificar (#68): una tarea grande no arranca; se divide en subtareas pequeñas en Planning
+        # 0. planificar (#68): una tarea grande se divide y cede su turno a las subtareas
         # (con un plan ya en el registro, p. ej. tras una caída a mitad de crear las hijas, se termina el mismo plan)
         plan_previo = bool((json.loads(f["tiempos"] or "{}").get("plan") or {}).get("subtareas"))
         if not paso_hecho(f, "worktree") and not f["pr_numero"] \
@@ -5543,9 +5546,7 @@ class Procesador:
 
     # ---- planificar: tareas grandes en subtareas (#68)
     def planificar(self, con, numero: int, titulo: str, datos: dict, autor: str) -> str:
-        """Pide el plan (si aún no está en el registro), crea las hijas en Planning encadenadas y marca la madre.
-        Cada hija creada se anota en el registro en cuanto existe: tras una caída, `reanudar` sigue donde iba sin
-        duplicar issues."""
+        """Crea las hijas encadenadas del plan guardado y devuelve la madre a Planning."""
         t = self._tiempos(con, numero)
         if not (t.get("plan") or {}).get("subtareas"):
             plan = self._pedir_plan(con, numero, titulo, datos, autor)
@@ -5553,7 +5554,7 @@ class Procesador:
             t["plan"] = {"subtareas": plan, "creadas": []}
             actualizar(con, self.repo, numero, tiempos=json.dumps(t))
         self._paso(numero, "planificar", 300)
-        hijas = self._crear_subtareas(con, numero, titulo, datos)
+        hijas, destinos = self._crear_subtareas(con, numero, titulo, datos)
         issue = self.gh.issue(numero)
         cuerpo = con_seccion_subtareas(issue.get("body") or "", hijas)
         if cuerpo != (issue.get("body") or "").replace("\r\n", "\n"):
@@ -5562,14 +5563,16 @@ class Procesador:
         if not t["plan"].get("comentada"):
             plan = t["plan"]["subtareas"]
             self.gh.comentar(numero, (
-                f"🧩 **Tarea dividida en {len(hijas)} subtareas** (paso «planificar»). Están en **Planning**, "
-                "encadenadas: cada una depende de la anterior. Revísalas y pásalas a To Do cuando quieras; esta "
-                "tarjeta se cerrará sola al cerrarse la última.\n\n"
-                + "\n".join(f"{i}. #{n} {publicable(s)} · agente sugerido: `{plan[i - 1]['agente']}`"
+                f"🧩 **Tarea dividida en {len(hijas)} subtareas** (paso «planificar»). La madre vuelve a **Planning** "
+                "y se cerrará cuando se cierren todas las hijas. Cada hija depende de la anterior.\n\n"
+                + "\n".join(f"{i}. #{n} {publicable(s)} · agente sugerido: `{plan[i - 1]['agente']}` · {destinos[n]}"
                             for i, (n, s) in enumerate(hijas, 1))
                 + "\n\nPara hacerla entera sin dividir: etiqueta `sin-dividir`."))
             t["plan"]["comentada"] = True
             actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+        madre = self.cola._item(numero)
+        if madre and madre["estado"] != T.PLANNING:
+            self.cola.t.mover(madre["item_id"], T.PLANNING)
         actualizar(con, self.repo, numero, estado="dividida", pid=0)
         log(f"#{numero}: 🧩 dividida en {len(hijas)} subtareas: {', '.join(f'#{n}' for n, _ in hijas)}")
         return "dividida"
@@ -5662,9 +5665,9 @@ class Procesador:
             s["agente"] = nuevo
         return plan, ""
 
-    def _crear_subtareas(self, con, numero: int, titulo: str, datos: dict) -> list[tuple[int, str]]:
+    def _crear_subtareas(self, con, numero: int, titulo: str, datos: dict) -> tuple[list[tuple[int, str]], dict[int, str]]:
         """Crea (o completa, tras una caída) las hijas del plan guardado: issue con la etiqueta de su agente, tarjeta
-        en Planning con la prioridad de la madre y dependencia de la hija anterior. Devuelve [(número, título)]."""
+        con la prioridad de la madre y dependencia de la hija anterior. Devuelve las hijas y sus destinos."""
         t = self._tiempos(con, numero)
         plan, creadas = t["plan"]["subtareas"], [tuple(x) for x in t["plan"].get("creadas") or []]
         base = datos["rama_base"] or self.git.rama_por_defecto()
@@ -5673,32 +5676,65 @@ class Procesador:
             if i <= len(creadas):
                 continue
             dep = creadas[-1][0] if creadas else None
-            etiqueta = self.cfg["agentes"][s["agente"]]["etiqueta"]
-            n = self.gh.crear_issue(_corto(f"{s['titulo']} ({i}/{len(plan)} de #{numero})", 200), etiqueta,
-                                    cuerpo_subtarea(numero, titulo, datos, base, i, len(plan), s, dep))
-            creadas.append((n, s["titulo"]))
-            t = self._tiempos(con, numero)
-            t["plan"]["creadas"] = [list(x) for x in creadas]
-            actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+            etiqueta = self.cfg["agentes"].get(s["agente"], {}).get("etiqueta", "")
+            titulo_hija = _corto(f"{s['titulo']} ({i}/{len(plan)} de #{numero})", 200)
+            cuerpo = cuerpo_subtarea(numero, titulo, datos, base, i, len(plan), s, dep)
+            n = None
+            creando = t["plan"].get("creando") or {}
+            if creando.get("indice") == i:
+                # GitHub pudo crear la issue antes de que recibiéramos o guardáramos su número.
+                cuerpo = creando["cuerpo"]
+                issues = _paginas_json(self.gh.run("api", f"repos/{self.repo}/issues?state=all&per_page=100",
+                                                   "--paginate"))
+                n = next((h["number"] for h in issues if "pull_request" not in h
+                          and h["title"] == titulo_hija and (h.get("body") or "").rstrip() == cuerpo.rstrip()), None)
+            else:
+                t["plan"]["creando"] = {"indice": i, "cuerpo": cuerpo}
+                actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+            if n is None:
+                n = self.gh.crear_issue(titulo_hija, etiqueta, cuerpo)
             for e in extra:
                 self.gh.run("issue", "edit", str(n), "--repo", self.repo, "--add-label", e, comprobar=False)
+            creadas.append((n, s["titulo"]))
+            t["plan"]["creadas"] = [list(x) for x in creadas]
+            t["plan"].pop("creando", None)
+            actualizar(con, self.repo, numero, tiempos=json.dumps(t))
             log(f"#{numero}: subtarea {i}/{len(plan)} creada: #{n} {s['titulo']} ({s['agente']})")
         tab = self.cola.t
-        items = tab.items()
-        madre = next((it for it in items if it["repo"].lower() == self.repo.lower() and it["numero"] == numero), None)
-        en_tablero = {it["numero"] for it in items if it["repo"].lower() == self.repo.lower()}
-        for n, _s in creadas:
-            if n in en_tablero:
+        items = {it["numero"]: it for it in tab.items() if it["repo"].lower() == self.repo.lower()}
+        prioridad = items.get(numero, {}).get("prioridad")
+        activos = set(agentes_activos(self.cfg["agentes"]))
+        autorizar = self.cfg["planificacion"].get("autorizar_hijas", PLANIFICACION_DEFECTO["autorizar_hijas"])
+        destinos = {}
+        for (n, _titulo), s in zip(creadas, plan):
+            tarjeta = items.get(n, {})
+            estado = tarjeta.get("estado")
+            if estado in (T.DOING, T.REVIEW, T.DONE, T.PRO) or tarjeta.get("abierta") is False:
+                destinos[n] = f"**{estado}**" if tarjeta["abierta"] else "cerrada"
                 continue
-            nodo = json.loads(self.gh.run("issue", "view", str(n), "--repo", self.repo, "--json", "id"))["id"]
-            item = tab.anadir(nodo)
-            tab.mover(item, T.PLANNING)
-            if madre and madre.get("prioridad"):
+            agente = s["agente"]
+            activo = agente in activos
+            destino = T.TODO if autorizar and activo else T.PLANNING
+            destinos[n] = f"**{destino}**"
+            if not activo:
+                motivo = f"La subtarea queda en **Planning** porque el agente `{agente}` no está activo."
+                destinos[n] += f" · agente `{agente}` inactivo"
+                if not any(c["cuerpo"] == motivo for c in self.gh.comentarios(n)):
+                    self.gh.comentar(n, motivo)
+            elif not autorizar:
+                destinos[n] += " · autorización automática desactivada"
+            item = tarjeta.get("item_id")
+            if not item:
+                nodo = json.loads(self.gh.run("issue", "view", str(n), "--repo", self.repo, "--json", "id"))["id"]
+                item = tab.anadir(nodo)
+            if prioridad and tarjeta.get("prioridad") != prioridad:
                 try:
-                    tab.poner_opcion(item, T.CAMPO_PRIORIDAD, madre["prioridad"])
+                    tab.poner_opcion(item, T.CAMPO_PRIORIDAD, prioridad)
                 except T.ErrorTablero as e:
                     log(f"#{n}: no pude copiar la prioridad de #{numero} ({_corto(str(e), 160)})")
-        return creadas
+            if estado != destino:
+                tab.mover(item, destino)
+        return creadas, destinos
 
     def cerrar_madres(self, con, resumen: dict) -> None:
         """Madres divididas (#68) cuyas hijas tienen todas la issue cerrada: a Done y cerradas, con un
@@ -7388,7 +7424,9 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             proc.motivo_sin_cuota(n, parado, f)
             continue
         datos_i = dict(parsear_issue(issue.get("body", "")), etiquetas=sorted(etq))
-        if datos_i["subtareas"] and not (f and f["estado"] == "en_curso"):
+        plan_pendiente = bool(cola.nombre == "tablero" and f and f["estado"] in ("en_curso", "pendiente")
+                              and (json.loads(f["tiempos"] or "{}").get("plan") or {}).get("subtareas"))
+        if datos_i["subtareas"] and not plan_pendiente:
             # #68: madre ya dividida que alguien ha devuelto a To Do: la hacen sus subtareas, no un agente
             resumen.setdefault("madre_dividida", []).append(n)
             continue
@@ -7398,7 +7436,8 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
                 resumen.setdefault("esperando_dependencias", []).append(n)
                 continue
         # #68: una tarea que solo se va a planificar no escribe código: ni espera por solapes ni ocupa archivos
-        solo_planificar = not (f and paso_hecho(f, "worktree")) and toca_planificar(cfg, datos_i, cola.nombre)
+        solo_planificar = plan_pendiente or (
+            not (f and paso_hecho(f, "worktree")) and toca_planificar(cfg, datos_i, cola.nombre))
         if respetar and not solo_planificar:
             archivos = parsear_issue(issue.get("body", ""))["archivos"]
             empezada = huerfana or (f is not None and f["estado"] != "revision" and paso_hecho(f, "agente"))
@@ -7442,7 +7481,10 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             actualizar(con, cfg["repo"], n, tiempos=json.dumps(t))
         # Reserva hecha: comprobar de nuevo la elegibilidad y mover a Doing ANTES de invocar al agente.
         try:
-            confirmado = cola.a_doing(n, agente_de_etiquetas(cfg, etq))
+            madre = cola._item(n) if huerfana and plan_pendiente and datos_i["subtareas"] else None
+            # Si cayó después de mover la madre a Planning, solo falta finalizar su división.
+            confirmado = (madre and madre["estado"] == T.PLANNING
+                          or cola.a_doing(n, agente_de_etiquetas(cfg, etq)))
         except Exception as e:  # noqa: BLE001
             log(f"#{n}: error moviendo a Doing: {e}")
             confirmado = False
