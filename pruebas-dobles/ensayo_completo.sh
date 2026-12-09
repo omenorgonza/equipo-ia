@@ -2652,7 +2652,7 @@ cp proyectos/demo/config.json "$S.demo-plan187.bak"
 python3 - <<'PY'
 import json
 ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
-c["agentes"]["local"]["max_kb_archivos"] = 40
+c.setdefault("agentes", {}).setdefault("local", {})["max_kb_archivos"] = 40   # el demo puede no traer «agentes» aquí
 json.dump(c, open(ruta, "w"), indent=2)
 PY
 GE=$(python3 equipo.py demo tablero nueva "Grande e" --agente local --prioridad P0 \
