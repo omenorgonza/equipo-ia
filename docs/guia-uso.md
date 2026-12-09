@@ -141,7 +141,9 @@ agotada a mitad y nada que pueda hacer el junior. Por eso, antes de trabajarla, 
 pequeñas** (paso `planificar`).
 
 **Cuándo.** Una tarjeta de To Do con **más de 5 archivos de código** en «Archivos permitidos» (README, `docs/` y
-ensayos no cuentan) no arranca: pasa a Doing y el planificador la divide. Las pequeñas van directas, como siempre.
+ensayos no cuentan) no arranca: pasa a Doing y el planificador la divide. Las hijas se encolan solas en To Do
+(salvo si `planificacion.autorizar_hijas` es `false` o si su agente está inactivo, que quedan en Planning con el motivo)
+y la madre vuelve a Planning con «🧩 dividida x/N».
 Para hacer una grande entera, ponle la etiqueta **`sin-dividir`**.
 
 **Qué hace el planificador.** Por defecto es el senior (`revision.senior`). Lee el código en modo **solo
@@ -158,9 +160,10 @@ segunda, la tarjeta queda en **Bloqueo** sin subtareas: `reanudar` pide otro pla
 - Las subtareas aparecen en **Planning**, con la prioridad de la madre, su etiqueta de agente y la sección
   «Tarea madre». Van **encadenadas**: cada una depende de la anterior (sección «Dependencias»), así que «¿Qué hago
   ahora?» te propone pasarlas a To Do en orden. Revísalas antes: puedes cambiar el agente o el texto.
-- La madre se queda en Doing con la sección «Subtareas» y un comentario con la lista. Su campo Siguiente dice
+- La madre vuelve a **Planning** con la sección «Subtareas» y un comentario con la lista. Su campo Siguiente dice
   `🧩 dividida en N subtareas · x/N hechas`, y el panel muestra `🧩 x/N subtareas` (cada hija, `↳ de #N`).
-- La madre no abre PR ni ocupa archivos en la cola de solapes: los ocupan sus subtareas.
+- La madre no cuenta como en curso ni frena la actualización automática: los archivos los ocupan sus subtareas.
+- Una madre que estaba en Doing pasa a Planning al arrancar la primera hija.
 - **Al cerrarse la issue de la última subtarea**, el coordinador mueve la madre a **Done** y la cierra con un
   comentario. Una hija movida a Done con la issue aún abierta no cuenta como hecha.
 
