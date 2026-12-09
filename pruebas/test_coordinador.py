@@ -99,10 +99,13 @@ class Redactar(unittest.TestCase):
         texto = ("ghp_abcdefghijklmnop sk-ant-abcd1234xyz Authorization: Bearer abcdefgh12345 "
                  "api_key=secreto123")
         r = C.redactar(texto)
-        for secreto in ("ghp_abcdefghijklmnop", "abcd1234xyz", "abcdefgh12345", "secreto123"):
-            self.assertNotIn(secreto, r)
-        self.assertIn("ghp_ab…", r)
+        # Ningún secreto completo sobrevive (se comprueba la cola, que nunca se conserva).
+        for cola in ("cdefghijklmnop", "1234xyz", "abcdefgh12345", "secreto123"):
+            self.assertNotIn(cola, r)
+        # Se conservan solo prefijos cortos para reconocer el tipo de credencial.
+        self.assertRegex(r, r"ghp_ab(?![A-Za-z0-9])")
         self.assertIn("Bearer ***", r)
+        self.assertIn("api_key=***", r)
 
 
 class KbSugerido(unittest.TestCase):

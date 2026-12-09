@@ -26,7 +26,7 @@
       "bin": [
         "claude"
       ],
-      "_args": "La última entrada de --allowedTools deja al autor ejecutar SOLO las pruebas unitarias rápidas (`python3 -m unittest discover -s pruebas -q`, en segundos y sin red) antes de entregar; ninguna otra orden de Bash. Quítala si el proyecto no tiene carpeta pruebas/. El revisor no la hereda: siempre trabaja en solo lectura.",
+      "_args": "Permiso opcional para las pruebas unitarias (desactivado por defecto): añade \"Bash(python3 -m unittest discover -s pruebas -q)\" como última entrada de --allowedTools para que el autor las ejecute antes de entregar. OJO: esa orden ejecuta Python que el propio autor puede editar, con los permisos del proceso del coordinador (puede escribir fuera del worktree o usar la red). Actívalo solo si el agente corre aislado (contenedor, usuario sin permisos fuera del worktree, sin red). Sin el permiso, la CI ejecuta igualmente el job `unitarias`. El revisor nunca lo hereda: trabaja en solo lectura.",
       "args": [
         "-p",
         "--output-format",
@@ -34,8 +34,7 @@
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Edit,Write,Glob,Grep",
-        "Bash(python3 -m unittest discover -s pruebas -q)"
+        "Read,Edit,Write,Glob,Grep"
       ]
     },
     "local": {

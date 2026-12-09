@@ -52,11 +52,14 @@ python3 -m unittest discover -s pruebas -p 'test_diagnosticos.py' -q   # un mód
 
 - **En la CI**: el job `unitarias` de `ci-equipo.yml` corre en paralelo al job `ensayos`, así que un fallo
   sencillo se ve en segundos y no al cabo de 15 minutos.
-- **Los agentes**: el prompt del autor les pide ejecutar esa orden antes de entregar si el proyecto tiene
-  `pruebas/`, y corregir lo que falle. A Claude se le da permiso solo para esa orden exacta (la última entrada de
-  `--allowedTools` en `config.example.json → agentes.claude.args`, explicada en `_args`); Codex
-  (`--sandbox workspace-write`) y OpenCode (`--auto`) ya pueden ejecutarla dentro de su worktree. El revisor sigue
-  en solo lectura.
+- **Los agentes**: el prompt del autor les pide ejecutar esa orden al final si el proyecto tiene `pruebas/` y
+  tienen permiso, y corregir lo que falle. A Claude **no** se le da por defecto: el permiso
+  `Bash(python3 -m unittest discover -s pruebas -q)` es opcional y está documentado en
+  `config.example.json → agentes.claude._args`. Ojo: esa orden ejecuta Python que el propio autor puede editar,
+  con los permisos del proceso, así que puede escribir fuera del worktree o usar la red; actívalo solo si el agente
+  corre aislado (contenedor o usuario sin permisos fuera del worktree y sin red). Sin el permiso, el job
+  `unitarias` de la CI hace la misma comprobación. Codex (`--sandbox workspace-write`) la ejecuta dentro de su
+  sandbox. El revisor sigue en solo lectura.
 - **Al añadir código**: si una función es pura (no llama a `gh`, git ni la red), añade su prueba en el archivo del
   módulo. Lo que necesita el GitHub simulado sigue en el ensayo completo.
 
