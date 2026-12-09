@@ -39,6 +39,30 @@ directo), palabras de normativa, **enlaces de la documentación** (`README.md` y
 que existen, título y enlace al índice en cada página) y compilación. Termina con `RESULTADO: todo en verde` o
 con el número de fallos.
 
+## Pruebas unitarias rápidas (check «unitarias»)
+
+`pruebas/` tiene una prueba por módulo (`test_coordinador.py`, `test_diagnosticos.py`, `test_tablero_lib.py`,
+`test_tamanos.py`) y `test_sintaxis.py`, que compila todos los `.py`. Solo prueban funciones puras: sin red, sin
+`gh`, sin `config.json` y sin escribir en el repositorio. Tardan segundos (el criterio es menos de 30 s).
+
+```bash
+python3 -m unittest discover -s pruebas -q             # todas
+python3 -m unittest discover -s pruebas -p 'test_diagnosticos.py' -q   # un módulo
+```
+
+- **En la CI**: el job `unitarias` de `ci-equipo.yml` corre en paralelo al job `ensayos`, así que un fallo
+  sencillo se ve en segundos y no al cabo de 15 minutos.
+- **Los agentes**: el prompt del autor les pide ejecutar esa orden al final si el proyecto tiene `pruebas/` y
+  tienen permiso, y corregir lo que falle. A Claude **no** se le da por defecto: el permiso
+  `Bash(python3 -m unittest discover -s pruebas -q)` es opcional y está documentado en
+  `config.example.json → agentes.claude._args`. Ojo: esa orden ejecuta Python que el propio autor puede editar,
+  con los permisos del proceso, así que puede escribir fuera del worktree o usar la red; actívalo solo si el agente
+  corre aislado (contenedor o usuario sin permisos fuera del worktree y sin red). Sin el permiso, el job
+  `unitarias` de la CI hace la misma comprobación. Codex (`--sandbox workspace-write`) la ejecuta dentro de su
+  sandbox. El revisor sigue en solo lectura.
+- **Al añadir código**: si una función es pura (no llama a `gh`, git ni la red), añade su prueba en el archivo del
+  módulo. Lo que necesita el GitHub simulado sigue en el ensayo completo.
+
 ## Pruebas dobles: probar el coordinador sin red
 
 `pruebas-dobles/` contiene `gh`, agentes y Ollama falsos (`fake_gh.py`, `fake_agente.py`, `fake_ollama.py`) y
