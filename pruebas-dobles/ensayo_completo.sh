@@ -2862,12 +2862,54 @@ e = P.estado_proyecto("demo", forzar=True)
 t = next(t for ts in e["tarjetas"].values() for t in ts if t["numero"] == n)
 assert t["subtareas"]["hechas"] == 2, t
 PY
+# #194: una madre dividida en Doing (versiones anteriores la dejaban ahí) no cuenta como en curso para la
+# actualización automática y, al arrancar el coordinador, pasa a Planning (con su línea en el log)
+GA="$GA" python3 - <<'PY' && ok "#194: la madre en Doing no cuenta como en curso (doing_tablero, tareas_en_curso_lab)" || mal "#194: la madre dividida cuenta como en curso"
+import json, os, re, sqlite3
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+n = int(os.environ["GA"]); st = os.environ["FAKE_GH_STATE"]
+def fijar(k, estado):
+    s = json.load(open(st))
+    p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
+    f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{k}")
+    antes = f.get("Estado"); f["Estado"] = estado; json.dump(s, open(st, "w"), indent=1)
+    return antes
+s = json.load(open(st))
+hijas = [int(x) for x in re.findall(r"^- #(\d+)", s["issues"][f"oscar/demo-app#{n}"]["body"].split("### Subtareas", 1)[1], re.M)]
+assert s["issues"][f"oscar/demo-app#{hijas[2]}"]["state"] == "OPEN"
+assert fijar(n, "Doing") == "Planning"          # la madre, en Doing como en versiones anteriores (se queda así)
+antes_h = fijar(hijas[2], "Doing")               # una hija abierta en Doing: esa sí cuenta
+try:
+    doing = C.doing_tablero(C.cargar_config())
+    assert f"demo #{hijas[2]}" in doing and f"demo #{n}" not in doing, doing
+finally:
+    fijar(hijas[2], antes_h)
+doing = C.doing_tablero(C.cargar_config())
+assert f"demo #{n}" not in doing and f"demo #{hijas[2]}" not in doing, doing   # hueco para actualizar
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+assert con.execute("SELECT estado FROM tareas WHERE repo=? AND issue=?", ("oscar/demo-app", n)).fetchone()[0] == "dividida"
+con.close()
+assert not any(t.startswith("demo ") and t.endswith(f"#{n}") for t in C.tareas_en_curso_lab()), C.tareas_en_curso_lab()
+PY
+python3 equipo.py demo una-vez > "$S.grande-madre-doing.log" 2>&1 || true
+GA="$GA" LOGM="$S.grande-madre-doing.log" python3 - "$(resumen_de "$S.grande-madre-doing.log")" <<'PY' \
+  && ok "#194: al arrancar, la madre dividida en Doing pasa a Planning y se anota en el log" || { tail -20 "$S.grande-madre-doing.log"; mal "#194: madre en Doing al arrancar"; }
+import json, os, sys
+n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
+assert json.loads(sys.argv[1]).get("madres_a_planning") == [n], sys.argv[1]
+assert f"#{n}: tarea madre dividida en Doing; pasa a Planning" in open(os.environ["LOGM"], encoding="utf-8").read()
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
+assert next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}").get("Estado") == "Planning"
+assert s["issues"][f"oscar/demo-app#{n}"]["state"] == "OPEN"
+PY
 cerrar_hijas "$GA" 3
 python3 equipo.py demo una-vez > "$S.grande-cierre2.log" 2>&1 || true
-GA="$GA" python3 - "$(resumen_de "$S.grande-cierre2.log")" <<'PY' && ok "al cerrarse la última hija, la madre se cierra y pasa a Done" || { tail -20 "$S.grande-cierre2.log"; mal "cierre de la madre"; }
+GA="$GA" python3 - "$(resumen_de "$S.grande-cierre2.log")" <<'PY' && ok "con la madre en Planning, al cerrarse la última hija se cierra y pasa a Done (sin madres en Doing no se toca nada al arrancar)" || { tail -20 "$S.grande-cierre2.log"; mal "cierre de la madre"; }
 import json, os, sys
 n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
 assert n in json.loads(sys.argv[1]).get("madres_cerradas", []), sys.argv[1]
+assert "madres_a_planning" not in json.loads(sys.argv[1]), sys.argv[1]   # la madre ya estaba en Planning
 m = s["issues"][f"oscar/demo-app#{n}"]
 assert m["state"] == "CLOSED" and any("subtareas están cerradas" in c for c in m["comments"]), m
 p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
@@ -3764,8 +3806,25 @@ try:
     assert C.revisar_actualizacion(cfg_a) is None
     assert "tablero de b sin leer" in C.PAUSA_ACTUALIZACION and head() == r1, C.PAUSA_ACTUALIZACION
     (pb / "config.json").write_text(json.dumps({"tablero": tablero_b}))
-    tb.mover(it_na["item_id"], T.BACKLOG)
-    assert C.revisar_actualizacion(cfg_a) == "reiniciar" and head() == r2, C.PAUSA_ACTUALIZACION
+    # d) #194: esa misma tarjeta, abierta en Doing, pasa a ser una madre dividida (con su registro «dividida»):
+    # no cuenta como en curso y la actualización automática encuentra el hueco y se aplica
+    st_gh = os.environ["FAKE_GH_STATE"]; clave_na = f"{cfg_t['repo']}#{NA}"
+    s_gh = json.load(open(st_gh)); cuerpo_na = s_gh["issues"][clave_na]["body"]
+    s_gh["issues"][clave_na]["body"] = cuerpo_na + "\n\n### Subtareas\n\n- #900001 parte 1\n- #900002 parte 2\n"
+    json.dump(s_gh, open(st_gh, "w"), indent=1)
+    (pb / "estado").mkdir()
+    reg = sqlite3.connect(pb / "estado" / "registro.db")
+    reg.execute("CREATE TABLE tareas(repo TEXT, issue INTEGER, estado TEXT, pid INTEGER)")
+    reg.execute("INSERT INTO tareas VALUES (?, ?, 'dividida', NULL)", (cfg_t["repo"], NA)); reg.commit(); reg.close()
+    try:
+        na_doing = next(it for it in tb.items() if it["numero"] == NA)
+        assert na_doing["estado"] == T.DOING and na_doing["abierta"] and T.es_madre(na_doing), na_doing
+        assert C.revisar_actualizacion(cfg_a) == "reiniciar" and head() == r2, C.PAUSA_ACTUALIZACION
+        assert f"#{NA}" not in C.PAUSA_ACTUALIZACION, C.PAUSA_ACTUALIZACION
+    finally:
+        s_gh = json.load(open(st_gh)); s_gh["issues"][clave_na]["body"] = cuerpo_na
+        json.dump(s_gh, open(st_gh, "w"), indent=1)
+        tb.mover(it_na["item_id"], T.BACKLOG)
     shutil.rmtree(pa)
     shutil.rmtree(pb)
     (lab / "equipo.json").unlink()
