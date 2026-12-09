@@ -157,9 +157,10 @@ segunda, la tarjeta queda en **Bloqueo** sin subtareas: `reanudar` pide otro pla
 
 **Qué ves en el tablero.**
 
-- Las subtareas aparecen en **Planning**, con la prioridad de la madre, su etiqueta de agente y la sección
-  «Tarea madre». Van **encadenadas**: cada una depende de la anterior (sección «Dependencias»), así que «¿Qué hago
-  ahora?» te propone pasarlas a To Do en orden. Revísalas antes: puedes cambiar el agente o el texto.
+- Las subtareas se encolan en **To Do** (con la prioridad de la madre, su etiqueta de agente y la sección
+  «Tarea madre»). Van **encadenadas**: cada una depende de la anterior (sección «Dependencias»), así que «¿Qué hago
+  ahora?» te propone las acciones siguientes. La primera subtarea arranca sola; las demás esperan a que se integre
+  la anterior. Revísalas antes: puedes cambiar el agente o el texto.
 - La madre vuelve a **Planning** con la sección «Subtareas» y un comentario con la lista. Su campo Siguiente dice
   `🧩 dividida en N subtareas · x/N hechas`, y el panel muestra `🧩 x/N subtareas` (cada hija, `↳ de #N`).
 - La madre no cuenta como en curso ni frena la actualización automática: los archivos los ocupan sus subtareas.
