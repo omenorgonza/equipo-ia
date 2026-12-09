@@ -26,6 +26,7 @@
       "bin": [
         "claude"
       ],
+      "_args": "La última entrada de --allowedTools deja al autor ejecutar SOLO las pruebas unitarias rápidas (`python3 -m unittest discover -s pruebas -q`, en segundos y sin red) antes de entregar; ninguna otra orden de Bash. Quítala si el proyecto no tiene carpeta pruebas/. El revisor no la hereda: siempre trabaja en solo lectura.",
       "args": [
         "-p",
         "--output-format",
@@ -33,7 +34,8 @@
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Edit,Write,Glob,Grep"
+        "Read,Edit,Write,Glob,Grep",
+        "Bash(python3 -m unittest discover -s pruebas -q)"
       ]
     },
     "local": {

@@ -7,6 +7,18 @@ on:
 permissions:
   contents: read
 jobs:
+  # Pruebas unitarias rápidas por módulo (segundos): corren en paralelo al ensayo y avisan antes de que termine.
+  # Es la misma orden que ejecutan los agentes antes de entregar.
+  unitarias:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Pruebas unitarias (pruebas/)
+        run: python3 -m unittest discover -s pruebas -q
   ensayos:
     runs-on: ubuntu-latest
     timeout-minutes: 20
