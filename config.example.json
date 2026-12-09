@@ -122,6 +122,7 @@
   },
   "planificacion": {
     "activa": true,
+    "autorizar_hijas": true,
     "max_archivos": 5,
     "max_subtareas": 6,
     "planificador": ""
