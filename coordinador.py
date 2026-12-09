@@ -132,6 +132,13 @@ ENV_PREFIJOS_PROHIBIDOS = (
 
 PATRONES_CUOTA = re.compile(r"usage.?limit|rate.?limit|quota|limit reached|out of credits|credit balance|\b429\b", re.I)
 PATRONES_RED = re.compile(r"ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network error|connection reset|temporarily unavailable|\b50[234]\b", re.I)
+# #187: el agente se ha quedado sin espacio (contexto lleno o respuesta cortada por el límite de salida). Repetir con el
+# mismo agente no ayuda: la tarea escala al siguiente de la cadena.
+PATRONES_DESBORDE = re.compile(
+    r"Response still truncated|output token limit|max(?:imum)?[ _]output[ _]tokens? (?:reached|exceeded)"
+    r"|context[ _](?:length|window)[ _](?:exceeded|is full)|maximum context length|context_length_exceeded"
+    r"|exceeds? the (?:model'?s? )?context|prompt is too long", re.I)
+CAUSA_DESBORDE = "Agente desbordado"
 PATRONES_PERMISO = re.compile(r"permission denied|not permitted|denied by|requires approval|permission to (write|edit)", re.I)
 
 _print_lock = threading.Lock()
@@ -2572,6 +2579,46 @@ def consejo_contexto(modelo: str, minimo: int, agente: str = "local") -> str:
             f"    y después: python3 coordinador.py configurar-local {opcion}--modelo {base}-32k:latest")
 
 
+# ---- tareas que caben en la cabeza de un agente (#187)
+def max_kb_agente(cfg: dict, agente: str) -> int | None:
+    """`agentes.<x>.max_kb_archivos`: lo que pueden sumar los archivos permitidos de una tarea para dársela a ese
+    agente. Sin valor (o con uno no válido o ≤ 0), sin límite."""
+    v = ((cfg.get("agentes") or {}).get(agente) or {}).get("max_kb_archivos")
+    if isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def kb_sugerido(ctx: int | None) -> int | None:
+    """Tope orientativo de `max_kb_archivos` para un contexto de `ctx` tokens: ~4 bytes por token y, de todo el
+    contexto, un tercio para los archivos (el resto es el prompt, las herramientas, el razonamiento y la respuesta).
+    32k tokens → ~40 KB."""
+    return max(4, int(ctx * 4 / 1024 / 3)) if ctx else None
+
+
+def kb_archivos(raiz: Path, patrones: list[str]) -> float:
+    """KB que suman los archivos versionados de `raiz` que encajan con los patrones (mismas reglas que la
+    comprobación de alcance). Si git no responde, 0: no se escala por una medida que no se pudo hacer."""
+    try:
+        r = subprocess.run(["git", "ls-files", "-z"], cwd=str(raiz), capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    if r.returncode != 0:
+        return 0.0
+    total = 0
+    for ruta in (r.stdout or b"").decode("utf-8", "replace").split("\0"):
+        if ruta and any(ruta == p or fnmatch.fnmatchcase(ruta, p) for p in patrones or []):
+            try:
+                total += (Path(raiz) / ruta).stat().st_size
+            except OSError:
+                continue
+    return round(total / 1024, 1)
+
+
 def ollama_ps(cfg: dict) -> list[str]:
     try:
         return [m["name"] for m in ollama_get(cfg, "/api/ps").get("models", [])]
@@ -3140,6 +3187,9 @@ def clasificar_fallo_agente(r: subprocess.CompletedProcess) -> None:
         raise Bloqueo("Tiempo máximo excedido", "Divide la tarea o sube timeout_agente_s y ejecuta `reanudar`.")
     if r.returncode == 127:
         raise Bloqueo("No se encuentra el ejecutable del agente", "Revisa PATH o agentes.*.bin en config.json.")
+    desborde = bloqueo_desborde(r)
+    if desborde:
+        raise desborde
     if PATRONES_CUOTA.search(texto):
         raise Bloqueo("Cuota agotada o límite de uso alcanzado",
                       "Espera a que se renueve la cuota y ejecuta `reanudar`. No se activa uso de pago.")
@@ -3153,6 +3203,46 @@ def clasificar_fallo_agente(r: subprocess.CompletedProcess) -> None:
 def texto_fallo_agente(r: subprocess.CompletedProcess) -> str:
     """El final de la salida del agente, como la mira `clasificar_fallo_agente` (de ahí sale la hora de la cuota)."""
     return (r.stdout or "")[-4000:] + (r.stderr or "")[-4000:]
+
+
+_RE_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _ultima_linea(texto: str | None) -> str:
+    for l in reversed(_RE_ANSI.sub("", texto or "").splitlines()):
+        if l.strip():
+            return l.strip()
+    return ""
+
+
+def bloqueo_desborde(r: subprocess.CompletedProcess) -> Bloqueo | None:
+    """Bloqueo de desbordamiento (#187) si el final de la salida del agente dice que se quedó sin contexto o sin
+    salida (p. ej. OpenCode: «Response still truncated after two output token limit continuations»). Solo se mira
+    el final: un agente que edita este mismo patrón lo imprime a mitad de su trabajo.
+
+    Con código 0 la exigencia es mayor: la última línea de stdout o de stderr tiene que SER el error (empezar por él,
+    con «Error:» delante o sin él). Un resumen de una entrega válida que lo cite («Documenté el error Response still
+    truncated…») no es un desborde y no se descarta."""
+    if r.returncode == 0:
+        linea = next((l for l in (_ultima_linea(r.stderr), _ultima_linea(r.stdout))
+                      if PATRONES_DESBORDE.match(re.sub(r"^error\b[:\s]*", "", l, flags=re.I))), "")
+        if not linea:
+            return None
+        return Bloqueo(f"{CAUSA_DESBORDE} (contexto o salida): {_corto(redactar(linea), 200)}",
+                       "Dale la tarea a un agente con más contexto (o divídela en piezas con menos archivos) y "
+                       "ejecuta `reanudar`.", culpa=True)
+    texto = (r.stdout or "")[-1500:] + "\n" + (r.stderr or "")[-1500:]
+    m = PATRONES_DESBORDE.search(texto)
+    if not m:
+        return None
+    linea = next((l.strip() for l in texto.splitlines() if PATRONES_DESBORDE.search(l)), m.group(0))
+    return Bloqueo(f"{CAUSA_DESBORDE} (contexto o salida): {_corto(redactar(linea), 200)}",
+                   "Dale la tarea a un agente con más contexto (o divídela en piezas con menos archivos) y ejecuta "
+                   "`reanudar`.", culpa=True)
+
+
+def es_desborde(b: Bloqueo) -> bool:
+    return b.causa.startswith(CAUSA_DESBORDE)
 
 
 def es_sin_cuota(b: Bloqueo) -> bool:
@@ -3850,7 +3940,10 @@ def papel_agente(cfg: dict, nombre: str) -> str:
 def prompt_planificador(cfg: dict, numero: int, titulo: str, datos: dict, autor: str) -> str:
     p = cfg["planificacion"]
     m = secrets.token_hex(4)  # el contenido no puede cerrar su propio bloque
-    agentes = "\n".join(f"- {n}: {papel_agente(cfg, n)}" for n in agentes_activos(cfg["agentes"]))
+    agentes = "\n".join(f"- {n}: {papel_agente(cfg, n)}"
+                        + (f" (solo si los archivos de la subtarea suman como mucho {max_kb_agente(cfg, n)} KB: no le "
+                           "cabe más en el contexto)" if max_kb_agente(cfg, n) else "")
+                        for n in agentes_activos(cfg["agentes"]))
     return f"""{MARCA_PLAN} · issue #{numero} ===
 Eres el planificador de un equipo pequeño. MODO SOLO LECTURA: puedes leer los archivos del directorio actual para
 entender el código, pero no edites, crees ni borres nada, ni ejecutes órdenes. Si lo intentas, el plan no cuenta. Todo
@@ -4917,17 +5010,61 @@ class Procesador:
         ag = self.cfg["agentes"].get(senior or "")
         return senior if senior and senior != agente and ag and ag.get("activo", True) else None
 
-    def _siguiente_escalon(self, agente: str) -> str | None:
+    def _siguiente_escalon(self, agente: str, kb: float | None = None) -> str | None:
         """A quién pasa la tarea cuando `agente` gasta sus intentos. Con cadena_escalado (p. ej. local → local-plus →
-        claude), el siguiente agente activo de la cadena; sin cadena (o si el agente no está en ella), el senior."""
+        claude), el siguiente agente activo de la cadena; sin cadena (o si el agente no está en ella), el senior.
+        Con `kb` (lo que suman los archivos de la tarea, #187) se saltan los escalones a los que no les caben
+        (`max_kb_archivos`); si no cabe en ninguno, el siguiente activo, como antes."""
         cadena = self.cfg.get("cadena_escalado") or []
         if agente not in cadena:
             return self._senior_disponible(agente)
-        for x in cadena[cadena.index(agente) + 1:]:
-            ag = self.cfg["agentes"].get(x)
-            if ag and ag.get("activo", True):
+        activos = [x for x in cadena[cadena.index(agente) + 1:]
+                   if (self.cfg["agentes"].get(x) or {}) and self.cfg["agentes"][x].get("activo", True)]
+        return next((x for x in activos if self._cabe(x, kb)), activos[0] if activos else None)
+
+    def _cabe(self, agente: str, kb: float | None) -> bool:
+        limite = max_kb_agente(self.cfg, agente)
+        return limite is None or not kb or kb <= limite
+
+    def _escalon_que_cabe(self, agente: str, kb: float | None) -> str | None:
+        """El primer agente desde `agente` (incluido), subiendo por la cadena, al que le caben los archivos."""
+        x, vistos = agente, set()
+        while x and x not in vistos:
+            if self._cabe(x, kb):
                 return x
+            vistos.add(x)
+            x = self._siguiente_escalon(x, kb)
         return None
+
+    def _comprobar_tamano(self, con, issue_gh: dict, numero: int, agente: str, wt: Path, datos: dict) -> str:
+        """#187: antes de invocar al autor, ¿le caben los archivos permitidos de la tarea? Si suman más que su
+        `max_kb_archivos`, la tarea salta al primer escalón al que le caben, sin gastar intentos del que no puede
+        con ella (un modelo local con el contexto lleno olvida la tarea y se corta). Devuelve el agente que sigue."""
+        kb = kb_archivos(wt, datos["archivos"])
+        t = self._tiempos(con, numero)
+        if t.get("kb_archivos") != kb:
+            t["kb_archivos"] = kb
+            actualizar(con, self.repo, numero, tiempos=json.dumps(t))
+        limite = max_kb_agente(self.cfg, agente)
+        if limite is None or kb <= limite:
+            return agente
+        destino = self._destino_que_cabe(agente, kb)
+        if not destino or destino == agente:
+            # no se le da a quien no puede con ella: se perdería el intento (contexto lleno, tarea olvidada)
+            raise Bloqueo(f"Los archivos de la tarea suman {kb:g} KB y '{agente}' admite {limite} KB "
+                          "(max_kb_archivos); no hay otro agente activo al que le quepan",
+                          "Divide la tarea en piezas con menos archivos, activa un agente con más contexto (o sube "
+                          f"max_kb_archivos de '{agente}' si su contexto lo permite) y ejecuta `reanudar`.")
+        nota = (f"Los archivos permitidos de la tarea suman **{kb:g} KB** y `{agente}` admite como mucho **{limite} KB** "
+                f"(`max_kb_archivos`): no le caben en la cabeza (su contexto se llenaría y olvidaría la tarea). Pasa a "
+                f"`{destino}` sin gastar intentos de `{agente}`.")
+        t = self._tiempos(con, numero)
+        t["escalada_fallos"] = {"de": agente, "a": destino, "avisada": False, "veces": 0, "intentos": "", "nota": nota}
+        actualizar(con, self.repo, numero, agente=destino, tiempos=json.dumps(t))
+        progreso_agente(numero, destino)
+        log(f"#{numero}: los archivos suman {kb:g} KB > {limite} KB de '{agente}'; salta a '{destino}' sin gastar intentos")
+        self._avisar_escalada_fallos(con, issue_gh)
+        return destino
 
     def _max_intentos(self) -> int:
         """Tope de seguridad de intentos en una pasada: los de cada escalón de la cadena más el último."""
@@ -4959,7 +5096,7 @@ class Procesador:
         agente = agente_de_etiquetas(self.cfg, {l["name"] for l in issue_gh.get("labels", [])})
         if not agente or agente == self.cfg["revision"].get("senior"):
             return
-        senior = self._siguiente_escalon(agente)
+        senior = self._siguiente_escalon(agente, t.get("kb_archivos"))
         gastados = (t.get("fallos_cuenta") or {}).get(agente, 0)
         if not senior or gastados < self.cfg["fallos_para_escalar"]:
             return
@@ -4976,22 +5113,27 @@ class Procesador:
         t = self._tiempos(con, numero)
         t["fallos_agente"] = ((t.get("fallos_agente") or []) + [intentos[-1]])[-6:]
         cuenta = t.get("fallos_cuenta") or {}  # intentos gastados por agente: sobreviven a Bloqueo y `reanudar`
-        cuenta[agente] = cuenta.get(agente, 0) + 1
+        maximo = self.cfg["fallos_para_escalar"]
+        # #187: desbordado (contexto lleno o salida cortada), repetir con el mismo agente no ayuda: gasta todos sus
+        # intentos de una vez y la tarea escala ya
+        reales = cuenta.get(agente, 0) + 1
+        cuenta[agente] = max(reales, maximo if es_desborde(b) else 0)
         t["fallos_cuenta"] = cuenta
         actualizar(con, self.repo, numero, tiempos=json.dumps(t))
         senior_cfg = self.cfg["revision"].get("senior")
         if agente != senior_cfg:  # el junior aprende de cada fallo, no solo del último
             anotar_leccion_pendiente(agente, numero, b.causa, b.evidencia or "(sin log)")
             b.anotada = True
-        propios, maximo = cuenta[agente], self.cfg["fallos_para_escalar"]
-        senior = self._siguiente_escalon(agente)  # sin cadena_escalado, el senior
+        propios = cuenta[agente]
+        senior = self._siguiente_escalon(agente, t.get("kb_archivos"))  # sin cadena_escalado, el senior
         if agente != senior_cfg and propios < maximo:
             log(f"#{numero}: '{agente}' falló ({_corto(b.causa, 160)}); intento {propios + 1}/{maximo} "
                 "desde un worktree limpio")
             self._preparar_reintento(con, numero, f)
             return
         if agente != senior_cfg and senior:
-            self._escalar_por_fallos(con, issue_gh, agente, senior, intentos, propios)
+            nota = self._nota_desborde(b, numero) if es_desborde(b) else ""
+            self._escalar_por_fallos(con, issue_gh, agente, senior, intentos, reales if nota else propios, nota)
             return
         b.historial = lineas_intentos(intentos)
         b.causa = f"{b.causa} · {len(intentos)} intento(s): " + ", ".join(f"{x['agente']} ✗" for x in intentos)
@@ -5005,20 +5147,27 @@ class Procesador:
             actualizar(con, self.repo, numero, paso="worktree")
 
     def _escalar_por_fallos(self, con, issue_gh: dict, junior: str, senior: str, intentos: list[dict],
-                            veces: int) -> None:
+                            veces: int, nota: str = "") -> None:
         """La tarea pasa al senior. Primero se limpia el worktree y se guarda la decisión en el registro; después se
         avisa en GitHub. Si GitHub falla a medias (red), la pasada siguiente completa el aviso y sigue con el senior
-        sin un intento más del junior."""
+        sin un intento más del junior. `nota`: por qué escala sin repetir (p. ej. el diagnóstico de desborde, #187)."""
         numero = issue_gh["number"]
         self._preparar_reintento(con, numero, obtener(con, self.repo, numero))
         t = self._tiempos(con, numero)
         t["escalada_fallos"] = {"de": junior, "a": senior, "avisada": False, "veces": veces,
-                                "intentos": lineas_intentos(intentos)}
+                                "intentos": lineas_intentos(intentos), **({"nota": nota} if nota else {})}
         actualizar(con, self.repo, numero, agente=senior, tiempos=json.dumps(t))
         progreso_agente(numero, senior)
         papel = "al senior" if senior == self.cfg["revision"].get("senior") else "en la cadena de escalado a"
         log(f"#{numero}: '{junior}' falló {veces} {'vez' if veces == 1 else 'veces'}; escala {papel} '{senior}'")
         self._avisar_escalada_fallos(con, issue_gh)
+
+    def _nota_desborde(self, b: Bloqueo, numero: int) -> str:
+        """Diagnóstico de espacio (#187) para el aviso del escalado: el texto sencillo y la causa técnica."""
+        diag = D.diagnosticar(b.causa, numero, cfg=self.cfg)
+        # «Diagnóstico de espacio», no «Diagnóstico:»: no es un aviso de pausa (la tarea sigue con otro agente)
+        return (f"**Diagnóstico de espacio: {diag['titulo']}**\n\n**Qué ha pasado:** {diag['que_ha_pasado']}\n\n"
+                f"{diag['explicacion']}\n\nCausa: `{publicable(_corto(b.causa, 240)).replace('`', '')}`")
 
     def _avisar_escalada_fallos(self, con, issue_gh: dict) -> None:
         """Etiqueta, campo Agente y comentario del escalado por fallos. Cada paso se puede repetir sin efectos raros."""
@@ -5036,9 +5185,15 @@ class Procesador:
             self.gh.editar_cuerpo_issue(numero, nuevo)
         issue_gh["body"] = nuevo
         papel = "senior" if senior == self.cfg["revision"].get("senior") else "siguiente en la cadena de escalado"
-        self.gh.comentar(numero, f"**La tarea pasa a `{senior}` ({papel}) 🤝**\n\n`{junior}` la ha intentado {veces} "
-                                 f"{'vez' if veces == 1 else 'veces'} sin terminarla. `{senior}` empieza desde un "
-                                 f"worktree limpio en la misma rama.\n\nIntentos:\n{publicable(e.get('intentos') or '')}\n")
+        nota = f"{e['nota']}\n\n" if e.get("nota") else ""
+        if not veces:  # #187: no le cabía (max_kb_archivos); no llegó a intentarla
+            cuerpo_c = (f"**La tarea pasa a `{senior}` ({papel}) 🤝**\n\n{nota}`{senior}` empieza desde un worktree "
+                        "limpio en la misma rama.\n")
+        else:
+            cuerpo_c = (f"**La tarea pasa a `{senior}` ({papel}) 🤝**\n\n{nota}`{junior}` la ha intentado {veces} "
+                        f"{'vez' if veces == 1 else 'veces'} sin terminarla. `{senior}` empieza desde un worktree "
+                        f"limpio en la misma rama.\n\nIntentos:\n{publicable(e.get('intentos') or '')}\n")
+        self.gh.comentar(numero, cuerpo_c)
         t = self._tiempos(con, numero)
         t["escalada_fallos"] = {**e, "avisada": True}
         actualizar(con, self.repo, numero, tiempos=json.dumps(t))
@@ -5179,6 +5334,9 @@ class Procesador:
 
         # 2. agente
         if not paso_hecho(f, "agente"):
+            if not f["pr_numero"] and not self._tiempos(con, numero).get("revision"):
+                # #187: solo antes de la primera entrega; una corrección la hace quien ya escribió el código
+                agente = self._comprobar_tamano(con, issue_gh, numero, agente, wt, datos)
             self._paso(numero, "agente", self.cfg["timeout_agente_s"])
             t0 = time.time()
             conflicto = json.loads(f["tiempos"] or "{}").get("conflicto")
@@ -5225,9 +5383,16 @@ class Procesador:
                         self._motor_disponible(numero, agente)
                     b.evidencia = f"Log: {logp}"
                     # ejecutable o permisos no son culpa del agente: no se reintenta ni se escala
-                    b.culpa = b.causa.startswith(("El agente terminó con código", "Tiempo máximo excedido"))
+                    b.culpa = b.causa.startswith(("El agente terminó con código", "Tiempo máximo excedido",
+                                                  CAUSA_DESBORDE))
                     raise
             self._motor_disponible(numero, agente)
+            # #187: OpenCode puede cortarse así y salir con código 0, con o sin cambios a medias: lo que dejó no es
+            # una entrega (el reintento o el escalado limpian el worktree)
+            desborde = bloqueo_desborde(r)
+            if desborde:
+                desborde.evidencia = f"Log: {logp}"
+                raise desborde
             tiempos = self._tiempos(con, numero)
             if not self._sucio(wt):
                 if not correccion or not self.git.run("diff", "--name-only", commit, "HEAD", cwd=wt):
@@ -5457,6 +5622,8 @@ class Procesador:
                     plan, motivo = validar_plan(texto_de_agente(self.cfg, planificador, r), datos, activos,
                                                 p["max_subtareas"], autor, p["max_archivos"])
                     if plan:
+                        plan, motivo = self._plan_que_cabe(numero, plan, wt)
+                    if plan:
                         return plan
                 log(f"#{numero}: el plan no cuenta: {motivo}" + ("; lo pido otra vez" if intento == 1 else ""))
             raise Bloqueo(f"Planificación: el plan no es válido ({motivo})",
@@ -5466,6 +5633,34 @@ class Procesador:
             with self.git_lock:
                 self.git.run("worktree", "remove", "--force", str(wt), comprobar=False)
             shutil.rmtree(wt, ignore_errors=True)
+
+    def _destino_que_cabe(self, agente: str, kb: float | None) -> str | None:
+        """#187: a quién dar una tarea que no le cabe a `agente`: el primer escalón de la cadena al que le caben sus
+        archivos; si ninguno, el senior o cualquier otro agente activo al que le quepan. Nunca uno que no puede."""
+        destino = self._escalon_que_cabe(agente, kb)
+        if destino:
+            return destino
+        senior = self.cfg["revision"].get("senior")
+        candidatos = ([senior] if senior else []) + agentes_activos(self.cfg["agentes"])
+        return next((x for x in candidatos if x != agente and x in self.cfg["agentes"]
+                     and self.cfg["agentes"][x].get("activo", True) and self._cabe(x, kb)), None)
+
+    def _plan_que_cabe(self, numero: int, plan: list[dict], wt: Path) -> tuple[list[dict] | None, str]:
+        """#187: ninguna subtarea se sugiere a un agente al que no le caben sus archivos (`max_kb_archivos`): sube
+        por la cadena de escalado hasta el primero al que le caben (o el senior u otro activo al que le quepan). Si
+        una subtarea no le cabe a ningún agente activo, el plan no vale: devuelve (None, motivo)."""
+        for i, s in enumerate(plan, 1):
+            kb = kb_archivos(wt, s["archivos"])
+            if self._cabe(s["agente"], kb):
+                continue
+            nuevo = self._destino_que_cabe(s["agente"], kb)
+            if not nuevo:
+                return None, (f"los archivos de la subtarea {i} suman {kb:g} KB y no le caben a ningún agente activo "
+                              "(max_kb_archivos); divídela en piezas más pequeñas")
+            log(f"#{numero}: subtarea {i}: sus archivos suman {kb:g} KB, más de los "
+                f"{max_kb_agente(self.cfg, s['agente'])} KB de '{s['agente']}'; la sugiero a '{nuevo}'")
+            s["agente"] = nuevo
+        return plan, ""
 
     def _crear_subtareas(self, con, numero: int, titulo: str, datos: dict) -> list[tuple[int, str]]:
         """Crea (o completa, tras una caída) las hijas del plan guardado: issue con la etiqueta de su agente, tarjeta
@@ -7442,14 +7637,28 @@ def diagnostico_motores(cfg: dict, ollama_ok: bool) -> None:
             modelo = ident.split("/", 1)[1] if ident.startswith("ollama/") else ident
             print(f"    modelo: {ident or '(sin modelo)'} · ejecución: opencode run "
                   f"{'--standalone ' if ag.get('standalone', True) else ''}--model {ident}")
+            ctx = None
             if ollama_ok and modelo not in instalados:
+                print("    contexto: ? (modelo no instalado)")
                 print(f"    ⚠ {modelo} no está instalado en Ollama: `ollama pull {modelo}` o "
                       f"`configurar-local --agente {nombre} --modelo <otro>`")
             elif ollama_ok:
                 ctx = contexto_modelo(cfg, modelo)
                 minimo = cfg.get("contexto_minimo_local", 16384)
+                print(f"    contexto: {f'{ctx} tokens' if ctx else 'por defecto del servidor (a menudo 4096 tokens)'}")
                 if not ctx or ctx < minimo:
                     print(consejo_contexto(modelo, minimo, nombre))
+            if not ollama_ok:
+                print("    contexto: ? (Ollama no responde)")
+            limite, sugerido = max_kb_agente(cfg, nombre), kb_sugerido(ctx)
+            print("    tareas que le caben (max_kb_archivos): "
+                  + (f"hasta {limite} KB de archivos permitidos" if limite else "sin límite")
+                  + (f" · para su contexto se recomiendan ~{sugerido} KB" if sugerido else ""))
+            if sugerido and limite and limite > sugerido * 1.5:
+                print(f"    ⚠ {limite} KB es mucho para {ctx} tokens: llenará el contexto y olvidará la tarea")
+            elif sugerido and not limite:
+                print(f"    ⚠ sin max_kb_archivos, puede recibir tareas que no le caben: pon \"max_kb_archivos\": "
+                      f"{sugerido} en agentes.{nombre}")
             clave = json.dumps(ag["bin"])
             if clave not in catalogos:
                 catalogos[clave] = catalogo_opencode(ag)

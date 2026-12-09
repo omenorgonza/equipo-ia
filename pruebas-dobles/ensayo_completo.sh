@@ -1505,8 +1505,12 @@ import sys
 t = open(sys.argv[1], encoding="utf-8").read()
 for x in ("Motores del equipo:", "codex (codex, agent:codex, activo)", "codex-cli 0.0.0-fake", "Logged in using ChatGPT",
           "ollama/gpt-oss:20b-32k no está en el catálogo de OpenCode", "--standalone --model ollama/gpt-oss:20b-32k",
-          "Cadena de escalado: local → local-plus → claude", "reserva si no tiene cuota: claude"):
+          "Cadena de escalado: local → local-plus → claude", "reserva si no tiene cuota: claude",
+          # #187: el contexto de cada modelo local y lo que le cabe
+          "contexto: por defecto del servidor", "contexto: ? (modelo no instalado)",
+          "tareas que le caben (max_kb_archivos):"):
     assert x in t, x
+assert t.count("tareas que le caben (max_kb_archivos):") >= 2, t   # local y local-plus (solo los locales)
 assert "c2VjcmV0bw" not in t and "firma-secreta" not in t, "diagnostico muestra el token de Codex"
 assert "⚠ Codex" not in t, "aviso de sesión con la cuenta ChatGPT bien iniciada"
 PY
@@ -1804,6 +1808,174 @@ t = [x for x in turnos() if not x["revisor"]]
 assert [x["modelo"] for x in t] == ["ollama/qwen2.5-coder:14b"] * 2 + ["ollama/gpt-oss:20b-32k"] * 2, t
 assert all(x["standalone"] for x in t), t
 PY
+
+echo "== 4 novies bis. Agentes locales: tareas que les caben y escalado al desbordarse (#187)"
+# OpenCode se corta como gpt-oss en la #178 («Response still truncated after two output token limit continuations»):
+# local-plus no repite, la tarea escala a claude con el diagnóstico de espacio y sin Bloqueo «sin diagnóstico»
+N=$(nueva_motor motor-desborde local-plus "[FALLO:desborde]")
+python3 equipo.py demo una-vez > "$S.motor-desborde.log" 2>&1 || true
+export LOGU="$S.motor-desborde.log"
+comprobar_rev "$N" "#187: OpenCode desbordado (código 1) → escala a claude con el diagnóstico de espacio, sin Bloqueo ni repetir" <<'PY' || cat "$S.motor-desborde.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"], issue["labels"]
+assert (logs_agente("local-plus"), logs_agente("claude")) == (1, 1), (logs_agente("local-plus"), logs_agente("claude"))
+esc = [c for c in issue["comments"] if "pasa a `claude` (senior)" in c]
+assert len(esc) == 1, issue["comments"]
+for x in ("Diagnóstico de espacio: Agente desbordado","se quedó sin espacio", "Response still truncated", "`local-plus` la ha intentado 1 vez"):
+    assert x in esc[0], (x, esc[0])
+assert not any("sin diagnóstico" in c for c in issue["comments"]), issue["comments"]
+PY
+# Sale con código 0 sin tocar nada (solo el aviso en la salida): tampoco es «sin modificar archivos»; cada local
+# desbordado pasa al siguiente escalón sin gastar su segundo intento
+N=$(nueva_fallo motor-desborde0 local desborde0)
+python3 equipo.py demo una-vez > "$S.motor-desborde0.log" 2>&1 || true
+export LOGU="$S.motor-desborde0.log"
+comprobar_rev "$N" "#187: OpenCode desbordado con código 0 → local → local-plus → claude, un intento cada local" <<'PY' || cat "$S.motor-desborde0.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert (logs_agente("local"), logs_agente("local-plus"), logs_agente("claude")) == (1, 1, 1), \
+    (logs_agente("local"), logs_agente("local-plus"), logs_agente("claude"))
+assert any("pasa a `local-plus`" in c and "Agente desbordado" in c for c in issue["comments"]), issue["comments"]
+assert any("pasa a `claude`" in c and "Agente desbordado" in c for c in issue["comments"]), issue["comments"]
+assert not any("terminó sin modificar archivos" in c for c in issue["comments"]), issue["comments"]
+PY
+# Deja un archivo permitido a medias, se corta y sale con código 0: lo que dejó no se entrega; escala a claude
+N=$(nueva_motor motor-desbordep local-plus "[FALLO:desbordeparcial]")
+python3 equipo.py demo una-vez > "$S.motor-desbordep.log" 2>&1 || true
+export LOGU="$S.motor-desbordep.log"
+comprobar_rev "$N" "#187: OpenCode desbordado con código 0 y cambios a medias → escala a claude, sin entregar lo parcial" <<'PY' || cat "$S.motor-desbordep.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"], issue["labels"]
+assert (logs_agente("local-plus"), logs_agente("claude")) == (1, 1), (logs_agente("local-plus"), logs_agente("claude"))
+assert any("pasa a `claude`" in c and "Diagnóstico de espacio: Agente desbordado" in c for c in issue["comments"]), \
+    issue["comments"]
+PY
+
+# max_kb_archivos: 40 en local-plus y una tarea cuyos archivos suman 120 KB → salta a claude sin gastar intentos
+D187=$(mktemp -d "$S.grande.XXXXXX")
+git clone -q --branch main "$REM" "$D187/c"
+mkdir -p "$D187/c/datos"
+python3 -c "import sys; open(sys.argv[1], 'w').write(('x' * 1023 + '\n') * 120)" "$D187/c/datos/grande-187.txt"
+git -C "$D187/c" add -A && git -C "$D187/c" commit -qm "Datos grandes (#187)" && git -C "$D187/c" push -q origin main
+rm -rf "$D187"
+python3 - <<'PY'
+import json
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c["agentes"]["local-plus"]["max_kb_archivos"] = 40
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+N=$(nueva_motor motor-grande local-plus "")
+NR="$N" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+i = s["issues"][f"oscar/demo-app#{os.environ['NR']}"]
+i["body"] = i["body"].replace("### Archivos permitidos\n\ndocs/motor-grande.md",
+                              "### Archivos permitidos\n\ndocs/motor-grande.md\ndatos/*", 1)
+assert "datos/*" in i["body"], i["body"]
+json.dump(s, open(st, "w"))
+PY
+python3 equipo.py demo una-vez > "$S.motor-grande.log" 2>&1 || true
+cp "$S.demo-motores.json" proyectos/demo/config.json
+export LOGU="$S.motor-grande.log"
+comprobar_rev "$N" "#187: max_kb_archivos 40 en local-plus y 120 KB de archivos → salta a claude con la nota, sin gastar intentos" <<'PY' || cat "$S.motor-grande.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"] and "### Agente\n\nclaude\n" in issue["body"], (issue["labels"], issue["body"])
+assert (logs_agente("local-plus"), logs_agente("claude")) == (0, 1), (logs_agente("local-plus"), logs_agente("claude"))
+assert pendientes("local-plus") == 0, pendientes("local-plus")
+esc = [c for c in issue["comments"] if "pasa a `claude` (senior)" in c]
+assert len(esc) == 1 and "**120 KB**" in esc[0] and "**40 KB**" in esc[0] and "max_kb_archivos" in esc[0] \
+    and "sin gastar intentos de `local-plus`" in esc[0] and "la ha intentado" not in esc[0], esc
+import sqlite3
+t = json.loads(sqlite3.connect("proyectos/demo/estado/registro.db").execute(
+    "SELECT tiempos FROM tareas WHERE repo='oscar/demo-app' AND issue=?", (n,)).fetchone()[0])
+assert not (t.get("fallos_cuenta") or {}).get("local-plus") and t.get("kb_archivos") == 120, t
+PY
+
+# Diagnóstico y planificador sin red: el caso «desborde» del catálogo y ninguna subtarea a un local al que no le cabe
+D187=$(mktemp -d "$S.plan187.XXXXXX")
+python3 - "$D187" <<'PY' && ok "#187: desborde con diagnóstico propio; planificar no sugiere un local para una subtarea que supera su límite" || mal "#187: diagnóstico de desborde o planificador"
+import subprocess, sys
+from pathlib import Path
+raiz = Path(sys.argv[1])
+sys.argv = ["coordinador.py"]
+import coordinador as C
+import diagnosticos as D
+# el error de OpenCode se reconoce (código 1 y código 0) y tiene caso propio en el catálogo, con su texto sencillo
+msg = "Error: Response still truncated after two output token limit continuations"
+for codigo in (1, 0):
+    b = C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], codigo, "the user hasn't asked anything\n", msg))
+    assert b and C.es_desborde(b) and b.culpa and "Response still truncated" in b.causa, b
+try:
+    C.clasificar_fallo_agente(subprocess.CompletedProcess(["opencode"], 1, "", msg))
+    raise AssertionError("no lanzó Bloqueo")
+except C.Bloqueo as e:
+    assert C.es_desborde(e), e.causa
+# solo el final de la salida: el patrón citado a mitad de un trabajo largo no cuenta
+assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, msg + "\n" + "ok\n" * 2000, "")) is None
+# código 0: una entrega válida cuyo resumen final CITA el error no es un desborde (no se descarta ni escala)
+cita = "Documenté el error Response still truncated after two output token limit continuations"
+for out, err in ((cita + "\n", ""), ("", cita + "\n"), ("Listo.\n" + cita, "")):
+    assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, out, err)) is None, (out, err)
+# …pero sí lo es si la última línea ES el error, aunque venga con colores ANSI
+assert C.bloqueo_desborde(subprocess.CompletedProcess(["opencode"], 0, "", "\x1b[91mError: \x1b[0m"
+                                                      "Response still truncated after two output token limit "
+                                                      "continuations\n"))
+causa = f"{C.CAUSA_DESBORDE} (contexto o salida): {msg} · 1 intento(s): claude ✗"
+assert D.clasificar(causa) == "desborde", D.clasificar(causa)
+diag = D.diagnosticar(causa, 7, cfg={})
+assert diag["titulo"].startswith("Agente desbordado") and "sin espacio" in diag["que_ha_pasado"], diag
+assert diag["opciones"][0]["recomendada"] and diag["opciones"][0]["accion"] == {"tipo": "agente"}, diag["opciones"]
+assert not D._PROHIBIDAS_RE.search(diag["que_ha_pasado"] + diag["perdido"]), diag["que_ha_pasado"]
+# planificador: datos/grande.txt suma 120 KB; local admite 40 → esa subtarea pasa a claude, la pequeña sigue en local
+subprocess.run(["git", "init", "-q", str(raiz)], check=True)
+(raiz / "datos").mkdir()
+(raiz / "datos" / "grande.txt").write_text(("x" * 1023 + "\n") * 120)
+(raiz / "docs").mkdir()
+(raiz / "docs" / "a.md").write_text("# a\n")
+subprocess.run(["git", "-C", str(raiz), "add", "-A"], check=True)
+assert C.kb_archivos(raiz, ["datos/*"]) == 120.0 and C.kb_archivos(raiz, ["docs/a.md"]) < 1, C.kb_archivos(raiz, ["datos/*"])
+cfg = {"agentes": {"local": {"proveedor": "ollama", "etiqueta": "agent:local", "max_kb_archivos": 40},
+                   "claude": {"proveedor": "anthropic", "etiqueta": "agent:claude"}},
+       "revision": {"senior": "claude"}, "planificacion": {"max_subtareas": 6, "max_archivos": 5}}
+P = object.__new__(C.Procesador)
+P.cfg = cfg
+plan = [{"titulo": "Grande", "archivos": ["datos/grande.txt", "docs/a.md"], "agente": "local"},
+        {"titulo": "Pequeña", "archivos": ["docs/a.md"], "agente": "local"}]
+plan, motivo = P._plan_que_cabe(1, plan, raiz)
+assert not motivo and [s["agente"] for s in plan] == ["claude", "local"], (plan, motivo)
+p = C.prompt_planificador(cfg, 1, "t", {"archivos": ["datos/*", "docs/a.md"], "objetivo": "", "criterios": ""}, "local")
+assert "como mucho 40 KB" in p, p
+# cadena con local-plus (40 KB): con 120 KB se salta hasta claude; con 10 KB, local-plus
+cfg["agentes"]["local-plus"] = {"proveedor": "ollama", "etiqueta": "agent:local-plus", "max_kb_archivos": 40}
+cfg["cadena_escalado"] = ["local", "local-plus", "claude"]
+assert P._siguiente_escalon("local", 120) == "claude" and P._siguiente_escalon("local", 10) == "local-plus"
+assert P._escalon_que_cabe("local-plus", 120) == "claude" and P._escalon_que_cabe("local-plus", 39) == "local-plus"
+assert C.max_kb_agente(cfg, "claude") is None and C.max_kb_agente({"agentes": {"x": {"max_kb_archivos": "0"}}}, "x") is None
+assert C.kb_sugerido(32768) == 42 and C.kb_sugerido(None) is None
+# sin claude, a ningún agente activo le caben 120 KB: el plan no vale (nunca se sugiere a local-plus, que tampoco
+# puede) y la tarea no se le da a un local que no puede con ella (Bloqueo sin gastar intentos, no escalado)
+cfg["agentes"]["claude"]["activo"] = False
+grande = [{"titulo": "Grande", "archivos": ["datos/grande.txt"], "agente": "local"},
+          {"titulo": "Pequeña", "archivos": ["docs/a.md"], "agente": "local"}]
+plan, motivo = P._plan_que_cabe(1, grande, raiz)
+assert plan is None and "120 KB" in motivo and "ningún agente" in motivo, (plan, motivo)
+assert grande[0]["agente"] == "local"
+assert P._destino_que_cabe("local", 120) is None and P._destino_que_cabe("local", 10) == "local"
+P.repo = "oscar/demo-app"
+P._tiempos = lambda con, n: {}
+C.actualizar = lambda *a, **k: None
+for ag in ("local", "local-plus"):
+    try:
+        P._comprobar_tamano(None, {"number": 1}, 1, ag, raiz, {"archivos": ["datos/*"]})
+        raise AssertionError(f"'{ag}' recibió una tarea que no le cabe")
+    except C.Bloqueo as e:
+        assert "120 KB" in e.causa and "max_kb_archivos" in e.causa and not e.culpa, e.causa
+assert P._comprobar_tamano(None, {"number": 1}, 1, "local-plus", raiz, {"archivos": ["docs/a.md"]}) == "local-plus"
+PY
+rm -rf "$D187"
 
 NA=$(nueva_motor motor-turno-a local "")
 NB=$(nueva_motor motor-turno-b local-plus "")
@@ -2482,6 +2654,38 @@ p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLE
 f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
 assert "Planificación: el plan no es válido" in (f.get("Bloqueo") or "") and "modificó archivos" in f["Bloqueo"], f
 PY
+# #187, por el flujo real: el planificador sugiere a local (max_kb_archivos 40) una subtarea con 120 KB de archivos
+# (datos/grande-187.txt, subido antes) → la hija se crea y se anuncia para otro agente, nunca para local
+cp proyectos/demo/config.json "$S.demo-plan187.bak"
+python3 - <<'PY'
+import json
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c.setdefault("agentes", {}).setdefault("local", {})["max_kb_archivos"] = 40   # el demo puede no traer «agentes» aquí
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+GE=$(python3 equipo.py demo tablero nueva "Grande e" --agente local --prioridad P0 \
+  --objetivo "Tarea grande e. [PLAN:grande]" --archivo "docs/*.md" --archivo README.md --archivo "datos/*" \
+  --archivo "grande/e-1.py" --archivo "grande/e-2.py" --archivo "grande/e-3.py" \
+  --archivo "grande/e-4.py" --archivo "grande/e-5.py" --archivo "grande/e-6.py" \
+  --criterio "las seis piezas existen" --prueba ci --todo | sed -n 's/^#\([0-9]*\) creada.*/\1/p')
+: > "$S.grande-e.log"
+hasta_resultado "$GE" "$S.grande-e.log"
+cp "$S.demo-plan187.bak" proyectos/demo/config.json
+GE="$GE" LOGE="$S.grande-e.log" python3 - <<'PY' && ok "#187: planificar publica la subtarea que no le cabe a local para otro agente" \
+  || { tail -30 "$S.grande-e.log"; mal "#187: planificar sugiere un local para una subtarea que supera su límite"; }
+import json, os, re
+n = os.environ["GE"]; s = json.load(open(os.environ["FAKE_GH_STATE"]))
+madre = s["issues"][f"oscar/demo-app#{n}"]
+assert "### Subtareas" in madre["body"], madre["body"]
+hijas = [int(x) for x in re.findall(r"^- #(\d+)", madre["body"].split("### Subtareas", 1)[1], re.M)]
+h1 = s["issues"][f"oscar/demo-app#{hijas[0]}"]
+assert "datos/grande-187.txt" in h1["body"], h1["body"]
+ag = [l.split(":", 1)[1] for l in h1["labels"] if l.startswith("agent:")]
+assert len(ag) == 1 and ag[0] != "local" and f"### Agente\n\n{ag[0]}" in h1["body"], (h1["labels"], h1["body"])
+com = next(c for c in madre["comments"] if "Tarea dividida en" in c)
+assert re.search(rf"1\. #{hijas[0]} .*agente sugerido: `{ag[0]}`", com), com
+assert "subtarea 1: sus archivos suman 120 KB" in open(os.environ["LOGE"]).read()
+PY
 [ ! -e proyectos/demo/repo/escrito-por-el-planificador.txt ] && [ -z "$(ls -d proyectos/demo/worktrees/issue-"$GB"-plan proyectos/demo/worktrees/issue-"$GC"-plan proyectos/demo/worktrees/issue-"$GD"-plan 2>/dev/null)" ] \
   && ok "lo que escribe el planificador se descarta con su worktree" || mal "restos del planificador"
 cerrar_hijas() {  # cerrar_hijas <madre> <cuántas> [solo-done]: cierra las primeras hijas (como al integrar su PR) y
@@ -2762,7 +2966,7 @@ assert op[0]["recomendada"] and op[0]["titulo"] == "Primero, desbloquea #10 (tar
 assert D.bloqueos_mutuos({"5": {"tras": 6}, "6": {"tras": 5}}, {}) == []  # cola circular sin pausas: sin aviso
 PY
 
-python3 - <<'PY' && ok "aviso sencillo para los diez diagnósticos" || mal "aviso sencillo"
+python3 - <<'PY' && ok "aviso sencillo para los once diagnósticos" || mal "aviso sencillo"
 import re
 import diagnosticos as D
 
@@ -2776,9 +2980,10 @@ casos = {
     "red": "Error de red",
     "dependencias": "Dependencias pendientes",
     "pruebas": "Pruebas fallidas",
+    "desborde": "Agente desbordado (contexto o salida): Response still truncated",  # #187
     "otro": "Fallo imprevisto",
 }
-assert set(casos) == set(D.PLANTILLAS_AVISO)
+assert set(casos) == set(D.PLANTILLAS_AVISO), set(casos) ^ set(D.PLANTILLAS_AVISO)
 prohibidas = re.compile(r"\b(?:" + "|".join(map(re.escape, D.PALABRAS_PROHIBIDAS)) + r")\b", re.I)
 error = "AssertionError: el total no coincide"
 for caso, causa in casos.items():

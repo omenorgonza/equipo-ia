@@ -170,7 +170,9 @@ Cuenta como culpa del agente: terminar con código ≠ 0 o por tiempo máximo, n
 «Archivos permitidos» y las pruebas de la issue en rojo. **No** se reintenta ni se escala (Bloqueo como hasta ahora):
 cuota agotada, Ollama caído, ejecutable no encontrado, permisos, red, pruebas que no llegan a ejecutarse (código
 126/127, tiempo de pruebas agotado o clave no declarada) o fallos de la revisión entre agentes (que tiene
-su propio escalado). Cada fallo del junior anota una lección pendiente en `estado/lecciones-pendientes.md`. Si el
+su propio escalado). Un agente **desbordado** (contexto lleno o salida cortada) no repite: escala al primer fallo
+([Qué tareas dar a los agentes locales](#qué-tareas-dar-a-los-agentes-locales)). Cada fallo del junior anota una
+lección pendiente en `estado/lecciones-pendientes.md`. Si el
 senior no está activo, cuando el junior gasta sus intentos la tarea queda en Bloqueo.
 
 ### Activar y ajustar el escalado
@@ -295,6 +297,50 @@ de la cadena (etiqueta, campo Agente y comentario «pasa a `local-plus` (siguien
 valor por defecto (2), dos fallos de `local` → `local-plus`; dos de `local-plus` → `claude`. Los agentes que no
 están en la cadena escalan al `senior`, como siempre. El panel muestra la cadena junto al ajuste del escalado; se
 cambia en el `config.json` y `vigilar` la relee en cada ciclo.
+
+### Qué tareas dar a los agentes locales
+
+Un modelo local (Gemma, gpt-oss…) tiene un contexto pequeño: con 32k tokens caben unos 120 KB de texto **en total**,
+y de ahí salen también el prompt, las herramientas, lo que piensa y lo que escribe. Si lee archivos grandes, se
+le llena el contexto, **olvida la tarea** («the user hasn't asked anything») y se corta. Fue lo que pasó en la #178:
+gpt-oss leyó trozos de `diagnosticos.py`, `panel.py` y `panel.html` (más de 60 KB cada uno) y terminó con
+`Error: Response still truncated after two output token limit continuations`.
+
+**Dales** tareas de 1 a 3 archivos pequeños, con criterios muy concretos: una función nueva, una prueba, una página
+de `docs/`, un ajuste en un archivo que no pase de unas pocas decenas de KB. **No les des** tareas que toquen los
+archivos grandes del laboratorio (`coordinador.py`, `diagnosticos.py`, `panel.py`, `panel.html`, el ensayo) ni
+patrones amplios (`src/**`): para eso, `claude` o `codex`, o que el planificador las divida.
+
+El equipo lo aplica solo:
+
+- **`max_kb_archivos`** en cada agente (KB que pueden sumar los archivos permitidos de una tarea para dársela;
+  `config.example.json` trae 40 en `local` y `local-plus`):
+
+  ```json
+  "local-plus": {"proveedor": "ollama", "modelo": "ollama/gpt-oss:20b-32k", "max_kb_archivos": 40}
+  ```
+
+  Antes de llamar al autor, el coordinador suma lo que ocupan en la base los archivos versionados que encajan con
+  «Archivos permitidos». Si pasan del límite, la tarea **salta al primer agente de la cadena al que le caben** (o al
+  senior) **sin gastar intentos** del que no puede con ella, con un comentario «La tarea pasa a `claude`…» que da las
+  dos cifras. P. ej. con 40 en `local-plus` y una tarea de 120 KB: `local-plus` → `claude` directamente. Si no le
+  caben a **ningún** agente activo, la tarea no se le da a uno que no puede con ella: queda en Bloqueo (sin gastar
+  intentos) pidiendo dividirla o activar un agente con más contexto. Sin la clave (o con 0), sin límite. Solo se
+  comprueba antes de la primera entrega: las correcciones las hace quien escribió el código.
+- **El planificador** recibe el límite de cada agente («solo si los archivos de la subtarea suman como mucho 40 KB»)
+  y, si aun así sugiere un local para una subtarea que no le cabe, el coordinador la sube por la cadena hasta el
+  primero al que le cabe (o el senior, u otro agente activo al que le quepa). Si no le cabe a ninguno, ese plan no
+  vale: se pide otro y, si el segundo tampoco, Bloqueo.
+- **Si se desborda igualmente** (OpenCode termina con «Response still truncated…», «context length exceeded»,
+  «prompt is too long»…), salga con código 1 o con 0 —con o sin cambios a medias, que se descartan—, el equipo lo
+  reconoce como **Agente
+  desbordado**: repetir con el mismo agente no ayuda, así que gasta todos sus intentos de golpe y **escala ya** al
+  siguiente de la cadena. El comentario del escalado lleva el «Diagnóstico de espacio» con su texto sencillo. Solo
+  si no queda nadie más se pausa la tarea, con el diagnóstico «Agente desbordado» (no «sin diagnóstico») y la opción
+  recomendada «Cambiar de agente».
+- **`diagnostico`** muestra, para cada agente local, su contexto (`num_ctx` del modelo), su `max_kb_archivos` y la
+  cifra recomendada para ese contexto (~un tercio del contexto para los archivos: 32k tokens → ~40 KB); avisa si el
+  límite falta o es demasiado alto.
 
 ### Turnos de GPU
 

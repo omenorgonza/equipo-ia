@@ -43,6 +43,8 @@
         "opencode"
       ],
       "modelo": "ollama/RELLENAR_CON_configurar-local",
+      "_max_kb_archivos": "Lo que pueden sumar los archivos permitidos de una tarea para dársela a este agente (KB). Si suman más, la tarea salta al primer agente de la cadena al que le caben, sin gastar intentos de este; el planificador tampoco le sugiere subtareas mayores. Con 32k tokens de contexto, ~40. `diagnostico` muestra el contexto y la cifra recomendada. Sin la clave (o 0), sin límite.",
+      "max_kb_archivos": 40,
       "args_extra": [
         "--auto",
         "--agent",
@@ -70,6 +72,7 @@
         "opencode"
       ],
       "modelo": "ollama/RELLENAR_CON_configurar-local_--agente_local-plus",
+      "max_kb_archivos": 40,
       "args_extra": [
         "--auto",
         "--agent",

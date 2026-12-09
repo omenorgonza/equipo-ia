@@ -128,6 +128,9 @@ PLANTILLAS_AVISO = {
                      "La espera no borra trabajo."),
     "pruebas": ("Una comprobación de la tarea falló en el equipo que hizo los cambios.",
                 "El fallo de la comprobación no borra los cambios."),
+    "desborde": ("El asistente se quedó sin espacio: los archivos que leyó y su respuesta no le cabían en la "
+                 "memoria y se cortó antes de terminar.",
+                 "Lo ya guardado sigue ahí. Lo que el asistente estaba escribiendo al cortarse se ha descartado."),
     "otro": ("La tarea se paró por un problema que el equipo no ha podido identificar.",
              "Todavía no sabemos si se ha perdido trabajo."),
 }
@@ -214,6 +217,8 @@ def _clasificar_causa(c: str) -> str:
         return "dependencias"
     if c.startswith("Pruebas fallidas"):
         return "pruebas"
+    if c.startswith("Agente desbordado") or (c.startswith("Planificación") and "Agente desbordado" in c):
+        return "desborde"
     # Sin prefijo conocido (p. ej. «Error inesperado: git add -A falló: … index.lock …»): lo que cite la causa
     if "index.lock" in c:
         return "index-lock"
@@ -528,6 +533,24 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "Tiempo para revisar cómo se ejecutan.",
                        "Las pruebas pueden seguir fallando si el problema está en el cambio.")),
         ]
+    elif caso == "desborde":
+        # #187: contexto lleno (olvida la tarea) o respuesta cortada por el límite de salida. Con escalar_fallos el
+        # coordinador ya la pasa solo al siguiente agente; si llega aquí es que no quedaba nadie más en la cadena.
+        explicacion = ("El agente se ha desbordado: entre los archivos que leyó y lo que tenía que escribir se le "
+                       "llenó el contexto (o la respuesta superó su límite de salida) y se cortó. Repetir con el "
+                       "mismo agente no ayuda: hace falta uno con más contexto o una tarea con menos archivos.")
+        opciones = [
+            _op("Cambiar de agente", f"Pon un agente con más contexto (panel, `agente {n} <otro>` o `/agente <otro>` "
+                f"en la issue) y `reanudar {n}`.", True, "si no hay otro agente disponible, pasa a B", AGENTE,
+                aviso=("Encarga la tarea a un asistente con más memoria de trabajo.",
+                       "Elegir otro asistente y gastar parte de su uso disponible.",
+                       "El nuevo asistente empieza de cero en la misma tarea.")),
+            _op("Dividir la tarea", "Parte la tarea en piezas con menos archivos (o baja `max_kb_archivos` del agente "
+                f"para que no reciba tareas así) y `reanudar {n}`.", accion=_reanudar(),
+                aviso=("Encarga piezas más pequeñas que sí le caben al asistente.",
+                       "Tiempo para repartir el trabajo.",
+                       "Algunas piezas pueden depender de otras.")),
+        ]
     else:
         explicacion = "Fallo sin diagnóstico automático: revisa la evidencia local."
         opciones = [
@@ -565,6 +588,7 @@ def recomendacion_pausa(caso: str, reintentar: bool) -> tuple[str, str]:
         "red": "Cuando el servicio vuelva a responder, se puede repetir el paso pendiente.",
         "push": "Cuando se resuelva el problema de envío, se puede repetir ese paso.",
         "dependencias": "Cuando las tareas previas estén listas, esta tarea puede continuar.",
+        "desborde": "Con un agente de más contexto (o una tarea con menos archivos) la tarea puede seguir.",
     }.get(caso, "Una vez resuelta la causa de la pausa, se puede seguir desde el paso pendiente.")
     return "reanudar", motivo
 
@@ -573,6 +597,7 @@ TITULOS = {
     "ci-rojo": "CI en rojo", "conflictos": "Conflictos con la rama base", "rondas-agotadas": "Rondas de revisión agotadas",
     "index-lock": "index.lock olvidado", "push": "Error al subir la rama", "cuota": "Cuota agotada",
     "red": "Error de red", "dependencias": "Dependencias pendientes", "pruebas": "Pruebas fallidas",
+    "desborde": "Agente desbordado (sin espacio en contexto o salida)",
     "otro": "Fallo sin diagnóstico automático", "bloqueo-mutuo": "Bloqueo mutuo en la cola",
     "codigo-sin-cargar": "Coordinador con código sin cargar", "equipo-parado": "Equipo parado con tareas en To Do",
 }
