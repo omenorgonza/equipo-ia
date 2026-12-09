@@ -5736,6 +5736,29 @@ class Procesador:
                 tab.mover(item, destino)
         return creadas, destinos
 
+    def madres_a_planning(self, con, resumen: dict) -> None:
+        """#194, al arrancar: una madre dividida que sigue en Doing (versiones anteriores la dejaban ahí) pasa a
+        Planning, donde espera a sus hijas sin ocupar Doing. Si no hay ninguna, no se toca nada. Una madre que otro
+        coordinador vivo está dividiendo ahora mismo se deja: ese reparto la mueve él."""
+        if self.cola.nombre != "tablero":
+            return
+        for it in getattr(self.cola, "items", None) or []:
+            if (it["repo"].lower() != self.repo.lower() or not it["abierta"] or it["estado"] != T.DOING
+                    or not T.es_madre(it)):
+                continue
+            n = it["numero"]
+            f = obtener(con, self.repo, n)
+            if f and f["estado"] == "en_curso" and pid_vivo(f["pid"] or 0) and f["pid"] != os.getpid():
+                continue
+            try:
+                self.cola.t.mover(it["item_id"], T.PLANNING)
+            except (RuntimeError, Transitorio, T.ErrorTablero) as e:
+                log(f"#{n}: no pude pasar la tarea madre de Doing a Planning ({_corto(str(e), 200)})")
+                continue
+            it["estado"] = T.PLANNING
+            log(f"#{n}: tarea madre dividida en Doing; pasa a Planning (espera a sus subtareas sin ocupar Doing)")
+            resumen.setdefault("madres_a_planning", []).append(n)
+
     def cerrar_madres(self, con, resumen: dict) -> None:
         """Madres divididas (#68) cuyas hijas tienen todas la issue cerrada: a Done y cerradas, con un
         comentario. Primero se mueve y después se cierra: si el cierre falla, la vuelta siguiente lo repite."""
@@ -7058,7 +7081,8 @@ def actualizar_lab(cfg: dict, quien: str, traer: bool = False, al_log=None) -> d
 def tareas_en_curso_lab(excluir_pid: int | None = None) -> list[str]:
     """Tareas en marcha en el laboratorio, p. ej. «demo #12»: las que algún coordinador vivo tiene en curso (su
     progreso.json) y las que el registro de cada proyecto da por empezadas y sin terminar (`en_curso`), aunque su
-    coordinador esté parado: una tarea a medias también es «algo en Doing» y no se actualiza el código debajo."""
+    coordinador esté parado: una tarea a medias también es «algo en Doing» y no se actualiza el código debajo.
+    Una madre ya dividida (estado «dividida», #194) no cuenta: la hacen sus subtareas."""
     lab = LAB
     dirs = [("", lab / "estado")]
     if (lab / "proyectos").is_dir():
@@ -7151,8 +7175,9 @@ def doing_tablero(cfg: dict) -> list[str]:
             log(f"Actualización: no pude leer el tablero de {quien} para ver qué hay en Doing ({_corto(str(e), 160)})")
             salida.append(f"tablero de {quien} sin leer")
             continue
+        # #194: una madre dividida no está «en curso» (la hacen sus hijas), aunque siga en Doing
         salida += [f"{nombre + ' ' if nombre else ''}#{it['numero']}" for it in items
-                   if it.get("abierta") and it.get("estado") == T.DOING]
+                   if it.get("abierta") and it.get("estado") == T.DOING and not T.es_madre(it)]
     return salida
 
 
@@ -7350,6 +7375,9 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
         cerrojo.close()
 
 
+_MADRES_REVISADAS = False  # #194: madres divididas en Doing → Planning, una vez por proceso
+
+
 def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.ExitStack) -> dict:
     sincronizar_agentes_cfg(cfg)
     con = db()
@@ -7387,6 +7415,13 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         if i["number"] not in vistos:
             candidatos.append(i)
             vistos.add(i["number"])
+    global _MADRES_REVISADAS
+    if not _MADRES_REVISADAS:  # #194: solo la primera pasada del proceso (al arrancar)
+        try:
+            proc.madres_a_planning(con, resumen)
+            _MADRES_REVISADAS = True
+        except Exception as e:  # noqa: BLE001 — nunca para el ciclo; se repite en la vuelta siguiente
+            log(f"Tareas madre: no pude revisar las que siguen en Doing ({_corto(str(e), 200)})")
     try:  # #68: madres cuyas subtareas ya están todas cerradas → Done (con la lectura del tablero de la cola)
         proc.cerrar_madres(con, resumen)
     except Exception as e:  # noqa: BLE001 — nunca para el ciclo; se repite en la vuelta siguiente
