@@ -851,6 +851,10 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             if sub:
                 tarjeta["subtareas"] = {"total": sub["total"], "hechas": sub["hechas"],
                                         "hijas": [h["numero"] for h in sub["hijas"]]}
+                # #192: la madre abierta muestra «🧩 dividida x/N» en cualquier columna (Planning incluida),
+                # aunque la recomendación no se haya podido calcular
+                if it["abierta"] and not tarjeta["siguiente"]:
+                    tarjeta["siguiente"] = T.texto_dividida(sub)
             madre = T.datos_cuerpo(it.get("cuerpo") or "")["madre"]
             if madre:
                 tarjeta["madre"] = madre

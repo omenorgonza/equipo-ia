@@ -2427,7 +2427,7 @@ GD=$(grande_tarea d "[PLAN:escribe2]")
   || mal "no se crearon las tareas grandes"
 : > "$S.grande-a.log"; : > "$S.grande-b.log"; : > "$S.grande-c.log"; : > "$S.grande-d.log"
 hasta_resultado "$GA" "$S.grande-a.log" && ok "#$GA pasa por planificar" || { tail -30 "$S.grande-a.log"; mal "#$GA no se planificó"; }
-GA="$GA" python3 - <<'PY' && ok "subtareas en Planning, encadenadas, con agente sugerido; madre «🧩 dividida en 3 subtareas»" || mal "subtareas de la tarea grande"
+GA="$GA" python3 - <<'PY' && ok "subtareas en Planning, encadenadas, con agente sugerido; madre «🧩 dividida 0/3»" || mal "subtareas de la tarea grande"
 import json, os, re
 n = int(os.environ["GA"]); s = json.load(open(os.environ["FAKE_GH_STATE"]))
 madre = s["issues"][f"oscar/demo-app#{n}"]
@@ -2448,7 +2448,7 @@ for i, h in enumerate(hijas, 1):
     assert f"docs/parte-{n}-{i}.md" in iss["body"] and "### Comando de prueba\n\nci" in iss["body"], iss["body"]
     previa = h
 fm = campos(n)
-assert fm.get("Estado") == "Doing" and (fm.get("Siguiente") or "").startswith("🧩 dividida en 3 subtareas"), fm
+assert fm.get("Estado") == "Doing" and (fm.get("Siguiente") or "").startswith("🧩 dividida 0/3"), fm
 assert any("Tarea dividida en 3 subtareas" in c for c in madre["comments"]), madre["comments"]
 assert not any(pr["head"].endswith(f"/issue-{n}") for pr in s["prs"]), "la madre no debe abrir PR"
 assert (campos(hijas[1]).get("Siguiente") or "").startswith(f"⏸ espera dependencia #{hijas[0]}"), campos(hijas[1])
@@ -2508,11 +2508,56 @@ assert s["issues"][f"oscar/demo-app#{n}"]["state"] == "OPEN"
 e = P.estado_proyecto("demo", forzar=True)
 t = next(t for ts in e["tarjetas"].values() for t in ts if t["numero"] == n)
 assert t["subtareas"]["hechas"] == 2 and t["subtareas"]["total"] == 3, t
-assert "🧩 dividida en 3 subtareas · 2/3 hechas" in t["siguiente"], t
+assert t["siguiente"].startswith("🧩 dividida 2/3"), t
 hija = next(x for ts in e["tarjetas"].values() for x in ts if x["numero"] == t["subtareas"]["hijas"][2])
 assert hija.get("madre") == n, hija
 html = open("panel.html", encoding="utf-8").read()
 assert "${t.subtareas.hechas}/${t.subtareas.total} subtareas" in html and "htmlSubtareas(t)" in html
+# #192: texto de la madre y, con la madre en Planning, el panel y el campo Siguiente siguen mostrando el progreso
+T = P.T
+assert T.texto_dividida({"total": 3, "hechas": 0, "hijas": []}).startswith("🧩 dividida 0/3")
+assert T.texto_dividida({"total": 3, "hechas": 2, "hijas": []}).startswith("🧩 dividida 2/3")
+# el campo Siguiente del tablero (recomendar) lleva el progreso con la madre en Planning
+def item(k, estado, abierta, cuerpo=""):
+    return {"numero": k, "repo": "o/r", "estado": estado, "abierta": abierta, "cuerpo": cuerpo, "etiquetas": [],
+            "prioridad": None, "creada": "", "bloqueo": "", "url": "", "titulo": f"t{k}", "siguiente": ""}
+sintetico = [item(1, "Planning", True, "### Subtareas\n\n- #2 a\n- #3 b\n- #4 c\n"), item(2, "Done", False),
+             item(3, "Done", False), item(4, "Planning", True, "### Tarea madre\n\n#1\n")]
+sig = T.recomendar(sintetico, {})["tarjetas"][("o/r", 1)]
+assert sig.startswith("🧩 dividida 2/3"), sig
+st = os.environ["FAKE_GH_STATE"]
+p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
+fm = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+antes = (fm.get("Estado"), fm.get("Siguiente"))
+# la madre vuelve a Planning con un valor anterior en Siguiente: la sincronización real debe reescribirlo
+fm["Estado"] = "Planning"; fm["Siguiente"] = "▶ valor anterior"; json.dump(s, open(st, "w"), indent=1)
+def campo_madre():
+    s2 = json.load(open(st))
+    p2 = [p for p in s2["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
+    return next(it["fields"] for it in p2["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+try:
+    tb = P.E.cfg_proyecto("demo")["tablero"]
+    tab = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), P.E.gh_bin())
+    its = tab.items()
+    assert next(i for i in its if i["numero"] == n)["siguiente"] == "▶ valor anterior"
+    rec = tab.siguiente(["oscar/demo-app"], escribir=True, items=its)
+    assert rec["error_prs"] is None and rec["escritas"], rec
+    f = campo_madre()
+    assert f.get("Estado") == "Planning" and (f.get("Siguiente") or "").startswith("🧩 dividida 2/3"), f
+    e = P.estado_proyecto("demo", forzar=True)
+    t = next(t for ts in e["tarjetas"].values() for t in ts if t["numero"] == n)
+    assert t["siguiente"].startswith("🧩 dividida 2/3") and t["subtareas"]["hechas"] == 2, t
+    assert t in e["tarjetas"].get("Planning", []), e["tarjetas"].keys()
+finally:
+    s = json.load(open(st))
+    p = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
+    f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+    for clave, valor in zip(("Estado", "Siguiente"), antes):
+        if valor is None:
+            f.pop(clave, None)
+        else:
+            f[clave] = valor
+    json.dump(s, open(st, "w"), indent=1)
 PY
 # La última hija pasa a Done con su issue aún abierta: no cuenta, la madre sigue abierta
 cerrar_hijas "$GA" 3 solo-done
