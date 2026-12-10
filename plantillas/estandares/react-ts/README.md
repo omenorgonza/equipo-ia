@@ -25,13 +25,15 @@ reúne los IDs cuya infracción bloquea la revisión.
 - `tsc --noEmit --strict --noImplicitAny …`: tipos con `strict` (TS-01).
   `--strict` solo fija el valor por defecto de las opciones estrictas, así
   que el comando repite cada una (`--noImplicitAny`, `--strictNullChecks`,
-  `--strictFunctionTypes`…). En la línea de comandos prevalecen sobre
-  `tsconfig.json`, de modo que el código se analiza siempre en modo
-  estricto: si compila con el comprobador, cumple las opciones estrictas
-  aunque alguien las desactive en `tsconfig.json`. El comprobador **no**
-  lee ni valida ese archivo, así que no detecta que se haya desactivado
-  `strict` o una opción concreta como `noImplicitAny`; eso lo vigila la
-  revisión según TS-01.
+  `--strictFunctionTypes`…). Como no recibe archivos de entrada, `tsc`
+  carga el `tsconfig.json` del proyecto (falla si está mal formado), pero
+  las opciones de la línea de comandos prevalecen sobre las guardadas en
+  él, de modo que el código se analiza siempre en modo estricto: si
+  compila con el comprobador, cumple las opciones estrictas aunque
+  alguien las desactive en `tsconfig.json`. Lo que el comprobador **no**
+  hace es avisar de que `tsconfig.json` tenga `strict` o una opción
+  concreta como `noImplicitAny` desactivada; ese valor guardado lo
+  vigila la revisión según TS-01.
 
 Se activan al añadir sus claves a `pruebas` del `config.json` del
 equipo; esta carpeta no los ejecuta por sí sola.

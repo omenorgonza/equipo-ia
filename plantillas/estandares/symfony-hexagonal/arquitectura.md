@@ -41,10 +41,16 @@ simples o DTO, no entidades, a la capa de entrada.
 ## ARQ-06
 
 Crea objetos valor inmutables que validen sus invariantes en el
-constructor, como `{{ejemplo_valor}}`: clases `final` con todas sus
-propiedades `readonly` (PHP 8.1) o, con PHP 8.2 o posterior,
-`final readonly class`. Una entidad no debe existir en un estado
-inválido.
+constructor, como `{{ejemplo_valor}}`. Elige la forma según la versión
+de PHP del proyecto:
+
+- PHP 8.0: clase `final` con propiedades `private` y sin métodos que
+  las modifiquen; se leen mediante getters y cualquier cambio devuelve
+  una instancia nueva (`with…()`).
+- PHP 8.1: clase `final` con todas sus propiedades `readonly`.
+- PHP 8.2 o posterior: `final readonly class`.
+
+Una entidad no debe existir en un estado inválido.
 
 bloquea:
 - ARQ-01
