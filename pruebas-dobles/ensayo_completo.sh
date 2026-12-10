@@ -2444,8 +2444,9 @@ next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os
 json.dump(s, open(st, "w"), indent=1)
 PY
 reiniciar_llamadas
-# GitHub acepta (202) la primera «Update branch» de cada PR pero no la aplica: el ciclo siguiente debe reintentarla
-FAKE_GH_UPDATE_IGNORADAS=1 python3 equipo.py demo una-vez > "$S.cola4.log" 2>&1 || true
+# GitHub acepta (202) las cuatro primeras «Update branch» de cada PR pero no las aplica: los ciclos siguientes deben
+# reintentarla y la quinta (la última, MAX_INTENTOS_AL_DIA) también se comprueba en la vuelta siguiente
+FAKE_GH_UPDATE_IGNORADAS=4 python3 equipo.py demo una-vez > "$S.cola4.log" 2>&1 || true
 QA="$QA" QB="$QB" QC="$QC" QD="$QD" QF="$QF" python3 - "$(resumen_de "$S.cola4.log")" <<'PY' \
   && ok "al integrar A, en el mismo ciclo: C actualizada sola, D con Bloqueo y la sugerencia, B arranca y F sigue en cola" \
   || { tail -40 "$S.cola4.log"; mal "al integrar A"; }
@@ -2488,22 +2489,119 @@ grep -q "#$QB: ya no comparte archivos con trabajo abierto" "$S.cola4.log" && ok
 git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QC" \
   && mal "la rama de C no debía tener main todavía (GitHub ignoró la primera solicitud)" \
   || ok "la primera «Update branch» de C se aceptó sin aplicarse"
-# Vuelta siguiente sin integraciones nuevas: la PR de C sigue atrasada y la solicitud se repite hasta que entra main
-reiniciar_llamadas
-python3 equipo.py demo una-vez > "$S.cola5.log" 2>&1 || true
-QC="$QC" python3 - "$(resumen_de "$S.cola5.log")" <<'PY' \
-  && ok "la vuelta siguiente reintenta «Update branch» de C y GitHub la aplica" \
-  || { tail -30 "$S.cola5.log"; mal "reintento de «Update branch» no aplicada"; }
+# Vuelta siguiente sin integraciones nuevas y con un `pr list` que omite la PR de C (límite, retraso de GitHub):
+# `pr view` la confirma abierta, así que sigue ocupando otro.py y F (que lo comparte) no sale de la cola en esta
+# vuelta. La PR de C sigue atrasada y su solicitud se repite. El envoltorio de fake_gh quita la PR de C del listado
+# general de abiertas y, como GitHub, añade los archivos a `pr view --json files` (fake_gh no los devuelve ahí).
+cat > "$S.gh_omite.py" <<'PY'
+import json, subprocess, sys
+fake, omitir, registro, args = json.loads(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4:]
+opt = lambda n: args[args.index(n) + 1] if n in args and args.index(n) + 1 < len(args) else None
+r = subprocess.run(fake + args, capture_output=True, text=True)
+out = r.stdout
+try:
+    if r.returncode == 0 and args[:2] == ["pr", "list"] and opt("--head") is None \
+            and (opt("--state") or "open").lower() == "open":
+        prs = json.loads(out or "[]")
+        quedan = [p for p in prs if p.get("number") != omitir]
+        if len(quedan) != len(prs):
+            with open(registro, "a", encoding="utf-8") as fh:
+                fh.write(f"omitida #{omitir}\n")
+        out = json.dumps(quedan) + "\n"
+    elif r.returncode == 0 and args[:2] == ["pr", "view"] and opt("--repo") \
+            and "files" in (opt("--json") or "").split(","):
+        p = json.loads(out)
+        todas = json.loads(subprocess.run(fake + ["pr", "list", "--repo", opt("--repo"), "--state", "all", "--json",
+                                                  "number,files"], capture_output=True, text=True, check=True).stdout)
+        p["files"] = next((x.get("files") or [] for x in todas if x.get("number") == p.get("number")), [])
+        out = json.dumps(p) + "\n"
+except ValueError:
+    pass  # salida que no es JSON: tal cual
+sys.stdout.write(out)
+sys.stderr.write(r.stderr)
+sys.exit(r.returncode)
+PY
+gh_demo() {  # gh_demo omitir <script> <registro> | gh_demo restaurar: gh_bin propio de demo solo durante una vuelta
+  QC="$QC" python3 - "$@" "$S.demo-gh-antes.json" <<'PY'
 import json, os, sys
-r = json.loads(sys.argv[1]); qc = int(os.environ["QC"])
+import equipo as E
+ruta = E.PROYECTOS / "demo" / "config.json"
+c = json.loads(ruta.read_text(encoding="utf-8"))
+if sys.argv[1] == "omitir":
+    script, registro, antes = sys.argv[2:5]
+    s = json.load(open(os.environ["FAKE_GH_STATE"]))
+    pr = next(p["number"] for p in s["prs"]
+              if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{os.environ['QC']}"))
+    json.dump({"tenia": "gh_bin" in c, "valor": c.get("gh_bin")}, open(antes, "w"))
+    c["gh_bin"] = ["python3", script, json.dumps(E.cfg_proyecto("demo")["gh_bin"]), str(pr), registro]
+else:
+    antes = json.load(open(sys.argv[2]))
+    if antes["tenia"]:
+        c["gh_bin"] = antes["valor"]
+    else:
+        c.pop("gh_bin", None)
+ruta.write_text(json.dumps(c, indent=2, ensure_ascii=False), encoding="utf-8")
+PY
+}
+reiniciar_llamadas
+: > "$S.gh-omite.log"
+gh_demo omitir "$S.gh_omite.py" "$S.gh-omite.log" || mal "no pude preparar el gh que omite la PR de C"
+FAKE_GH_UPDATE_IGNORADAS=4 python3 equipo.py demo una-vez > "$S.cola5.log" 2>&1 || true
+gh_demo restaurar || mal "no pude restaurar el gh_bin de demo"
+QC="$QC" QF="$QF" python3 - "$(resumen_de "$S.cola5.log")" "$S.gh-omite.log" <<'PY' \
+  && ok "PR de C omitida por «pr list» y confirmada abierta por «pr view»: F sigue en cola y C se reintenta" \
+  || { tail -30 "$S.cola5.log"; mal "PR omitida en el listado: la tarjeta solapada debía seguir en cola"; }
+import json, os, sys
+r = json.loads(sys.argv[1]); qc, qf = int(os.environ["QC"]), int(os.environ["QF"])
+assert open(sys.argv[2], encoding="utf-8").read().strip(), "el doble no llegó a omitir la PR de C en «pr list»"
+assert qf in r.get("en_cola_tras_solape", []) and qf not in r.get("revision", []), r
 assert qc in r.get("prs_actualizacion_pedida", []) and qc not in r.get("prs_actualizadas", []), r
 s = json.load(open(os.environ["FAKE_GH_STATE"]))
 p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qc}"))
-assert len(p.get("actualizaciones", [])) == 2 and p["actualizaciones"][1] != "ignorada", p
-assert any("update-branch" in c or c == "api -X PUT" for c in s["calls"]), s["calls"]
+assert p["state"] == "OPEN" and p.get("actualizaciones") == ["ignorada"] * 2, p
+assert f"pr view {p['number']}" in s["calls"], s["calls"]
+PY
+# Tercera y cuarta solicitudes: aceptadas y sin aplicar; el reintento sigue pendiente
+for v in 3 4; do
+  FAKE_GH_UPDATE_IGNORADAS=4 python3 equipo.py demo una-vez > "$S.cola5-$v.log" 2>&1 || true
+done
+QC="$QC" python3 - <<'PY' && ok "cuatro «Update branch» de C aceptadas sin aplicar: el reintento sigue pendiente" \
+  || { tail -30 "$S.cola5-4.log"; mal "reintentos de «Update branch» no aplicadas"; }
+import json, os, sqlite3
+qc = int(os.environ["QC"])
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qc}"))
+assert p.get("actualizaciones") == ["ignorada"] * 4, p
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (qc,)).fetchone()
+pend = json.loads(t or "{}").get("al_dia_pendiente") or {}
+assert pend.get("solicitado") and pend.get("intentos") == 4, t
 PY
 git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QC" \
-  && ok "tras el reintento, la rama de C contiene el main nuevo" || mal "la rama de C sigue sin el main nuevo"
+  && mal "la rama de C no debía tener main todavía (GitHub ignoró cuatro solicitudes)" \
+  || ok "tras cuatro solicitudes ignoradas, la rama de C sigue sin el main nuevo"
+# Quinta y última solicitud (MAX_INTENTOS_AL_DIA): GitHub la aplica, pero la aceptación no basta para olvidarla;
+# el reintento debe seguir en el registro hasta que la vuelta siguiente vea main dentro de la rama.
+reiniciar_llamadas
+FAKE_GH_UPDATE_IGNORADAS=4 python3 equipo.py demo una-vez > "$S.cola5-5.log" 2>&1 || true
+QC="$QC" python3 - "$(resumen_de "$S.cola5-5.log")" <<'PY' \
+  && ok "la quinta «Update branch» de C se pide y su puesta al día sigue pendiente de comprobar" \
+  || { tail -30 "$S.cola5-5.log"; mal "la quinta «Update branch» borró el reintento antes de comprobar la rama"; }
+import json, os, sqlite3, sys
+r = json.loads(sys.argv[1]); qc = int(os.environ["QC"])
+assert qc in r.get("prs_actualizacion_pedida", []), r
+assert qc not in r.get("prs_actualizadas", []) and qc not in r.get("prs_sin_actualizar", []), r
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{qc}"))
+assert len(p.get("actualizaciones", [])) == 5 and p["actualizaciones"][4] != "ignorada", p
+assert any("update-branch" in c or c == "api -X PUT" for c in s["calls"]), s["calls"]
+con = sqlite3.connect("proyectos/demo/estado/registro.db")
+t, = con.execute("SELECT tiempos FROM tareas WHERE issue=?", (qc,)).fetchone()
+pend = json.loads(t or "{}").get("al_dia_pendiente") or {}
+assert pend.get("solicitado") and pend.get("intentos") == 5, t
+PY
+git -C "$REM" merge-base --is-ancestor main "agente/local/issue-$QC" \
+  && ok "tras la quinta solicitud, la rama de C contiene el main nuevo" || mal "la rama de C sigue sin el main nuevo"
 python3 equipo.py demo una-vez > "$S.cola6.log" 2>&1 || true
 QC="$QC" python3 - "$(resumen_de "$S.cola6.log")" <<'PY' && ok "la vuelta que ve main dentro de la rama de C da la puesta al día por buena" \
   || { tail -30 "$S.cola6.log"; mal "la puesta al día de C sigue pendiente aunque ya está aplicada"; }
