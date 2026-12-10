@@ -101,7 +101,9 @@ class Procesos(unittest.TestCase):
                                   al_linea=lineas.append)
         self.assertEqual(r.returncode, 0)
         self.assertEqual(lineas[0], "uno")
-        self.assertNotIn("ghp_abcdefghijk", lineas[1])
+        # El filtro conserva el prefijo «ghp_ab» seguido de «…» y elimina el resto del token.
+        self.assertEqual(lineas[1], "token ghp_ab…")
+        self.assertNotIn("cdefghijk", lineas[1])
 
     def test_pid_vivo(self):
         self.assertTrue(S.pid_vivo(os.getpid()))
