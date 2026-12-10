@@ -3911,6 +3911,9 @@ def proc(cfg):
 cfg = C.cargar_config()
 con = C.db()
 p = proc(cfg)
+# Bloqueos preparados: aquí solo se comprueba la forma del aviso (intentos, <details>…). Que el coordinador provoque y
+# detecte de verdad la red caída, las dependencias pendientes y las pruebas en rojo se ensaya de punta a punta más
+# abajo (#78), contra el GitHub simulado.
 casos = {9801: (C.Bloqueo("Error de red persistente", "Comprueba la conexión y ejecuta `reanudar`.", "timeout"),
                 "**Diagnóstico: Error de red**", "- ⭐ **A. Reanudar** (recomendada)"),
          9802: (C.Bloqueo("Dependencias pendientes: #2", "Espera a #2.", ""),
@@ -4335,6 +4338,63 @@ assert "la cuota ya se ha renovado; reanudo la tarea" in log_de("L3"), log_de("L
 a = arreglos()
 assert len(a) == 1 and "Cuota agotada" in a[0] and "reanudado sola" in a[0], issue["comments"]
 assert "reanudar_en" not in json.loads(registro()["tiempos"])
+PY
+
+# #78: red, dependencias y pruebas locales, provocados de verdad (no con un Bloqueo preparado): el coordinador da con
+# el fallo, se bloquea y publica en la issue el diagnóstico de ese caso con su opción recomendada.
+# Red: GitHub corta la conexión en cada intento de crear la PR → reintento y «Error de red persistente»
+config_demo espera_reintento_s 0
+NDR=$(diag_tarea diag-red "")
+FAKE_GH_RED_PR="$NDR" python3 equipo.py demo una-vez > "$S.diag-red.log" 2>&1 || true
+config_demo restaurar
+L1="$S.diag-red.log" comprobar_rev "$NDR" "red caída de verdad al crear la PR: reintento, Bloqueo y comentario con el diagnóstico «Error de red» (⭐ Reanudar)" <<'PY' || cat "$S.diag-red.log"
+from revlib import *
+assert open(os.environ["FAKE_GH_STATE"] + f".red-pr-{n}").read() == "2", "el corte de red no se reintentó una vez"
+assert "error transitorio de red" in log_de("L1"), log_de("L1")
+assert "Error de red persistente" in (campos.get("Bloqueo") or "") and campos["Estado"] == "To Do" and not prs, (campos, prs)
+d = diagnosticos()
+assert len(d) == 1 and "**Diagnóstico: Error de red** · @oscar" in d[0], issue["comments"]
+assert "- ⭐ **A. Reanudar** (recomendada)" in d[0], d[0]
+ev = glob.glob(f"proyectos/demo/estado/logs/issue-{n}/*-bloqueo*.log")
+assert ev and all("connection reset by peer" in open(x, encoding="utf-8").read() for x in ev), ev
+PY
+
+# Dependencias: la tarea ya está en curso (en el registro) cuando Óscar le añade en GitHub «Blocked by» una issue
+# abierta; al retomarla, el coordinador la encuentra pendiente antes de llamar al agente
+NDD0=$(python3 equipo.py demo tablero nueva "Diag dependencia abierta" --agente local --objetivo "Crea docs/diag-dep0.md." \
+  --archivo "docs/diag-dep0.md" --criterio "existe docs/diag-dep0.md" --prueba ci | num_de)
+NDD=$(diag_tarea diag-dep "")
+python3 equipo.py demo una-vez --detener-tras reservada > "$S.diag-dep0.log" 2>&1 || true
+NDD="$NDD" NDD0="$NDD0" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+s["issues"][f"oscar/demo-app#{os.environ['NDD']}"]["blocked_by"] = [f"oscar/demo-app#{os.environ['NDD0']}"]
+json.dump(s, open(st, "w"), indent=1)
+PY
+python3 equipo.py demo una-vez > "$S.diag-dep1.log" 2>&1 || true
+L1="$S.diag-dep1.log" NDD0="$NDD0" comprobar_rev "$NDD" "dependencia abierta añadida con la tarea en curso: Bloqueo sin llamar al agente y diagnóstico «Dependencias pendientes» (⭐ Esperar)" <<'PY' || cat "$S.diag-dep0.log" "$S.diag-dep1.log"
+from revlib import *
+assert f"Dependencias pendientes: #{os.environ['NDD0']}" in (campos.get("Bloqueo") or "") and campos["Estado"] == "To Do", campos
+assert f"#{n}: invocando agente" not in log_de("L1") and not prs, log_de("L1")
+d = diagnosticos()
+assert len(d) == 1 and "**Diagnóstico: Dependencias pendientes** · @oscar" in d[0], issue["comments"]
+assert "- ⭐ **A. Esperar a las dependencias** (recomendada)" in d[0], d[0]
+PY
+
+# Pruebas locales: el agente entrega, pero la clave de pruebas de la tarea sale en rojo (sin escalado: Bloqueo directo)
+config_demo escalar_fallos false pruebas '{"diag-rojo": ["{python}", "-c", "import sys; print(\"FAILED test_total: 90 != 100\"); sys.exit(1)"]}'
+NDT=$(python3 equipo.py demo tablero nueva "Diag diag-pruebas" --agente local --prioridad P0 \
+  --objetivo "Crea el archivo docs/diag-pruebas.md con un título." --archivo "docs/diag-pruebas.md" \
+  --criterio "existe docs/diag-pruebas.md" --prueba diag-rojo --todo | num_de)
+python3 equipo.py demo una-vez > "$S.diag-pruebas.log" 2>&1 || true
+config_demo restaurar
+L1="$S.diag-pruebas.log" comprobar_rev "$NDT" "pruebas locales en rojo de verdad: Bloqueo y diagnóstico «Pruebas fallidas» (⭐ Reintentar con el agente)" <<'PY' || cat "$S.diag-pruebas.log"
+from revlib import *
+assert "Pruebas fallidas (diag-rojo, código 1)" in (campos.get("Bloqueo") or "") and campos["Estado"] == "To Do", campos
+assert f"#{n}: invocando agente" in log_de("L1") and not prs, log_de("L1")
+d = diagnosticos()
+assert len(d) == 1 and "**Diagnóstico: Pruebas fallidas** · @oscar" in d[0], issue["comments"]
+assert "- ⭐ **A. Reintentar con el agente** (recomendada)" in d[0], d[0]
 PY
 
 echo "== 4 duodecies. Elegir la solución desde el móvil (#59): /opcion N y /agente X en la issue"

@@ -605,6 +605,15 @@ elif a[:2] == ["pr", "view"]:
            "statusCheckRollup": checks(s, p)}
 elif a[:2] == ["pr", "create"]:
     repo = repo_de(a)
+    # FAKE_GH_RED_PR=<issue>: crear la PR de esa issue (rama …/issue-<n>) es siempre un corte de red (#78): el
+    # coordinador lo reintenta y acaba en «Error de red persistente». Cada intento se cuenta en <estado>.red-pr-<n>.
+    red_pr = os.environ.get("FAKE_GH_RED_PR")
+    if red_pr and (opt(a, "--head") or "").endswith(f"/issue-{red_pr}"):
+        cuenta = f"{ST}.red-pr-{red_pr}"
+        vez = int(open(cuenta).read() or 0) + 1 if os.path.exists(cuenta) else 1
+        open(cuenta, "w").write(str(vez))
+        print("error connecting to api.github.com: connection reset by peer", file=sys.stderr)
+        sys.exit(1)
     n = siguiente(s, repo)
     b = body(a)
     s["prs"].append({"repo": repo, "number": n, "url": f"https://github.com/{repo}/pull/{n}", "state": "OPEN",
