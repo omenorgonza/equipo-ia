@@ -690,7 +690,7 @@ def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None 
         git("clone", f"https://github.com/{repo}.git", str(clon), cwd=raiz)
         destino = clon / DESTINO_ESTANDARES
         for ruta in (*reversed(destino.parents), destino):
-            if ruta.is_symlink():
+            if clon in ruta.parents and ruta.is_symlink():
                 raise RuntimeError(f"{repo}: {ruta} es un enlace simbólico.")
         base = git("symbolic-ref", "--short", "HEAD", cwd=clon)
         if destino.exists():
