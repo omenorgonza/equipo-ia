@@ -18,7 +18,11 @@ const CAPAS = {
 // de window, globalThis o self.
 const RED = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"];
 const ALMACENAMIENTO = ["localStorage", "sessionStorage", "indexedDB", "caches"];
-const prohibir = (nombres, regla) => ({
+// Extensiones de código de src/. Incluye JavaScript para que un proyecto con `allowJs` no pueda saltarse
+// ARQ-01, ARQ-02 ni ARQ-04 desde archivos .js o .jsx.
+const EXT = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
+
+const prohibir =(nombres, regla) => ({
   "no-restricted-globals": ["error", ...nombres.map((name) => ({ name, message: `Prohibido por ${regla}.` }))],
   "no-restricted-properties": [
     "error",
@@ -33,14 +37,14 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: [`src/**/*.${EXT}`],
     plugins: { "react-hooks": reactHooks, boundaries },
     settings: {
       "import/resolver": { typescript: { alwaysTryTypes: true } },
       "boundaries/include": ["src/**/*"],
       "boundaries/elements": [
         ...Object.keys(CAPAS).map((capa) => ({ type: capa, pattern: `src/${capa}/**`, mode: "full" })),
-        // Archivos sueltos de src/ (main.tsx, vite-env.d.ts…): arranque.
+        // Archivos sueltos de src/ (main.tsx, main.jsx, vite-env.d.ts…): arranque.
         { type: "app", pattern: "src/*", mode: "full" },
       ],
     },
@@ -69,6 +73,6 @@ export default tseslint.config(
       ],
     },
   },
-  { files: ["src/domain/**/*.{ts,tsx}"], rules: prohibir([...RED, ...ALMACENAMIENTO], "ARQ-02") },
-  { files: ["src/ui/**/*.{ts,tsx}"], rules: prohibir(RED, "ARQ-04") },
+  { files: [`src/domain/**/*.${EXT}`], rules: prohibir([...RED, ...ALMACENAMIENTO], "ARQ-02") },
+  { files: [`src/ui/**/*.${EXT}`], rules: prohibir(RED, "ARQ-04") },
 );
