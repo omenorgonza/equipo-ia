@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
@@ -50,8 +51,6 @@ DESTINO_ESTANDARES = Path(".equipo-ia/estandares")
 # con la clase .c-<nombre> en modo claro y oscuro; si añades uno aquí, añádelo también allí.
 PALETA = ("azul", "verde", "naranja", "violeta", "turquesa", "rosa", "ambar", "rojo")
 
-
-# --------------------------------------------------------------------------- utilidades
 
 def equipo_cfg() -> dict:
     if EQUIPO_JSON.exists():
@@ -135,8 +134,6 @@ def guardar_cfg_proyecto(nombre: str, cambios: dict) -> dict:
         escribir_json_atomico(p, cfg)
     return cfg
 
-
-# --------------------------------------------------------------------------- el equipo se actualiza solo (#161)
 
 def cfg_actualizacion() -> dict:
     """Lo que necesita la actualización del laboratorio: git_bin y actualizacion (modo, humo) de equipo.json."""
@@ -688,14 +685,14 @@ def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None 
     titulo = f"{C.nombre_equipo(cfg)}: estándares de desarrollo ({plantilla.name})"
     rama = f"equipo-ia/estandares-{plantilla.name}"
     with tempfile.TemporaryDirectory(prefix="equipo-ia-estandares-") as temporal:
-        raiz = Path(temporal)
+        raiz = Path(temporal).absolute()
         clon = raiz / "repo"
         git("clone", f"https://github.com/{repo}.git", str(clon), cwd=raiz)
-        base = git("symbolic-ref", "--short", "HEAD", cwd=clon)
         destino = clon / DESTINO_ESTANDARES
         for ruta in (*reversed(destino.parents), destino):
             if ruta.is_symlink():
                 raise RuntimeError(f"{repo}: {ruta} es un enlace simbólico.")
+        base = git("symbolic-ref", "--short", "HEAD", cwd=clon)
         if destino.exists():
             raise RuntimeError(f"{repo} ya tiene estándares en {DESTINO_ESTANDARES} ({base}).")
         abiertas = json.loads(gh("pr", "list", "--repo", repo, "--head", rama, "--state", "open",
@@ -741,8 +738,6 @@ def iniciar_estandares(nombre: str, plantilla: Path, opciones: list[str] | None 
 
 
 def comando_estandares(args: list[str], nombre: str | None = None) -> None:
-    import argparse
-
     prefijo = f"{nombre} " if nombre else ""
     ap = argparse.ArgumentParser(prog=f"equipo.py {prefijo}estandares")
     init = ap.add_subparsers(dest="comando", required=True).add_parser("init")
@@ -770,8 +765,6 @@ def comando_estandares(args: list[str], nombre: str | None = None) -> None:
     except (RuntimeError, OSError, ValueError) as e:
         sys.exit(str(e))
 
-
-# --------------------------------------------------------------------------- alta de proyectos
 
 def crear_proyecto(nombre: str, repos: list[str], crear_repos: bool, stack: str, descripcion: str,
                    log=print) -> dict:
@@ -915,8 +908,6 @@ def preparar_proyecto(nombre: str, log=print) -> list[str]:
     return pendientes
 
 
-# --------------------------------------------------------------------------- migración v3 → v4
-
 def migrar(nombre: str = "ensayo") -> None:
     viejo = LAB / "config.json"
     if not viejo.exists():
@@ -1001,7 +992,6 @@ def main() -> None:
         panel.servir(puerto, abrir="--no-abrir" not in a)
         return
     if a[0] in ("importar", "nuevo"):
-        import argparse
         ap = argparse.ArgumentParser(prog=f"equipo.py {a[0]}")
         ap.add_argument("nombre")
         ap.add_argument("--repo", action="append", required=True)
