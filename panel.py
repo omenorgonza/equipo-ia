@@ -298,8 +298,8 @@ def ollama_local(url: str) -> bool:
     except ValueError:
         # Un nombre: sus direcciones (cacheado, para no resolver en cada refresco de la vista).
         ips = cacheado(f"ollama-ips:{host}", 60, lambda: _direcciones(host))
-    # Loopback, 0.0.0.0 o una IP de una interfaz de esta máquina (p. ej. su IP de la LAN): se puede enlazar a ella.
-    return any(ip.is_loopback or ip.is_unspecified or _ip_propia(ip) for ip in ips)
+    # Todas loopback, 0.0.0.0 o de una interfaz propia: si una es remota, la VRAM puede venir de otra GPU.
+    return bool(ips) and all(ip.is_loopback or ip.is_unspecified or _ip_propia(ip) for ip in ips)
 
 
 def _direcciones(host: str) -> list:
