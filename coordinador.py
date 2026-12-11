@@ -53,6 +53,7 @@ from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
     entorno_limpio, env_con_pwd, expandir, fusionar, log, matar_arbol, pid_vivo, redactar, reloj, resolver_bin,
 )
+from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
 PROYECTO = os.environ.get("EQUIPO_IA_PROYECTO") or None
@@ -3238,13 +3239,6 @@ def bloqueantes(ronda: dict | None) -> list[dict]:
     return [h for h in (ronda or {}).get("hallazgos", []) if h["gravedad"] == "bloqueante"]
 
 
-def _ruta_hallazgo(archivo: str) -> str:
-    """Ruta comparable de un hallazgo: sin «./», comillas ni «:línea» al final."""
-    r = str(archivo or "").strip().strip("`'\"").replace("\\", "/")
-    r = re.sub(r":\d+(?:[-:]\d+)?$", "", r)
-    return r[2:] if r.startswith("./") else r
-
-
 REBAJA_SIN_REPRO = "sin cómo reproducirlo"
 REBAJA_NUEVO = "nuevo en esta ronda: no es un pendiente de una ronda anterior ni una regresión de las correcciones"
 REBAJA_SIN_RELACION = "sin `relacion` con las rondas anteriores: no consta que sea un pendiente ni una regresión"
@@ -3379,10 +3373,11 @@ def aplicar_criterio(hallazgos: list[dict], criterio: str, tipo: str, pendientes
 
 def veredicto_final(veredicto: str, criterio: str, rojas: bool, hallazgos: list[dict]) -> str:
     """Veredicto de la ronda tras aplicar_criterio. Estricto: el del revisor tal cual, salvo con pruebas en rojo o si
-    se rebajó algún hallazgo por no estar su regla en `bloquea:` (#97); entonces, como en los demás modos, «cambios»
+    se rebajó algún hallazgo por compilación comprobada o por una regla fuera de `bloquea:`. Entonces, «cambios»
     solo si queda algún bloqueante."""
-    por_regla = any(str(h.get("rebajado") or "").startswith("cita la regla ") for h in hallazgos)
-    if criterio == "estricto" and not rojas and not por_regla:
+    hubo_rebaja = any(h.get("rebajado") == REBAJA_COMPILACION
+                     or str(h.get("rebajado") or "").startswith("cita la regla ") for h in hallazgos)
+    if criterio == "estricto" and not rojas and not hubo_rebaja:
         return veredicto
     return "cambios" if any(h["gravedad"] == "bloqueante" for h in hallazgos) else "aprobada"
 
@@ -6288,6 +6283,7 @@ class Procesador:
                   estandares: tuple[dict[str, str], set[str]] | None = None) -> list[dict]:
         """revision.criterio sobre los hallazgos del revisor (ver aplicar_criterio). Pendientes: archivos con un
         bloqueante en una ronda anterior de este ciclo. `estandares`: reglas del proyecto y las de `bloquea:`."""
+        verificar_compilacion(hallazgos, wt)
         if criterio == "estricto" and not (estandares and estandares[0]):
             return hallazgos
         pendientes = {_ruta_hallazgo(h["archivo"]) for r in rev.get("rondas") or [] for h in bloqueantes(r)}
