@@ -19,9 +19,45 @@ jobs:
           python-version: "3.12"
       - name: Pruebas unitarias (pruebas/)
         run: python3 -m unittest discover -s pruebas -q
-  ensayos:
+  # El ensayo completo, repartido en grupos independientes (pruebas-dobles/ensayo/NN-*.sh) que corren a la vez,
+  # cada uno con su laboratorio simulado. Al añadir un grupo, añade su número a la matriz: el job `ensayos` falla si
+  # falta el recuento de alguno.
+  grupos:
+    name: ensayo (grupo ${{ matrix.grupo }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        grupo: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Ensayo, grupo ${{ matrix.grupo }}
+        run: bash pruebas-dobles/ensayo_completo.sh --grupo ${{ matrix.grupo }} /tmp/sim-ci
+      - name: Guardar el recuento del grupo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recuento-${{ matrix.grupo }}
+          path: /tmp/sim-ci-g${{ matrix.grupo }}-recuento.txt
+          if-no-files-found: ignore
+          retention-days: 7
+  # Juez final (el check «ensayos» de siempre): todos los grupos en verde y la suma de sus OK.
+  ensayos:
+    needs: grupos
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # OK del ensayo en main antes de repartirlo en grupos (#223): si baja, se ha perdido algo. --total cuenta el
+      # montaje común una sola vez (como main), así que sus repeticiones en cada grupo no inflan la suma.
+      OK_MINIMO: "387"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -29,8 +65,16 @@ jobs:
           python-version: "3.12"
       - name: Comprobar el tamaño de los módulos Python
         run: python3 herramientas/tamanos.py
-      - uses: actions/setup-node@v7
+      - uses: actions/download-artifact@v4
+        continue-on-error: true  # sin recuentos (grupos caídos), el paso siguiente lo dice y falla
         with:
-          node-version: "22"
-      - name: Ensayo completo del equipo
-        run: bash pruebas-dobles/ensayo_completo.sh /tmp/sim-ci
+          pattern: recuento-*
+          path: recuentos
+          merge-multiple: true
+      - name: Total del ensayo
+        run: |
+          mkdir -p recuentos
+          bash pruebas-dobles/ensayo_completo.sh --total recuentos
+          if [ "${{ needs.grupos.result }}" != success ]; then
+            echo "Algún grupo del ensayo no terminó en verde (${{ needs.grupos.result }})"; exit 1
+          fi
