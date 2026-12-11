@@ -1,0 +1,84 @@
+# Ensayo completo por grupos
+
+[← Índice de la documentación](README.md)
+
+El [ensayo completo](ci-y-pruebas.md#el-ensayo-completo-del-equipo-check-ensayos) repasa el equipo de punta a punta
+contra el GitHub simulado. Antes era un solo script que tardaba unos 15 minutos en GitHub. Ahora está repartido en
+**grupos independientes**: cada uno monta su propio laboratorio simulado, así que la CI los lanza **a la vez**
+(un job por grupo) y el resultado llega en lo que tarda el grupo más lento.
+
+## Cómo está organizado
+
+Todo vive en `pruebas-dobles/`:
+
+| Archivo | Qué hace |
+|---|---|
+| [`ensayo_completo.sh`](../pruebas-dobles/ensayo_completo.sh) | Lanzador: todos los grupos, uno solo, a la vez, la lista y el total. |
+| [`ensayo/montaje.sh`](../pruebas-dobles/ensayo/montaje.sh) | Montaje común (secciones 1 a 4): laboratorio simulado, ensayos del tablero, multiproyecto y CI como juez. Lo ejecutan todos los grupos. |
+| [`ensayo/ayudas.sh`](../pruebas-dobles/ensayo/ayudas.sh) | Funciones que usan varios grupos (`comprobar_rev`, `config_demo`, `diag_tarea`, `ci_demo`…) y `revlib.py` entero. Solo define cosas. |
+| `ensayo/NN-nombre.sh` | Un archivo por grupo, con sus secciones en el orden de siempre. |
+
+Los grupos actuales (`bash pruebas-dobles/ensayo_completo.sh --lista` los enseña con sus secciones):
+
+| Grupo | Archivo | Secciones |
+|---|---|---|
+| 1 | `01-conflictos-y-specs.sh` | 4 ter, 4 quater, 4 quater bis: conflictos con la base, commits ajenos y tareas de specs |
+| 2 | `02-revision.sh` | 4 quinquies, 4 quinquies bis: revisión entre agentes y criterio de revisión |
+| 3 | `03-revision-converge.sh` | 4 quinquies ter: revisión que converge y revisión antes de la PR |
+| 4 | `04-fallos-junior.sh` | 4 septies: fallos del junior, reintentos, escalado y cuotas |
+| 5 | `05-motores.sh` | 4 novies, 4 novies bis: Codex, segundo local, cadena de escalado, turnos de GPU y desbordes |
+| 6 | `06-cola-y-panel.sh` | 4 bis, 4 sexies, 4 octies, 4 decies y 5, 5b, 5c, 5a bis, 5d, 5e: tablero, cola de To Do y panel |
+| 7 | `07-grandes-y-agente.sh` | 4 decies bis, 5f: tareas grandes y agente asignado |
+| 8 | `08-avisos.sh` | 4 undecies (1.ª parte): diagnósticos, traductor, cuotas y actualización automática |
+| 9 | `09-avisos-y-movil.sh` | 4 undecies (2.ª parte), 4 duodecies: avisos de punta a punta y órdenes desde el móvil |
+| 10 | `10-estandares-y-vigia.sh` | 6, 6 bis, 7: estándares, vigía de escrituras fuera del worktree y compilación |
+
+Algunas secciones van juntas porque una comprueba el estado que deja otra. Por ejemplo, el panel (5) mira las
+dependencias de 4 octies y la cola de 4 decies, y 4 novies bis usa la configuración de motores de 4 novies. La
+cabecera de cada archivo lo explica.
+
+## Cómo lanzarlo
+
+```bash
+bash pruebas-dobles/ensayo_completo.sh                 # todos los grupos, uno tras otro (/tmp/sim-ci-gN)
+bash pruebas-dobles/ensayo_completo.sh --paralelo      # todos a la vez; la salida de cada uno, en /tmp/sim-ci-gN-salida.log
+bash pruebas-dobles/ensayo_completo.sh --grupo 6       # solo el grupo 6 (lo que hace cada job de la CI)
+bash pruebas-dobles/ensayo_completo.sh --grupo 6 /tmp/otra   # en otra carpeta: /tmp/otra-g6
+bash pruebas-dobles/ensayo_completo.sh --lista         # grupos y secciones
+```
+
+Cada grupo deja `<sim>-gN-salida.log` y `<sim>-gN-recuento.txt` (OK, fallos, código de salida y segundos). Al
+terminar, el lanzador suma los recuentos y acaba con `RESULTADO: todo en verde` o con los grupos que fallaron.
+Para repetir un fallo, lanza solo su grupo con `--grupo N`: tarda unos minutos en vez del ensayo entero.
+
+- **Sin opciones** el ensayo entero tarda algo más que antes, porque cada grupo monta su laboratorio (secciones
+  1 a 4). Para ir rápido en local, usa `--paralelo` o lanza solo el grupo que tocas.
+- **`--paralelo`** monta los grupos de uno en uno (`montar_simulacion.sh` reinicia el Ollama simulado que
+  comparten) y después los ensaya todos a la vez. En un PC con pocos núcleos puede no ir mucho más rápido que en
+  serie.
+- **No lances dos `--grupo` a la vez a mano**: cada montaje reinicia el Ollama simulado y cortaría al otro. Para
+  eso está `--paralelo`.
+
+## En la CI
+
+`ci-equipo.yml` tiene un job `ensayo (grupo N)` por grupo, en matriz y sin `fail-fast`, para ver todos los
+fallos de una vez. Cada job sube su recuento como artefacto. El job **`ensayos`**, que es el check de siempre,
+espera a todos. Comprueba el tamaño de los módulos Python, suma los recuentos con `--total`, imprime el total de
+OK y falla si algún grupo no terminó en verde, si falta su recuento o si el total baja de `OK_MINIMO`. Ese mínimo
+son los 387 OK del ensayo en un solo script.
+
+## Dónde añadir comprobaciones nuevas
+
+1. **Busca el grupo del tema** (la tabla de arriba o `--lista`) y añade la comprobación en su archivo, junto a la
+   sección que toca. Una sección nueva va con su `echo "== …"`, para que salga en `--lista` y en el log.
+2. **Usa `ok "mensaje"` y `mal "mensaje"`** (o un `python3 - <<'PY' && ok … || mal …`). Solo cuentan las
+   líneas que empiezan por `OK `.
+3. **Una función que solo usa tu grupo se define en su archivo.** Si la necesitan varios grupos, va a
+   `ayudas.sh`. Lo mismo con lo que añadas a `revlib.py`.
+4. **No dependas de otro grupo.** Cada grupo parte del montaje común, sin lo que hayan hecho los demás. Si tu
+   comprobación necesita el estado que deja otra sección, ponla en el mismo grupo, detrás de esa sección.
+5. **Puertos y carpetas**: usa rutas bajo `$S` (cada grupo tiene la suya) y pide un puerto libre al sistema
+   (`bind` al puerto 0). Los puertos fijos que ya hay (8791 en el grupo 6 y 8793 en el 7) son de un solo grupo.
+6. **Un grupo que tarde mucho más que los demás alarga toda la CI.** Si pasa, pártelo: crea
+   `ensayo/NN-nombre.sh` con el número siguiente y añade ese número a la matriz de `ci-equipo.yml`. El job
+   `ensayos` falla si un grupo no tiene recuento, así que no se queda fuera sin que se note.
