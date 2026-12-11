@@ -14,7 +14,7 @@ Todo vive en `pruebas-dobles/`:
 | Archivo | Qué hace |
 |---|---|
 | [`ensayo_completo.sh`](../pruebas-dobles/ensayo_completo.sh) | Lanzador: todos los grupos, uno solo, a la vez, la lista y el total. |
-| [`ensayo/montaje.sh`](../pruebas-dobles/ensayo/montaje.sh) | Montaje común (secciones 1 a 4): laboratorio simulado, ensayos del tablero, multiproyecto y CI como juez. Lo ejecutan todos los grupos. |
+| [`ensayo/montaje.sh`](../pruebas-dobles/ensayo/montaje.sh) | Montaje común (secciones 1 a 4): laboratorio simulado con su propio Ollama simulado, ensayos del tablero, multiproyecto y CI como juez. Lo ejecutan todos los grupos. |
 | [`ensayo/ayudas.sh`](../pruebas-dobles/ensayo/ayudas.sh) | Funciones que usan varios grupos (`comprobar_rev`, `config_demo`, `diag_tarea`, `ci_demo`…) y `revlib.py` entero. Solo define cosas. |
 | `ensayo/NN-nombre.sh` | Un archivo por grupo, con sus secciones en el orden de siempre. |
 
@@ -47,17 +47,21 @@ bash pruebas-dobles/ensayo_completo.sh --grupo 6 /tmp/otra   # en otra carpeta: 
 bash pruebas-dobles/ensayo_completo.sh --lista         # grupos y secciones
 ```
 
-Cada grupo deja `<sim>-gN-salida.log` y `<sim>-gN-recuento.txt` (OK, fallos, código de salida y segundos). Al
-terminar, el lanzador suma los recuentos y acaba con `RESULTADO: todo en verde` o con los grupos que fallaron.
-Para repetir un fallo, lanza solo su grupo con `--grupo N`: tarda unos minutos en vez del ensayo entero.
+Cada grupo deja `<sim>-gN-salida.log` y `<sim>-gN-recuento.txt` (OK propios, OK del montaje, fallos, código de
+salida y segundos). Al terminar, el lanzador suma los recuentos y acaba con `RESULTADO: todo en verde` o con los
+grupos que fallaron. Para repetir un fallo, lanza solo su grupo con `--grupo N`: tarda unos minutos en vez del
+ensayo entero.
 
 - **Sin opciones** el ensayo entero tarda algo más que antes, porque cada grupo monta su laboratorio (secciones
   1 a 4). Para ir rápido en local, usa `--paralelo` o lanza solo el grupo que tocas.
-- **`--paralelo`** monta los grupos de uno en uno (`montar_simulacion.sh` reinicia el Ollama simulado que
-  comparten) y después los ensaya todos a la vez. En un PC con pocos núcleos puede no ir mucho más rápido que en
-  serie.
-- **No lances dos `--grupo` a la vez a mano**: cada montaje reinicia el Ollama simulado y cortaría al otro. Para
-  eso está `--paralelo`.
+- **`--paralelo`** lanza todos los grupos a la vez, montaje incluido. En un PC con pocos núcleos puede no ir mucho
+  más rápido que en serie.
+- **Cada grupo tiene su propio Ollama simulado** en un puerto libre que elige al montar (lo guarda en
+  `<sim>-gN.ollama-puerto`) y al terminar para solo ese. `montar_simulacion.sh` usa un puerto fijo y mata todos los
+  `fake_ollama.py`, así que `montaje.sh` ejecuta una copia adaptada, sin ese `pkill` y con el puerto del grupo (si el
+  script cambia y la adaptación deja de encajar, el montaje falla y lo dice). Por eso puedes lanzar a mano dos
+  `--grupo` a la vez, o dos ensayos enteros, **siempre que usen carpetas distintas** (`--grupo 4 /tmp/ensayo-a` y
+  `--grupo 5 /tmp/ensayo-b`). Con la misma carpeta y el mismo grupo sí se pisarían: es el mismo laboratorio.
 
 ## En la CI
 
@@ -67,18 +71,24 @@ espera a todos. Comprueba el tamaño de los módulos Python, suma los recuentos 
 OK y falla si algún grupo no terminó en verde, si falta su recuento o si el total baja de `OK_MINIMO`. Ese mínimo
 son los 387 OK del ensayo en un solo script.
 
+El total cuenta **una sola vez** el montaje común, igual que el script único, que montaba una vez: sus
+comprobaciones salen como `MONTAJE OK` (no como `OK`) en todos los grupos, cada recuento las guarda aparte
+(`montaje=`) y `--total` suma los OK propios de cada grupo más el montaje de uno solo (el menor). Así, las diez
+repeticiones del montaje no pueden tapar una comprobación perdida al mover secciones entre grupos.
+
 ## Dónde añadir comprobaciones nuevas
 
 1. **Busca el grupo del tema** (la tabla de arriba o `--lista`) y añade la comprobación en su archivo, junto a la
    sección que toca. Una sección nueva va con su `echo "== …"`, para que salga en `--lista` y en el log.
-2. **Usa `ok "mensaje"` y `mal "mensaje"`** (o un `python3 - <<'PY' && ok … || mal …`). Solo cuentan las
-   líneas que empiezan por `OK `.
+2. **Usa `ok "mensaje"` y `mal "mensaje"`** (o un `python3 - <<'PY' && ok … || mal …`). En los grupos, `ok`
+   escribe una línea `OK `; en `montaje.sh`, una `MONTAJE OK ` (cuenta una vez en el total, no una por grupo).
 3. **Una función que solo usa tu grupo se define en su archivo.** Si la necesitan varios grupos, va a
    `ayudas.sh`. Lo mismo con lo que añadas a `revlib.py`.
 4. **No dependas de otro grupo.** Cada grupo parte del montaje común, sin lo que hayan hecho los demás. Si tu
    comprobación necesita el estado que deja otra sección, ponla en el mismo grupo, detrás de esa sección.
 5. **Puertos y carpetas**: usa rutas bajo `$S` (cada grupo tiene la suya) y pide un puerto libre al sistema
-   (`bind` al puerto 0). Los puertos fijos que ya hay (8791 en el grupo 6 y 8793 en el 7) son de un solo grupo.
+   (`bind` al puerto 0), como hace el montaje con el Ollama simulado. Para hablar con él usa `$FAKE_OLLAMA`, no
+   el 11999. Los puertos fijos que ya hay (8791 en el grupo 6 y 8793 en el 7) son de un solo grupo.
 6. **Un grupo que tarde mucho más que los demás alarga toda la CI.** Si pasa, pártelo: crea
    `ensayo/NN-nombre.sh` con el número siguiente y añade ese número a la matriz de `ci-equipo.yml`. El job
    `ensayos` falla si un grupo no tiene recuento, así que no se queda fuera sin que se note.

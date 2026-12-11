@@ -12,7 +12,8 @@
 #   bash pruebas-dobles/ensayo_completo.sh --total <carpeta>      suma los recuentos de los grupos (job de la CI)
 #
 # El grupo N usa la carpeta <sim>-gN (por defecto /tmp/sim-ci-gN) y deja <sim>-gN-salida.log y
-# <sim>-gN-recuento.txt (OK, fallos, código de salida y segundos).
+# <sim>-gN-recuento.txt (OK propios, OK del montaje común, fallos, código de salida y segundos). Cada grupo usa su
+# propio Ollama simulado en un puerto libre: dos ensayos con carpetas distintas pueden ir a la vez sin pisarse.
 set -euo pipefail
 ORIG=$(cd "$(dirname "$0")/.." && pwd)
 ENSAYO="$ORIG/pruebas-dobles/ensayo"
@@ -41,13 +42,16 @@ if [ "${1:-}" = --interno ]; then
   ENSAYO_GRUPO=$2; S=$3
   ENSAYO_ARCHIVO=$(archivo_grupo "$ENSAYO_GRUPO")
   FALLOS=0
-  ENSAYO_PRIMERO=$(grupos); ENSAYO_PRIMERO=${ENSAYO_PRIMERO%%$'\n'*}
-  if [ "$ENSAYO_GRUPO" = "$ENSAYO_PRIMERO" ]; then
-    ok() { echo "OK    $*"; }
-  else  # el montaje es igual en todos los grupos: sus OK solo cuentan en el primero
-    ok() { echo "ok    (montaje, cuenta en el grupo $ENSAYO_PRIMERO) $*"; }
-  fi
+  # El montaje es igual en todos los grupos: sus OK llevan su propia marca y --total los suma una sola vez.
+  ok() { echo "MONTAJE OK    $*"; }
   mal() { echo "FALLO $*"; FALLOS=$((FALLOS + 1)); }
+  # Cada grupo arranca su propio Ollama simulado (montaje.sh) y aquí se para solo ese, nunca el de otro grupo.
+  parar_ollama() {
+    local p
+    p=$(cat "$S.ollama-puerto" 2>/dev/null || true)
+    if [[ "$p" =~ ^[0-9]+$ ]]; then pkill -f "fake_ollama\.py $p\$" 2>/dev/null || true; fi
+  }
+  trap parar_ollama EXIT
   # shellcheck source=ensayo/montaje.sh
   . "$ENSAYO/montaje.sh"
   ok() { echo "OK    $*"; }
@@ -62,30 +66,33 @@ fi
 
 uso() { sed -n '8,12p' "$YO" | sed 's/^# //'; }
 
-correr_grupo() {  # correr_grupo <n> <base> <fase: ""|seguir> <mostrar: si|no> → código de salida del grupo
-  local n=$1 s="$2-g$1" fase=$3 mostrar=$4 inicio codigo oks fallos
+correr_grupo() {  # correr_grupo <n> <base> <mostrar: si|no> → código de salida del grupo
+  local n=$1 s="$2-g$1" mostrar=$3 inicio codigo oks montaje fallos
   local log="$s-salida.log" recuento="$s-recuento.txt"
   inicio=$(date +%s)
   rm -f "$recuento"
-  [ "$fase" = seguir ] || : > "$log"
   set +e
   if [ "$mostrar" = si ]; then
-    ENSAYO_FASE="$fase" bash "$YO" --interno "$n" "$s" 2>&1 | tee -a "$log"
+    bash "$YO" --interno "$n" "$s" 2>&1 | tee "$log"
     codigo=${PIPESTATUS[0]}
   else
-    ENSAYO_FASE="$fase" bash "$YO" --interno "$n" "$s" >> "$log" 2>&1
+    bash "$YO" --interno "$n" "$s" > "$log" 2>&1
     codigo=$?
   fi
   set -e
-  oks=$(grep -c '^OK ' "$log" || true)
+  oks=$(grep -c '^OK ' "$log" || true)            # comprobaciones propias del grupo
+  montaje=$(grep -c '^MONTAJE OK ' "$log" || true)  # las del montaje común (iguales en todos los grupos)
   fallos=$(grep -c '^FALLO ' "$log" || true)
-  echo "grupo=$n archivo=$(basename "$(archivo_grupo "$n")") ok=$oks fallos=$fallos codigo=$codigo" \
-       "segundos=$(( $(date +%s) - inicio ))" > "$recuento"
+  echo "grupo=$n archivo=$(basename "$(archivo_grupo "$n")") ok=$oks montaje=$montaje fallos=$fallos" \
+       "codigo=$codigo segundos=$(( $(date +%s) - inicio ))" > "$recuento"
   return "$codigo"
 }
 
+# El total es la suma de los OK propios de cada grupo MÁS los del montaje común contados una sola vez (el menor de los
+# grupos: todos ejecutan el mismo montaje). Así coincide con el ensayo de un solo script, que montaba una vez, y las
+# repeticiones del montaje no pueden compensar comprobaciones perdidas al repartir las secciones.
 sumar() {  # sumar <carpeta> [<prefijo>]: suma los <prefijo>-gN-recuento.txt (cualquier prefijo si falta)
-  local carpeta=$1 prefijo=${2:-} n f x ok_n cod oks=0 grupos_n=0 malos="" codigo=0
+  local carpeta=$1 prefijo=${2:-} n f x ok_n mon_n cod oks=0 montaje="" grupos_n=0 malos="" codigo=0
   for n in $(grupos); do
     grupos_n=$((grupos_n + 1)); f=""
     if [ -n "$prefijo" ]; then
@@ -98,10 +105,15 @@ sumar() {  # sumar <carpeta> [<prefijo>]: suma los <prefijo>-gN-recuento.txt (cu
     fi
     echo "  $(cat "$f")"
     ok_n=$(sed -n 's/.* ok=\([0-9]*\).*/\1/p' "$f"); cod=$(sed -n 's/.* codigo=\([0-9]*\).*/\1/p' "$f")
+    mon_n=$(sed -n 's/.* montaje=\([0-9]*\).*/\1/p' "$f")
     oks=$((oks + ${ok_n:-0}))
+    if [ -z "$montaje" ] || [ "${mon_n:-0}" -lt "$montaje" ]; then montaje=${mon_n:-0}; fi
     if [ "${cod:-1}" != 0 ]; then malos="$malos $n"; codigo=1; fi
   done
-  echo "TOTAL: $oks OK en $grupos_n grupos"
+  montaje=${montaje:-0}
+  echo "TOTAL: $((oks + montaje)) OK en $grupos_n grupos ($montaje del montaje común, contados una vez," \
+       "y $oks propios de los grupos)"
+  oks=$((oks + montaje))
   if [ -n "${OK_MINIMO:-}" ] && [ "$oks" -lt "$OK_MINIMO" ]; then
     echo "Hay menos OK que el mínimo ($OK_MINIMO): ¿se ha perdido alguna comprobación al mover el ensayo?"; codigo=1
   fi
@@ -141,29 +153,22 @@ CODIGO=0
 
 case "$MODO" in
   grupo)
-    correr_grupo "$N" "$BASE" "" si || CODIGO=1
+    correr_grupo "$N" "$BASE" si || CODIGO=1
     cat "$BASE-g$N-recuento.txt" ;;
   todos)
     for n in $(grupos); do
       echo "######## Grupo $n: $(basename "$(archivo_grupo "$n")")"
-      correr_grupo "$n" "$BASE" "" si || CODIGO=1
+      correr_grupo "$n" "$BASE" si || CODIGO=1
     done
     echo
     echo "Recuento de los grupos del ensayo:"
     sumar "$(dirname "$BASE")" "$(basename "$BASE")" || CODIGO=1 ;;
   paralelo)
-    # montar_simulacion.sh reinicia el Ollama simulado (pkill) que comparten los grupos: se monta de uno en uno y
-    # después se lanzan todos a la vez desde su montaje.
-    for n in $(grupos); do
-      echo "Montando el grupo $n…"
-      rm -f "$BASE-g$n-recuento.txt"
-      ENSAYO_FASE=montar bash "$YO" --interno "$n" "$BASE-g$n" > "$BASE-g$n-salida.log" 2>&1 \
-        || { tail -20 "$BASE-g$n-salida.log"; echo "FALLO montaje del grupo $n"; }
-    done
+    # Cada grupo monta su laboratorio con su propio Ollama simulado (montaje.sh), así que se lanzan todos a la vez.
     echo "Ensayando los grupos a la vez (salida de cada uno en $BASE-gN-salida.log)…"
     PIDS=()
     for n in $(grupos); do
-      correr_grupo "$n" "$BASE" seguir no &
+      correr_grupo "$n" "$BASE" no &
       PIDS+=("$!")
     done
     for p in "${PIDS[@]}"; do wait "$p" || CODIGO=1; done
@@ -180,5 +185,5 @@ case "$MODO" in
     sumar "$(dirname "$BASE")" "$(basename "$BASE")" || CODIGO=1 ;;
 esac
 
-pkill -f fake_ollama.py 2>/dev/null || true
+# Sin pkill global: cada grupo para su propio Ollama simulado al salir y no corta los de otros ensayos en marcha.
 exit "$CODIGO"

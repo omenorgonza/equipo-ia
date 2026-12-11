@@ -55,7 +55,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      OK_MINIMO: "387"  # OK del ensayo en main antes de repartirlo en grupos (#223): si baja, se ha perdido algo
+      # OK del ensayo en main antes de repartirlo en grupos (#223): si baja, se ha perdido algo. --total cuenta el
+      # montaje común una sola vez (como main), así que sus repeticiones en cada grupo no inflan la suma.
+      OK_MINIMO: "387"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

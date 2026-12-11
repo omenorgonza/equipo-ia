@@ -1,30 +1,41 @@
 # Montaje común de todos los grupos del ensayo (secciones 1 a 4). Lo carga ensayo_completo.sh con `.`:
-# usa S, ORIG, ok y mal de allí. Cada grupo monta su propio laboratorio en $S (p. ej. /tmp/sim-ci-g3), así que dos
-# grupos a la vez no comparten estado. Solo el primer grupo cuenta los OK del montaje (los demás los marcan
-# «(montaje)»), para que la suma de los grupos no repita comprobaciones.
+# usa S, ORIG, ok, mal y parar_ollama de allí. Cada grupo monta su propio laboratorio en $S (p. ej. /tmp/sim-ci-g3)
+# con su propio Ollama simulado en un puerto libre, así que dos grupos a la vez no comparten estado ni servicios.
+# Los OK del montaje salen como «MONTAJE OK» en todos los grupos y el lanzador los suma UNA sola vez: sus
+# repeticiones no pueden tapar comprobaciones perdidas de un grupo.
 #
-# ENSAYO_FASE: «montar» se detiene tras montar_simulacion.sh; «seguir» parte de un montaje ya hecho. --paralelo lo
-# usa para montar los grupos de uno en uno, porque montar_simulacion.sh reinicia el Ollama simulado (pkill) que
-# comparten todos.
-if [ "${ENSAYO_FASE:-}" != seguir ]; then
-  rm -rf "$S" "$S".*
-  mkdir -p "$(dirname "$S")"
-fi
+# montar_simulacion.sh arranca el Ollama simulado en el puerto fijo 11999 y antes mata cualquier fake_ollama.py
+# (pkill): dos montajes a la vez se cortarían el uno al otro. Por eso se ejecuta una copia adaptada, sin el pkill y
+# con el puerto del grupo, que queda en $S.ollama-puerto para que el lanzador pare solo ese servidor al terminar.
+parar_ollama
+rm -rf "$S" "$S".*
+mkdir -p "$(dirname "$S")"
 # Configuración de git aislada: los remotos simulados (url.insteadOf) no se mezclan con otras simulaciones.
 export GIT_CONFIG_GLOBAL="$S.gitconfig"
-if [ "${ENSAYO_FASE:-}" != seguir ]; then
-  : > "$GIT_CONFIG_GLOBAL"
-  git config --global user.email "ci@equipo-ia.local"
-  git config --global user.name "IA-Team CI"
-  git config --global init.defaultBranch main
+: > "$GIT_CONFIG_GLOBAL"
+git config --global user.email "ci@equipo-ia.local"
+git config --global user.name "IA-Team CI"
+git config --global init.defaultBranch main
 
-  echo "== 1. Montar el laboratorio simulado (piloto v3: issues, caída tras push, migración a tablero)"
-  bash "$ORIG/pruebas-dobles/montar_simulacion.sh" "$S" > "$S.montaje.log" 2>&1 || { cat "$S.montaje.log"; exit 1; }
-  if [ "${ENSAYO_FASE:-}" = montar ]; then exit 0; fi
+echo "== 1. Montar el laboratorio simulado (piloto v3: issues, caída tras push, migración a tablero)"
+ENSAYO_OLLAMA=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+echo "$ENSAYO_OLLAMA" > "$S.ollama-puerto"
+ENSAYO_MONTAR=$(sed -e '/^pkill -f fake_ollama\.py/d' -e "s/11999/$ENSAYO_OLLAMA/g" \
+  "$ORIG/pruebas-dobles/montar_simulacion.sh")
+# La copia no debe conservar el pkill ni el puerto fijo, y el puerto nuevo debe estar en la config, env.sh y el arranque.
+if grep -qE 'pkill|11999' <<< "$ENSAYO_MONTAR" || [ "$(grep -c "$ENSAYO_OLLAMA" <<< "$ENSAYO_MONTAR")" -lt 3 ]; then
+  echo "FALLO no pude adaptar montar_simulacion.sh al Ollama propio del grupo (¿ha cambiado?): revisa ensayo/montaje.sh"
+  exit 1
 fi
+# Con `bash -c`, $0 es la ruta real del script: montar_simulacion.sh calcula ORIG a partir de ella.
+bash -c "$ENSAYO_MONTAR" "$ORIG/pruebas-dobles/montar_simulacion.sh" "$S" > "$S.montaje.log" 2>&1 \
+  || { cat "$S.montaje.log"; exit 1; }
 cd "$S/lab"
 # shellcheck disable=SC1091
 . "$S/env.sh"
+python3 -c "import os, urllib.request; urllib.request.urlopen(os.environ['FAKE_OLLAMA'] + '/api/tags', timeout=5)" \
+  && [ "$FAKE_OLLAMA" = "http://127.0.0.1:$ENSAYO_OLLAMA" ] && grep -q "127.0.0.1:$ENSAYO_OLLAMA" config.json \
+  && ok "Ollama simulado propio del grupo (puerto $ENSAYO_OLLAMA)" || mal "Ollama simulado propio del grupo"
 mkdir -p "$S/remotos"; export FAKE_GH_REMOTOS="$S/remotos"
 export EQUIPO_IA_NOTIFICAR=0  # sin globos de Windows durante el ensayo (la sección 4 undecies prueba la notificación)
 
