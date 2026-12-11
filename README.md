@@ -46,6 +46,7 @@ Toda la documentación vive en [`docs/`](docs/README.md):
 - [Panel](docs/panel.md): qué hace el panel local y cada uno de sus botones.
 - [Tablero](docs/tablero.md): columnas, quién mueve cada tarjeta, campos, vistas y etiquetas.
 - [CI y pruebas](docs/ci-y-pruebas.md): la CI como juez, ensayo completo, pruebas dobles y ensayos de aceptación.
+- [Ensayo por grupos](docs/ensayo.md): grupos del ensayo completo, cómo lanzar uno solo y dónde añadir comprobaciones.
 - [Mantenimiento](docs/mantenimiento.md): workflows de Actions, versiones, seguridad, normativa, deuda, despliegue y PRO.
 - [Agentes y lecciones](docs/agentes-y-lecciones.md): perfiles, revisión entre agentes, escalado, motores del
   equipo, lecciones y skills.

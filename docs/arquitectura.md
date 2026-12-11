@@ -36,7 +36,8 @@ equipo-ia-lab/
   proyecto. Queda fuera de git. Los worktrees de sus tareas, normalmente fuera del lab (ver
   [Dónde viven los worktrees](#dónde-viven-los-worktrees)).
 - **`ensayo.py`, `ensayo_tablero.py`, `pruebas-dobles/`**: ensayos y dobles de GitHub, agentes y Ollama (ver
-  [CI y pruebas](ci-y-pruebas.md)).
+  [CI y pruebas](ci-y-pruebas.md)). El ensayo completo (`pruebas-dobles/ensayo_completo.sh`) se reparte en
+  grupos independientes en `pruebas-dobles/ensayo/` que la CI ejecuta a la vez (ver [Ensayo por grupos](ensayo.md)).
 
 Disposición de una instalación de un solo proyecto (v3; en la v4 `config.json`, `repo/`, `worktrees/` y `estado/`
 viven dentro de `proyectos/<nombre>/`):
