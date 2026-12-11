@@ -152,8 +152,9 @@ El formato (detallado en
   (`[A-Z]+-[0-9]{2}`, por ejemplo `NOM-02`, `SEG-10`). El ID debe ser único en
   toda la carpeta; si se repite, vale la primera definición (por orden de archivo
   y línea) y el coordinador avisa en su log.
-- El campo `bloquea:` puede citar IDs de otros archivos y el lector avisa de
-  referencias sin definición.
+- La sección `bloquea:` puede citar IDs de otros archivos; su formato y qué
+  ocurre con los IDs sin definición se explica en
+  [«Decidir qué reglas van en `bloquea:`»](#decidir-qué-reglas-van-en-bloquea).
 - Para añadir una regla, elige un prefijo que agrupe el tema y el siguiente
   número libre. Para editarla, cambia su texto sin tocar el ID, así los
   hallazgos antiguos siguen apuntando a la misma regla.
