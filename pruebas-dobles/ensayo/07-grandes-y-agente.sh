@@ -439,6 +439,13 @@ from aglib import *
 poner(int(os.environ["NA"]), Estado="Planning"); poner(int(os.environ["NC"]), Estado="Planning")
 poner(int(os.environ["NE"]), Estado="Planning")
 poner(int(os.environ["NDO"]), Estado="Doing")
+# El grupo no depende del 6 (que es quien prepara las vistas en 4 bis): si el tablero demo aún tiene solo
+# la vista por defecto de fake_gh, se crean aquí las mismas vistas «Tablero» y «Planning».
+s = estado(); p = proyecto(s)
+if not any(v.get("name") == "Tablero" for v in p.get("views", [])):
+    p["views"] = [{"name": "Tablero", "layout": "BOARD_LAYOUT", "agrupar": ["Status"]},
+                  {"name": "Planning", "layout": "TABLE_LAYOUT"}]
+    guardar(s)
 PY
 python3 equipo.py demo agente > "$S.ag1.log" 2>&1 || true
 E1=$(PYTHONPATH="$S.aglib" python3 -c "from aglib import *; print(escrituras())")
