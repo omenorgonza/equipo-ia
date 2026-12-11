@@ -227,6 +227,15 @@ with open(st, "w") as f:
 PY
 # #187, por el flujo real: el planificador sugiere a local (max_kb_archivos 40) una subtarea con 120 KB de archivos
 # (datos/grande-187.txt, subido antes) → la hija se crea y se anuncia para otro agente, nunca para local
+# El grupo no hereda el archivo grande que sube el grupo 5 (05-motores.sh): se sube aquí si falta
+if ! git --git-dir="$REM" cat-file -e main:datos/grande-187.txt 2>/dev/null; then
+  D187=$(mktemp -d "$S.grande7.XXXXXX")
+  git clone -q --branch main "$REM" "$D187/c"
+  mkdir -p "$D187/c/datos"
+  python3 -c "import sys; open(sys.argv[1], 'w').write(('x' * 1023 + '\n') * 120)" "$D187/c/datos/grande-187.txt"
+  git -C "$D187/c" add -A && git -C "$D187/c" commit -qm "Datos grandes (#187)" && git -C "$D187/c" push -q origin main
+  rm -rf "$D187"
+fi
 cp proyectos/demo/config.json "$S.demo-plan187.bak"
 python3 - <<'PY'
 import json
