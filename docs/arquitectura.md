@@ -24,6 +24,8 @@ equipo-ia-lab/
   `importar`, `nuevo` y `migrar`. Para cada proyecto lanza el coordinador con su configuración.
 - **`coordinador.py`**: diagnóstico, una-vez, vigilar, parar, estado, reanudar, probar, configurar-local.
   Recoge las tareas de To Do, invoca al agente, verifica, publica la PR y espera la CI y la revisión.
+- **`iateam/`**: paquete al que se va moviendo `coordinador.py` por partes (épica #198; ver
+  [El paquete `iateam/`](#el-paquete-iateam)).
 - **`tablero.py`**: el GitHub Project del proyecto: `crear`, `verificar`, `rehacer`, `migrar`, `ver`, `nueva`,
   `siguiente` (ver [Tablero](tablero.md)). Su lógica compartida está en `repo-plantilla/.equipo-ia/tablero_lib.py`.
 - **`panel.py` + `panel.html`**: el [panel](panel.md) web local (127.0.0.1).
@@ -63,6 +65,24 @@ que ya superaban ese límite cuando se introdujo la regla.
 Al acortar uno de esos módulos, ejecuta `python3 herramientas/tamanos.py --actualizar`
 e incluye el cambio del JSON en la misma PR. El comando solo reduce topes y
 conserva las reducciones incluso por debajo de 800 líneas.
+
+## El paquete `iateam/`
+
+`coordinador.py` se parte en módulos del paquete `iateam/` sin cambiar su comportamiento (épica #198). Cada
+corte sigue el mismo patrón, fijado en R3 (#201):
+
+- El código se **mueve tal cual** a `iateam/<módulo>.py`. En `coordinador.py` solo se borra lo movido y se
+  añade un `from iateam.<módulo> import (…)` que lo **reexporta**: `import coordinador as C; C.ejecutar` sigue
+  valiendo para `panel.py`, `equipo.py`, `tablero.py`, los ensayos y las pruebas.
+- Los módulos de `iateam/` no importan `coordinador.py`: las dependencias van de `coordinador.py` hacia el paquete.
+- Se mueve junto lo que se llama entre sí, para que sustituir `C.<función>` en un ensayo siga afectando a quien la
+  usa desde `coordinador.py`.
+- Cada corte baja el tope de `coordinador.py` en `herramientas/tamanos.json` y trae sus pruebas en
+  `pruebas/test_<módulo>.py`.
+
+| Módulo | Contenido |
+|---|---|
+| `iateam/sistema.py` | `log`, `ahora`, `reloj`, `fusionar`, `_paginas_json`, `redactar`, `IS_WIN`, `entorno_limpio` y el lanzamiento de procesos: `resolver_bin`, `expandir`, `env_con_pwd`, `ejecutar`, `ejecutar_en_directo`, `matar_arbol`, `pid_vivo` |
 
 ## Dónde viven los worktrees
 
