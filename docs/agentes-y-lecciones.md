@@ -75,9 +75,14 @@ una vista del tablero que la API de Projects no expone). El coordinador lo compr
   _motivo_», y la sección «Revisión entre agentes» indica el criterio y cuántos se han rebajado. Los rebajados no
   generan lecciones (el autor no tuvo que corregirlos).
 
-`"criterio": "estricto"` deja el comportamiento anterior: cualquier bloqueante del revisor bloquea, sin
-`como_reproducir` ni `relacion`, sin las reglas de la sección siguiente y sin tarjeta de flecos (salvo que pongas
-`"tarjeta_flecos": true`).
+`"criterio": "estricto"` acepta los bloqueantes del revisor sin exigir `como_reproducir` ni `relacion`, con las
+excepciones de compilación y estándares del proyecto. La tarjeta de flecos se activa con `"tarjeta_flecos": true`.
+
+En todos los modos, incluido el estricto, si el revisor marca un archivo `.py` como bloqueante porque «no compila»
+(por ejemplo, `SyntaxError` o `IndentationError`), el coordinador intenta compilarlo en memoria en el worktree,
+sin ejecutarlo. Si compila, el hallazgo pasa a menor y `rebajado` indica el motivo. Un error de compilación real
+sigue bloqueando y, si el archivo no se puede comprobar, esta verificación conserva el hallazgo original.
+Los hallazgos con origen `pruebas` quedan fuera de esta comprobación.
 
 `"criterio": "laxa"` (o la etiqueta **`revision:laxa`** en la issue, que manda sobre el `config.json` solo para esa
 tarea) es aún más corta: **solo bloquean los criterios de aceptación incumplidos** (el revisor cita el criterio en el
