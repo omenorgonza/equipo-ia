@@ -71,6 +71,36 @@ espera a todos. Comprueba el tamaño de los módulos Python, suma los recuentos 
 OK y falla si algún grupo no terminó en verde, si falta su recuento o si el total baja de `OK_MINIMO`. Ese mínimo
 son los 387 OK del ensayo en un solo script.
 
+### Pruebas por niveles (#224)
+
+Cada PR paga solo el ensayo que necesita. Las unitarias y la comprobación de tamaños corren siempre.
+
+| Nivel | Cuándo | Grupos del ensayo |
+|---|---|---|
+| **Rápido** | PR sin etiqueta (subtareas intermedias) y push a `main` | Solo los afectados por los archivos de la PR. Unos 1-3 min. |
+| **Completo** | PR con la etiqueta `ensayo:completo` | Todos, con `--total` y `OK_MINIMO`. |
+| **Nocturno** | Cada noche sobre `main` (03:17 UTC) o a mano: Actions → ci-equipo → *Run workflow* | Todos, como el completo. |
+
+- **Quién pone `ensayo:completo`:** el coordinador, al crear la PR (`iateam/niveles.py`). La pone en las
+  tarjetas sueltas y en la última subtarea de una feature (la última de la sección «Subtareas» de la madre). Las
+  subtareas intermedias se quedan en el rápido. Si no puede saber si una hija es la última, pide el completo. Si
+  GitHub falla al etiquetar, la tarea sigue y queda una línea en el log para ponerla a mano. Poner o quitar la
+  etiqueta a mano vuelve a lanzar la CI con el nivel nuevo.
+- **Qué grupos se lanzan** lo decide [`herramientas/grupos_afectados.py`](../herramientas/grupos_afectados.py)
+  con su `MAPA`. Un `NN-*.sh` lanza su grupo, y los módulos con grupo propio lanzan ese grupo (`panel.py` → 6).
+  `docs/`, `pruebas/` y las lecciones no lanzan ninguno. El montaje común (`montaje.sh`, `ayudas.sh`, `comun.sh`),
+  los dobles compartidos y el propio workflow lanzan todos. **Un archivo que no está en el mapa lanza todos**
+  (`coordinador.py`, `iateam/`…): ante la duda, se prueba todo. El job `seleccion` deja en su log y en el resumen
+  de la ejecución qué grupos se lanzan, cuáles se saltan y por qué archivo. Para verlo en local:
+  `git diff --name-only main... | python3 herramientas/grupos_afectados.py -`.
+- **El juez del rápido** (`grupos_afectados.py --comprobar`) exige que cada grupo lanzado tenga su recuento con
+  código 0. No aplica `OK_MINIMO`, porque solo corre una parte del ensayo. Si no hay ningún grupo afectado,
+  bastan los tamaños y las unitarias.
+- **El rápido acepta un riesgo a propósito:** un módulo también puede romper grupos que no son el suyo (los grupos
+  2, 7, 8 y 9 también importan `panel.py`). Por eso la última subtarea pasa siempre el completo antes de cerrar la
+  feature, y el nocturno revisa `main` cada noche. Si un grupo depende de verdad de otro módulo, añádelo a su
+  entrada del `MAPA`.
+
 El total cuenta **una sola vez** el montaje común, igual que el script único, que montaba una vez: sus
 comprobaciones salen como `MONTAJE OK` (no como `OK`) en todos los grupos, cada recuento las guarda aparte
 (`montaje=`) y `--total` suma los OK propios de cada grupo más el montaje de uno solo (el menor). Así, las diez
@@ -90,5 +120,6 @@ repeticiones del montaje no pueden tapar una comprobación perdida al mover secc
    (`bind` al puerto 0), como hace el montaje con el Ollama simulado. Para hablar con él usa `$FAKE_OLLAMA`, no
    el 11999. Los puertos fijos que ya hay (8791 en el grupo 6 y 8793 en el 7) son de un solo grupo.
 6. **Un grupo que tarde mucho más que los demás alarga toda la CI.** Si pasa, pártelo: crea
-   `ensayo/NN-nombre.sh` con el número siguiente y añade ese número a la matriz de `ci-equipo.yml`. El job
-   `ensayos` falla si un grupo no tiene recuento, así que no se queda fuera sin que se note.
+   `ensayo/NN-nombre.sh` con el número siguiente. La matriz de `ci-equipo.yml` sale de los `NN-*.sh` que haya
+   (`grupos_afectados.py`), y en el completo el job `ensayos` falla si un grupo no tiene recuento, así que no se
+   queda fuera sin que se note. Si el grupo nuevo prueba un módulo concreto, añádelo al `MAPA` del selector.

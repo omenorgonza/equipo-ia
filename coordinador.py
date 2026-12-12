@@ -55,6 +55,7 @@ from iateam.sistema import (  # noqa: E402,F401
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
+from iateam import niveles as NV  # noqa: E402  — #224: `ensayo:completo` en las tarjetas sueltas y la última subtarea
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -5255,6 +5256,7 @@ class Procesador:
             pr = self.gh.crear_o_actualizar_pr(rama, base, f"#{numero} {titulo} [{agente}]", cuerpo,
                                                borrador=datos["prueba"] == "ci")
             actualizar(con, self.repo, numero, pr_url=pr["url"], pr_numero=pr["number"])
+            NV.marcar_nivel(self.gh, parsear_issue, numero, datos, issue_gh.get("body") or "", pr["number"])  # #224
             self._marcar(con, numero, "pr", t0)
             log(f"#{numero}: PR {pr['url']}")
         f = obtener(con, self.repo, numero)

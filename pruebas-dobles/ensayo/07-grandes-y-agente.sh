@@ -125,6 +125,37 @@ assert [estados[f"oscar/demo-app#{h}"] for h in hijas] == ["Doing", "To Do", "To
 r = json.loads(sys.argv[1])
 assert hijas[0] in r.get("detenida", []) and set(hijas[1:]) <= set(r.get("esperando_dependencias", [])), r
 PY
+# #224: pruebas por niveles. La PR de una tarjeta suelta y la de la última subtarea llevan `ensayo:completo`; las
+# intermedias no (la CI les hace el ensayo rápido). Se decide con la madre y las hijas reales del GitHub simulado;
+# solo se intercepta el POST de la etiqueta, que el doble no implementa.
+GA="$GA" python3 - <<'PY' && ok "ensayo:completo en la PR de la tarjeta suelta y de la última subtarea, no en las intermedias" \
+  || mal "nivel del ensayo en las PR (ensayo:completo)"
+import inspect, json, os, re, sys
+sys.argv = ["coordinador.py"]
+os.environ["EQUIPO_IA_PROYECTO"] = "demo"
+import coordinador as C
+proc = C.Procesador(C.cargar_config())
+gh = proc.gh
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+madre = s["issues"][f"oscar/demo-app#{os.environ['GA']}"]
+hijas = [int(x) for x in re.findall(r"^- #(\d+)", madre["body"].split("### Subtareas", 1)[1], re.M)]
+etiquetadas, run = [], gh.run
+def run_espia(*a, **kw):
+    if a[:3] == ("api", "-X", "POST") and a[3].endswith("/labels"):
+        etiquetadas.append((int(a[3].split("/")[-2]), a[-1]))
+        return "[]"
+    return run(*a, **kw)
+gh.run = run_espia
+pr = 900
+for h in hijas:
+    cuerpo = s["issues"][f"oscar/demo-app#{h}"]["body"]
+    C.NV.marcar_nivel(gh, C.parsear_issue, h, C.parsear_issue(cuerpo), cuerpo, pr + h)
+suelta = "### Objetivo\n\nx\n\n### Archivos permitidos\n\ndocs/x.md\n"
+C.NV.marcar_nivel(gh, C.parsear_issue, 1, C.parsear_issue(suelta), suelta, pr)
+assert etiquetadas == [(pr + hijas[-1], "labels[]=ensayo:completo"), (pr, "labels[]=ensayo:completo")], (hijas, etiquetadas)
+# y el paso «PR única» del coordinador lo aplica a la PR recién creada
+assert "NV.marcar_nivel(" in inspect.getsource(C.Procesador._procesar)
+PY
 # Aislar el ensayo de cierre posterior: se simula el cierre de las hijas sin ejecutar sus PR.
 GA="$GA" python3 - <<'PY'
 import json, os, re, sqlite3

@@ -1,14 +1,27 @@
 name: ci-equipo
-# Juez de cada PR del propio equipo: ensayo completo contra el GitHub simulado (sin red ni credenciales).
+# Juez de cada PR del propio equipo: ensayo contra el GitHub simulado (sin red ni credenciales), por niveles (#224):
+# - rápido (PR sin etiqueta y push a main): tamaños, unitarias y solo los grupos del ensayo afectados;
+# - completo (PR con la etiqueta `ensayo:completo`, que el coordinador pone en las tarjetas sueltas y en la última
+#   subtarea de una feature): todos los grupos y el mínimo de OK;
+# - nocturno (cada noche sobre main, o a mano con «Run workflow»): el completo como red de seguridad.
 on:
   pull_request:
+    # labeled/unlabeled: poner o quitar `ensayo:completo` vuelve a lanzar la CI con el nivel nuevo
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 3 * * *"  # nocturno: 03:17 UTC, sobre la rama por defecto (main)
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  # En una PR, la ejecución nueva (otro commit o la etiqueta recién puesta) sustituye a la anterior
+  group: ci-equipo-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Pruebas unitarias rápidas por módulo (segundos): corren en paralelo al ensayo y avisan antes de que termine.
-  # Es la misma orden que ejecutan los agentes antes de entregar.
+  # Pruebas unitarias rápidas por módulo (segundos): corren siempre, en paralelo al ensayo, y avisan antes de que
+  # termine. Es la misma orden que ejecutan los agentes antes de entregar.
   unitarias:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -19,17 +32,57 @@ jobs:
           python-version: "3.12"
       - name: Pruebas unitarias (pruebas/)
         run: python3 -m unittest discover -s pruebas -q
-  # El ensayo completo, repartido en grupos independientes (pruebas-dobles/ensayo/NN-*.sh) que corren a la vez,
-  # cada uno con su laboratorio simulado. Al añadir un grupo, añade su número a la matriz: el job `ensayos` falla si
-  # falta el recuento de alguno.
+  # Qué grupos del ensayo se lanzan y cuáles se saltan (herramientas/grupos_afectados.py). Lo deja en el log y en el
+  # resumen de la ejecución.
+  seleccion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      grupos: ${{ steps.sel.outputs.grupos }}
+      nivel: ${{ steps.sel.outputs.nivel }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Grupos del ensayo afectados
+        id: sel
+        env:
+          EVENTO: ${{ github.event_name }}
+          COMPLETO_PR: ${{ contains(github.event.pull_request.labels.*.name, 'ensayo:completo') }}
+          BASE_PR: ${{ github.event.pull_request.base.sha }}
+          HEAD_PR: ${{ github.event.pull_request.head.sha }}
+          ANTES: ${{ github.event.before }}
+        run: |
+          completo=""
+          case "$EVENTO" in
+            pull_request) [ "$COMPLETO_PR" = true ] && completo=--completo
+                          desde=$BASE_PR; hasta=$HEAD_PR ;;
+            push) desde=$ANTES; hasta=$GITHUB_SHA ;;
+            *) completo=--completo; desde=""; hasta="" ;;  # nocturno y lanzado a mano
+          esac
+          # Sin diff conocido (rama nueva, historia reescrita…) la lista queda vacía y el selector lanza todos.
+          archivos=""
+          if [ -n "$desde" ] && git cat-file -e "$desde^{commit}" 2>/dev/null; then
+            archivos=$(git diff --name-only "$desde...$hasta" || git diff --name-only "$desde" "$hasta" || true)
+          fi
+          printf '%s\n' "$archivos" | python3 herramientas/grupos_afectados.py $completo \
+            --salida-github "$GITHUB_OUTPUT" - | tee informe.txt
+          { echo "### Ensayo por niveles"; echo '```'; cat informe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  # El ensayo, repartido en grupos independientes (pruebas-dobles/ensayo/NN-*.sh) que corren a la vez, cada uno con
+  # su laboratorio simulado. La matriz sale de `seleccion`: en el completo, todos los NN-*.sh que haya.
   grupos:
     name: ensayo (grupo ${{ matrix.grupo }})
+    needs: seleccion
+    if: needs.seleccion.outputs.grupos != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        grupo: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        grupo: ${{ fromJSON(needs.seleccion.outputs.grupos) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -48,9 +101,10 @@ jobs:
           path: /tmp/sim-ci-g${{ matrix.grupo }}-recuento.txt
           if-no-files-found: ignore
           retention-days: 7
-  # Juez final (el check «ensayos» de siempre): todos los grupos en verde y la suma de sus OK.
+  # Juez final (el check «ensayos» de siempre). Completo: todos los grupos en verde y la suma de sus OK. Rápido: los
+  # grupos lanzados en verde (sin mínimo de OK, porque solo corre una parte).
   ensayos:
-    needs: grupos
+    needs: [seleccion, grupos]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -58,6 +112,10 @@ jobs:
       # OK del ensayo en main antes de repartirlo en grupos (#223): si baja, se ha perdido algo. --total cuenta el
       # montaje común una sola vez (como main), así que sus repeticiones en cada grupo no inflan la suma.
       OK_MINIMO: "387"
+      NIVEL: ${{ needs.seleccion.outputs.nivel }}
+      GRUPOS: ${{ needs.seleccion.outputs.grupos }}
+      RES_SELECCION: ${{ needs.seleccion.result }}
+      RES_GRUPOS: ${{ needs.grupos.result }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -66,6 +124,7 @@ jobs:
       - name: Comprobar el tamaño de los módulos Python
         run: python3 herramientas/tamanos.py
       - uses: actions/download-artifact@v4
+        if: needs.seleccion.outputs.grupos != '[]'
         continue-on-error: true  # sin recuentos (grupos caídos), el paso siguiente lo dice y falla
         with:
           pattern: recuento-*
@@ -74,7 +133,17 @@ jobs:
       - name: Total del ensayo
         run: |
           mkdir -p recuentos
-          bash pruebas-dobles/ensayo_completo.sh --total recuentos
-          if [ "${{ needs.grupos.result }}" != success ]; then
-            echo "Algún grupo del ensayo no terminó en verde (${{ needs.grupos.result }})"; exit 1
+          if [ "$RES_SELECCION" != success ] || [ -z "$NIVEL" ]; then
+            echo "No se pudo elegir qué grupos lanzar ($RES_SELECCION)"; exit 1
+          fi
+          echo "Nivel del ensayo: $NIVEL · grupos lanzados: $GRUPOS"
+          if [ "$NIVEL" = completo ]; then
+            bash pruebas-dobles/ensayo_completo.sh --total recuentos
+          else
+            python3 herramientas/grupos_afectados.py --comprobar recuentos --grupos "$GRUPOS"
+          fi
+          if [ "$GRUPOS" = "[]" ]; then
+            echo "Ningún grupo del ensayo afectado: basta con tamaños y unitarias"
+          elif [ "$RES_GRUPOS" != success ]; then
+            echo "Algún grupo del ensayo no terminó en verde ($RES_GRUPOS)"; exit 1
           fi
