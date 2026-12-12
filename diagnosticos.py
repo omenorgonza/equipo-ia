@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -151,20 +152,12 @@ def primera_linea_error(texto: str) -> str:
     """La línea más útil del log de la CI: la aserción que falla antes que el «FAILURES!» del resumen."""
     lineas = [l.split("\t")[-1].strip() for l in (texto or "").splitlines()]
     lineas = [l for l in lineas if l and not l.startswith("==")]
-    for patron in PATRONES_ERROR:
-        for l in lineas:
-            if patron.search(l):
-                return l[:240]
-    return ""
+    return next((l[:240] for patron in PATRONES_ERROR for l in lineas if patron.search(l)), "")
 
 
 def ruta_index_lock(texto: str) -> str:
     m = PATRON_LOCK.search(texto or "")
-    if not m:
-        return ""
-    ruta = m.group(1).strip()
-    ruta = re.sub(r"^.*?Unable to create\s+", "", ruta, flags=re.I).strip("'\" ")
-    return ruta
+    return re.sub(r"^.*?Unable to create\s+", "", m.group(1).strip(), flags=re.I).strip("'\" ") if m else ""
 
 
 def clasificar(causa: str, texto: str = "") -> str:
@@ -175,11 +168,7 @@ def clasificar(causa: str, texto: str = "") -> str:
     if caso != "otro":
         return caso
     t = texto or ""
-    if "index.lock" in t:
-        return "index-lock"
-    if "commit_refs" in t:
-        return "push"
-    return "otro"
+    return "index-lock" if "index.lock" in t else "push" if "commit_refs" in t else "otro"
 
 
 # Pasos git del coordinador en el worktree: ahí el error de cerrojo es la causa real (la CI corre en otra máquina).
@@ -209,11 +198,7 @@ def _clasificar_causa(c: str) -> str:
     if c.startswith("Agente desbordado") or (c.startswith("Planificación") and "Agente desbordado" in c):
         return "desborde"
     # Sin prefijo conocido (p. ej. «Error inesperado: git add -A falló: … index.lock …»): lo que cite la causa
-    if "index.lock" in c:
-        return "index-lock"
-    if "commit_refs" in c:
-        return "push"
-    return "otro"
+    return "index-lock" if "index.lock" in c else "push" if "commit_refs" in c else "otro"
 
 
 def _misma_ruta(a: str | Path, b: str | Path) -> bool:
@@ -247,6 +232,18 @@ def _cfg_disco() -> dict:
         if isinstance(v, dict):
             r = _fusionar(r, v)
     return r
+
+
+def _cfg_del_reparador() -> dict | None:
+    """La config EN MEMORIA del reparador que nos llama sin pasarla (el coordinador llama a `diagnosticar` sin `cfg`):
+    la de quien en la pila tenga `arreglos_automaticos` y un `cfg` dict, que es la que usará para arreglar solo."""
+    f = sys._getframe(1)
+    while f is not None:
+        yo = f.f_locals.get("self")
+        if callable(getattr(yo, "arreglos_automaticos", None)) and isinstance(getattr(yo, "cfg", None), dict):
+            return yo.cfg
+        f = f.f_back
+    return None
 
 
 def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
@@ -311,6 +308,7 @@ def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: 
         return False
     activo = extra.get("arreglar_solos")
     if not isinstance(activo, bool):
+        cfg = cfg if cfg is not None else _cfg_del_reparador()
         activo = config(cfg if cfg is not None else _cfg_disco())["arreglar_solos"]
     if not activo:
         return False
@@ -324,7 +322,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                  cfg: dict | None = None) -> dict:
     """Diagnóstico técnico y contenido del aviso para la causa de un Bloqueo. `texto`: la evidencia (log).
     `extra`: datos que el coordinador ya conoce (p. ej. {"reanudar_en": "14:05"}; ver `arreglo_index_lock`).
-    `cfg`: config del proyecto (sin ella, la de disco del proyecto en curso) para saber si hay arreglos solos."""
+    `cfg`: config del proyecto (sin ella, la del reparador que llama o la de disco) para saber si hay arreglos solos."""
     extra = extra or {}
     caso = clasificar(causa, texto)
     n = numero
@@ -1289,9 +1287,8 @@ def texto_aviso_cuota(servicio: str, papel: str, renueva: float | None, hora_con
 
 def lock_viejo(ruta: str | Path, umbral_s: int, ahora_ts: float | None = None) -> bool | None:
     """True si el index.lock existe y es más viejo que el umbral; False si es reciente; None si ya no existe."""
-    p = Path(ruta)
     try:
-        edad = (ahora_ts or time.time()) - p.stat().st_mtime
+        edad = (ahora_ts or time.time()) - Path(ruta).stat().st_mtime
     except OSError:
         return None
     return edad >= umbral_s
@@ -1312,19 +1309,15 @@ def _git_windows_activo() -> bool | None:
                            text=True, timeout=30, errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
-    if r.returncode != 0:
-        return None
-    return "git.exe" in (r.stdout or "").lower()
+    return "git.exe" in (r.stdout or "").lower() if r.returncode == 0 else None
 
 
 def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bool | None:
     """¿Algún proceso git trabaja ahora en este worktree? La antigüedad del `index.lock` no lo prueba: un `git add -p`
     abierto en otra terminal puede tenerlo minutos. True: hay uno (o algún proceso tiene abierto el cerrojo);
-    False: comprobado que no; None: no se puede comprobar en esta máquina (entonces no se borra nada solo).
-
-    Linux/WSL: se recorre /proc (cerrojo abierto, o git con la carpeta actual o la ruta en sus argumentos dentro del
-    worktree o su git-dir). Si el worktree está en una unidad de Windows (/mnt/c/… desde WSL) o se corre en Windows,
-    también cuenta cualquier git.exe en marcha, porque desde aquí no se ve en qué carpeta trabaja."""
+    False: comprobado que no; None: no se puede comprobar aquí (entonces no se borra nada solo). Linux/WSL: se recorre
+    /proc (cerrojo abierto, o git con la carpeta actual o la ruta en sus argumentos dentro del worktree o su git-dir).
+    En una unidad de Windows (/mnt/c/… desde WSL) o en Windows, cuenta cualquier git.exe en marcha (no se ve dónde)."""
     raices = []
     for p in (worktree, gitdir):
         try:
@@ -1348,6 +1341,7 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
         dueno_lock: int | None = os.stat(lock_r).st_uid
     except OSError:
         dueno_lock = None
+    nacio = _nacimiento(lock_r)
     yo = os.getpid()
     sin_ver = False  # algún proceso que podría tener el cerrojo abierto y al que no se ha podido inspeccionar
     try:
@@ -1375,7 +1369,7 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
             args = (d / "cmdline").read_bytes().split(b"\0")
             nombre = (d / "comm").read_text(errors="replace").strip()
         except OSError:
-            if opaco and _opaco_cuenta(d, dueno_lock):
+            if opaco and _opaco_cuenta(d, dueno_lock, nacio):
                 sin_ver = True
             continue
         args = [a.decode(errors="replace") for a in args if a]
@@ -1391,15 +1385,11 @@ def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bo
                 opaco = True  # no se ve en qué carpeta trabaja
             except OSError:
                 pass
-        if opaco and _opaco_cuenta(d, dueno_lock):
+        if opaco and _opaco_cuenta(d, dueno_lock, nacio):
             sin_ver = True
-    if any(re.match(r"^/mnt/[a-z]/", r, re.I) for r in raices):  # unidad de Windows vista desde WSL
-        w = _git_windows_activo()
-        if w is None or w:
-            return True  # sin poder mirar en Windows, se asume que puede haber uno
-    if sin_ver:
-        return None  # no se ha podido inspeccionar a todos los que podrían tenerlo: no es «libre»
-    return False
+    if any(re.match(r"^/mnt/[a-z]/", r, re.I) for r in raices) and _git_windows_activo() is not False:
+        return True  # unidad de Windows vista desde WSL: sin poder mirar en Windows, se asume que puede haber uno
+    return None if sin_ver else False  # sin_ver: no se ha podido inspeccionar a todos los que podrían tenerlo
 
 
 def _proc_oculto(proc: Path) -> bool:
@@ -1407,40 +1397,55 @@ def _proc_oculto(proc: Path) -> bool:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return False
     try:
-        lineas = (proc / "mounts").read_text(errors="replace").splitlines()
+        lineas = [l.split() for l in (proc / "mounts").read_text(errors="replace").splitlines()]
     except OSError:
         return False
-    for l in lineas:
-        partes = l.split()
-        if len(partes) >= 4 and partes[1] == str(proc) and partes[2] == "proc":
-            for o in partes[3].split(","):
-                if o.startswith("hidepid=") and o.split("=", 1)[1] not in ("0", "off"):
-                    return True
-    return False
+    return any(o.startswith("hidepid=") and o.split("=", 1)[1] not in ("0", "off") for p in lineas
+               if len(p) >= 4 and p[1] == str(proc) and p[2] == "proc" for o in p[3].split(","))
 
 
-def _opaco_cuenta(d: Path, dueno_lock: int | None) -> bool:
+def _opaco_cuenta(d: Path, dueno_lock: int | None, nacio: float | None = None) -> bool:
     """Un proceso que no se deja inspeccionar, ¿impide declarar libre el cerrojo? Sí (decide Óscar), salvo que:
     - sea de otro usuario que el dueño del cerrojo (git lo crea con O_EXCL): ese no pudo crearlo;
-    - no sea git ni descienda de un git (un descriptor solo se hereda de padres a hijos), y tampoco pueda ser el
-      huérfano de un git: si git muere, init adopta al hijo, pero su grupo de procesos no cambia; cuenta si el líder
-      de su grupo ya no existe o es git (`_huerfano_de_grupo`). Así no cuentan los procesos del sistema o del runner.
-    """
-    if not (_git_en_su_linaje(d) or _huerfano_de_grupo(d)):
+    - no sea git y arrancara antes de crearse el cerrojo (`nacio`, si el sistema de archivos la da): no lo heredó;
+    - no sea git ni descienda de un git (un descriptor solo se hereda de padres a hijos) ni pueda ser un huérfano
+      (`_adoptado`): si git muere, a su hijo lo adopta init o un subreaper, que no lanzó a git."""
+    if not (_git_en_su_linaje(d) or _adoptado(d)):
         return False
     u = _uid_fs(d)
-    return u is None or dueno_lock is None or u == dueno_lock
+    if not (u is None or dueno_lock is None or u == dueno_lock):
+        return False
+    st = _stat_proc(d)
+    if nacio is None or st is None or _es_git(d, st[0]):
+        return True  # git arranca antes de crear el cerrojo: la fecha solo descarta a quien lo heredó
+    try:  # arranque del proceso (campo 22 de /proc/<pid>/stat, en ticks) + arranque de la máquina (btime)
+        txt = (d / "stat").read_text(errors="replace")
+        ticks = int(txt[txt.rindex(")") + 2:].split()[19])
+        btime = next(int(l.split()[1]) for l in (d.parent / "stat").read_text().splitlines() if l.startswith("btime"))
+        return btime + ticks / os.sysconf("SC_CLK_TCK") >= nacio - 2  # margen: resolución de los ticks
+    except (OSError, ValueError, IndexError, StopIteration):
+        return True
+
+
+def _nacimiento(ruta: str) -> float | None:
+    """Hora de creación del archivo (st_birthtime, o `stat -c %W` con statx en Linux); None si no se sabe."""
+    try:
+        b = getattr(os.stat(ruta), "st_birthtime", None)
+        if b is None and os.name != "nt":
+            r = subprocess.run(["stat", "-c", "%W", ruta], capture_output=True, text=True, timeout=5)
+            b = float(r.stdout.strip()) if r.returncode == 0 else None
+        return b if b and b > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def _uid_fs(d: Path) -> int | None:
     """uid de ficheros (el que pone dueño a lo que crea) de un proceso, de /proc/<pid>/status; None si no se sabe."""
     try:
-        for l in (d / "status").read_text(errors="replace").splitlines():
-            if l.startswith("Uid:"):
-                return int(l.split()[4])
+        return next((int(l.split()[4]) for l in (d / "status").read_text(errors="replace").splitlines()
+                     if l.startswith("Uid:")), None)
     except (OSError, ValueError, IndexError):
         return None
-    return None
 
 
 def _git_en_su_linaje(d: Path, max_saltos: int = 64) -> bool:
@@ -1451,7 +1456,7 @@ def _git_en_su_linaje(d: Path, max_saltos: int = 64) -> bool:
         st = _stat_proc(actual)
         if st is None:
             return True
-        nombre, padre, _grupo = st
+        nombre, padre, _sesion = st
         if _es_git(actual, nombre):
             return True
         if padre <= 1:
@@ -1461,11 +1466,11 @@ def _git_en_su_linaje(d: Path, max_saltos: int = 64) -> bool:
 
 
 def _stat_proc(d: Path) -> tuple[str, int, int] | None:
-    """(nombre, pid del padre, pid del líder de su grupo) de /proc/<pid>/stat; None si no se puede leer."""
+    """(nombre, pid del padre, id de su sesión) de /proc/<pid>/stat; None si no se puede leer."""
     try:
         st = (d / "stat").read_text(errors="replace")
         campos = st[st.rindex(")") + 2:].split()  # estado, padre, grupo, sesión…
-        return st[st.index("(") + 1:st.rindex(")")], int(campos[1]), int(campos[2])
+        return st[st.index("(") + 1:st.rindex(")")], int(campos[1]), int(campos[3])
     except (OSError, ValueError, IndexError):
         return None
 
@@ -1478,20 +1483,15 @@ def _es_git(d: Path, nombre: str) -> bool:
     return nombre.startswith("git") or arg0 in ("git", "git.exe") or arg0.startswith("git-")
 
 
-def _huerfano_de_grupo(d: Path) -> bool:
-    """¿Puede ser el hijo huérfano de un git (ver `_opaco_cuenta`)? Sí si el líder de su grupo de procesos ya no
-    existe o es git. Si no se puede leer su grupo, se responde True (no se descarta)."""
+def _adoptado(d: Path) -> bool:
+    """¿Puede ser un huérfano adoptado (ver `_opaco_cuenta`)? Sí si su padre es init o está en otra sesión: un hijo
+    nace en la sesión de su padre y solo sale de ella con setsid (o al morir el padre y adoptarlo otro proceso). Sea
+    cual sea el lanzador del git muerto, el adoptante es init o un subreaper de otra sesión (systemd --user, tini…).
+    Si no se puede leer, True (no se descarta)."""
     st = _stat_proc(d)
-    if st is None:
+    if st is None or st[1] <= 1:
         return True
-    grupo = st[2]
-    if grupo <= 0 or str(grupo) == d.name:
-        return False  # encabeza su propio grupo: no lo lanzó en su grupo ningún otro proceso
-    lider = d.parent / str(grupo)
-    st_lider = _stat_proc(lider)
-    if st_lider is None:
-        return True  # líder muerto: huérfano (o existe pero no se puede leer: no se descarta)
-    return _es_git(lider, st_lider[0])
+    return (st_padre := _stat_proc(d.parent / str(st[1]))) is None or st_padre[2] != st[2]
 
 
 # --------------------------------------------------------------------------- bloqueo mutuo
