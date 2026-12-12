@@ -55,7 +55,7 @@ from iateam.sistema import (  # noqa: E402,F401
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
-from iateam import niveles as NV  # noqa: E402  — #224: `ensayo:completo` en las tarjetas sueltas y la última subtarea
+from iateam import autonomo as A, niveles as NV  # noqa: E402  — #240: gestión automática; #224: `ensayo:completo`
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -7129,6 +7129,12 @@ def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
         cerrojo.close()
 
 
+def gestion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
+    """#240: el interruptor del panel pasa tarjetas de Planning a To Do (reglas en iateam/autonomo.py)."""
+    return A.paso(cfg, cola, PD / "config.json", STOP_PATH, T,
+                  lambda m: CUOTAS.motor_sin_cuota(ESTADO, m, reloj()), resumen)
+
+
 _MADRES_REVISADAS = False  # #194: madres divididas en Doing → Planning, una vez por proceso
 
 
@@ -7173,6 +7179,10 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         if i["number"] not in vistos:
             candidatos.append(i)
             vistos.add(i["number"])
+    try:  # #240: «Gestión automática»: Planning → To Do según hay hueco (lo recoge la pasada siguiente)
+        gestion_automatica(cfg, cola, resumen)
+    except Exception as e:  # noqa: BLE001 — nunca para el ciclo
+        log(f"Gestión automática: no pude revisar Planning ({_corto(str(e), 200)})")
     global _MADRES_REVISADAS
     if not _MADRES_REVISADAS:  # #194: solo la primera pasada del proceso (al arrancar)
         try:

@@ -64,6 +64,12 @@ cadena se cambia en el `config.json` ([Cadena de escalado](agentes-y-lecciones.m
 de agente de «Nueva tarea» ofrece los agentes activos del proyecto (`claude`, `local`, `codex`, `local-plus`…), los
 mismos que admite `tablero.py nueva --agente`.
 
+## Gestión automática
+
+La casilla «Gestión automática» y el selector «hasta N tarea(s) a la vez» guardan al momento la clave `autonomo`
+del `config.json`. Encendida, el equipo en marcha pasa tarjetas de Planning a To Do según hay hueco; «Parar ya» la
+apaga y no se mueve ni una tarjeta más. Reglas y límites en [Gestión automática](autonomo.md).
+
 ## Agente de cada tarjeta
 
 La lista de tareas de cada proyecto (todas sus columnas: Review, Doing, To Do, Planning, Backlog, Done y PRO)
