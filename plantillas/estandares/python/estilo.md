@@ -12,7 +12,7 @@ usa hasta 79 caracteres por línea y 72 en comentarios y docstrings.
 
 Comenta en breve: una o dos líneas por docstring y comentario,
 diciendo el porqué y no el cómo; el detalle que sobra va en la
-documentación o en el código, no en el archivo. En la #134 la CI
+PR, en la issue o en `docs/`, no en el código. En la #134 la CI
 falló por el trinquete de tamaño: un módulo creció 59 líneas casi
 todo en docstrings y comentarios largos que hubo que compactar a mano.
 
