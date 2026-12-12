@@ -113,6 +113,39 @@ assert pr["body"].startswith(f"Instala **{nombre}** en este repositorio."), pr["
 PY
 }
 
+ensayar_aviso_sencillo() {
+  echo "== Aviso sencillo con configuración explícita"
+  python3 - <<'PY' && ok "aviso sencillo, detalles literales y opciones sin plantilla" || mal "aviso sencillo"
+import re
+from unittest.mock import patch
+
+import diagnosticos as D
+
+ruta = "/ejemplo/index.lock"
+causa_lock = f"Unable to create '{ruta}': File exists"
+with patch.object(D, "_cfg_disco", side_effect=AssertionError("Lectura de configuración del entorno")):
+    cuota = D.diagnosticar("Cuota agotada", 3, extra={"reanudar_en": "14:05"}, cfg={})
+    lock = D.diagnosticar(causa_lock, 3, extra={"index_lock": ruta},
+                          cfg={"diagnosticos": {"arreglar_solos": True}})
+assert "14:05" in cuota["si_no_haces_nada"]
+assert "volverá a comprobar" in lock["si_no_haces_nada"]
+
+evidencia = "AssertionError: <script>\n\n~~~~\n</details>"
+ci = D.diagnosticar("CI en rojo: FAILURE\n" + evidencia, 3, evidencia, cfg={})
+visible, tecnico = D.render_aviso(ci).split("<details>", 1)
+assert "Repetir las comprobaciones" in visible and "Relanzar la CI" not in visible
+assert not D._PROHIBIDAS_RE.search(visible)
+cercas = re.findall(r"^~{5,}$", tecnico, re.M)
+assert len(cercas) == 2 and cercas[0] == cercas[1]
+assert evidencia in tecnico.split(cercas[0])[1]
+
+ci["opciones"] = [D._op("Revisar el log y reanudar", "Instrucciones técnicas")]
+visible, tecnico = D.render_aviso(ci).split("<details>", 1)
+assert "| A. Revisar el fallo y continuar | Ver detalles técnicos | — | — |" in visible
+assert "A. Instrucciones técnicas" in tecnico
+PY
+}
+
 # --interno <n> <sim>: lo que ejecuta cada grupo (no se usa a mano). Montaje, ayudas y el archivo del grupo se cargan
 # con `.` en este mismo proceso, con las mismas opciones (set -euo pipefail), funciones ok/mal y contador FALLOS.
 # Ojo: las secciones usan N, NR, R… para sus issues; las variables del lanzador llevan el prefijo ENSAYO_.
@@ -138,6 +171,7 @@ if [ "${1:-}" = --interno ]; then
   # shellcheck disable=SC1090
   . "$ENSAYO_ARCHIVO"
   if [ "$ENSAYO_GRUPO" = 2 ]; then ensayar_aceptar_revision_panel; fi
+  if [ "$ENSAYO_GRUPO" = 8 ]; then ensayar_aviso_sencillo; fi
   if [ "$ENSAYO_GRUPO" = 10 ]; then ensayar_nombre_pr_instalacion; fi
   if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO del grupo $ENSAYO_GRUPO: $FALLOS fallo(s)"; exit 1; fi
   echo "RESULTADO del grupo $ENSAYO_GRUPO: todo en verde"
@@ -219,6 +253,7 @@ case "${1:-}" in
       echo "Grupo $n ($(basename "$f")):"
       sed -n 's/^ *echo "== \(.*\)"$/    \1/p' "$f"
       if [ "$n" = 2 ]; then echo "    Aceptar desde el panel una revisión con las rondas agotadas"; fi
+      if [ "$n" = 8 ]; then echo "    Aviso sencillo con configuración explícita"; fi
       if [ "$n" = 10 ]; then echo "    Nombre del equipo en la PR de instalación"; fi
     done
     exit 0 ;;
