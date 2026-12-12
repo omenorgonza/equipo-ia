@@ -108,6 +108,11 @@ def elegir(items: list[dict], repo: str, auto: dict, T, agentes: dict, autorizad
     return elegidas, esperas
 
 
+def cerrada_en_github(gh):
+    """Comprueba en GitHub si una issue fuera del tablero está cerrada (lo que pide `elegir` como `dep_lista`)."""
+    return lambda n: gh.issue(n).get("state") == "CLOSED"
+
+
 def paso(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, sin_cuota, resumen: dict) -> list[int]:
     """Una pasada: mueve a To Do lo elegido, de una en una. Antes de cada movimiento relee el interruptor y la
     señal de parada, así «Parar ya» corta a la primera."""
@@ -115,8 +120,7 @@ def paso(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, sin_cuota, resumen: di
     if not auto["activo"] or cola.nombre != "tablero":
         return []
     elegidas, _ = elegir(cola.items, cfg["repo"], auto, T, cfg.get("agentes") or {},
-                         cfg.get("autores_autorizados") or [], sin_cuota,
-                         getattr(cola, "dependencia_lista", lambda _n: False))
+                         cfg.get("autores_autorizados") or [], sin_cuota, cerrada_en_github(cola.gh))
     movidas: list[int] = []
     for it in elegidas:
         if Path(parar).exists() or not leer(ruta_cfg)["activo"]:

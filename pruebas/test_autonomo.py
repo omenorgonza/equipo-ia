@@ -133,14 +133,17 @@ class Limites(unittest.TestCase):
 class ColaFalsa:
     nombre = "tablero"
 
-    def __init__(self, items, al_mover=None):
-        self.items, self.movidas, self.al_mover = items, [], al_mover
-        self.t = self
+    def __init__(self, items, al_mover=None, cerradas=()):
+        self.items, self.movidas, self.al_mover, self.cerradas = items, [], al_mover, set(cerradas)
+        self.t = self.gh = self
 
     def mover(self, item_id, estado):
         self.movidas.append((item_id, estado))
         if self.al_mover:
             self.al_mover()
+
+    def issue(self, numero):
+        return {"number": numero, "state": "CLOSED" if numero in self.cerradas else "OPEN"}
 
 
 class Paso(unittest.TestCase):
@@ -169,6 +172,11 @@ class Paso(unittest.TestCase):
         self.assertEqual(cola.movidas, [("I2", T.TODO), ("I3", T.TODO)])
         self.assertEqual(resumen, {"auto_a_todo": [2, 3]})
         self.assertEqual(self.paso(cola)[0], [])  # ya no hay hueco
+
+    def test_dependencia_externa_cerrada_se_consulta_en_github(self):
+        self.guardar({"activo": True, "max_a_la_vez": 5})
+        self.assertEqual(self.paso(ColaFalsa([card(2, deps=(9,))], cerradas={9}))[0], [2])
+        self.assertEqual(self.paso(ColaFalsa([card(2, deps=(9,))]))[0], [])
 
     def test_apagado_no_mueve(self):
         self.guardar({"activo": False, "max_a_la_vez": 5})
