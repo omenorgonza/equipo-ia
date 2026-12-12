@@ -66,7 +66,7 @@ def descartar(proc, con, fila, resumen: dict, actualizar, T, numero: int | None 
         actualizar(con, proc.repo, n, estado="cerrada", pid=0, causa=None, recuperacion=None)
     tarjeta = "La tarjeta queda en Done; " if proc.cola.nombre == "tablero" else ""
     paso = (fila["paso"] or "reservada") if fila else "sin reservar"
-    log(f"#{n}: descarto el trabajo pendiente (paso {paso}):{motivo}. {tarjeta}no se retoma "
+    log(f"#{n}: descarto el trabajo pendiente (paso {paso}): {motivo}. {tarjeta}no se retoma "
         "ni se pone la rama al día")
     resumen.setdefault("descartadas_terminadas", []).append(n)
     return True

@@ -370,7 +370,8 @@ def estados_escritos():  # cada Estado que el coordinador escribió en la tarjet
     item = next(i for i, it in tablero["items"].items() if it.get("issue") == clave)
     ruta = os.environ["ESPIA"]
     lineas = open(ruta, encoding="utf-8").read().splitlines() if os.path.exists(ruta) else []
-    return [v for i, v in (x.split("\t", 1) for x in lineas) if i == item]
+    estados = {"Backlog", "Planning", "To Do", "Doing", "Testing / Review", "Done", "PRO"}  # no Agente ni Prioridad
+    return [v for i, v in (x.split("\t", 1) for x in lineas) if i == item and v in estados]
 PY
 # El estado final no basta: una regresión podría mover la tarjeta a To Do y después a Done en el mismo ciclo. Este
 # espía se pone delante de fake_gh y anota cada opción escrita en un campo de la tarjeta (item y valor).
@@ -494,9 +495,6 @@ assert fila is None, fila   # ni siquiera llegó a reservarse
 l = log_de("LOGU")
 assert f"#{n}: descarto el trabajo pendiente (paso sin reservar): la issue está cerrada" in l, l
 assert f"#{n}: invocando agente" not in l and not prs, (l, prs)
-PY
-l = log_de("LOGU")
-assert "la issue está cerrada" in l and f"#{n}: invocando agente" not in l and not prs, (l, prs)
 PY
 
 # Cerrojos de git (#229): «cannot lock ref» o un «.lock» ocupado por otro git es un fallo pasajero: hasta 3 intentos
