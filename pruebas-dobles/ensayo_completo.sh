@@ -83,6 +83,36 @@ assert len(com) == 3 and "aceptada por Óscar" in pr["body"] and not pr["draft"]
 PY
 }
 
+ensayar_nombre_pr_instalacion() {
+  echo "== Nombre del equipo en la PR de instalación"
+  GIT_ALLOW_PROTOCOL=file python3 - <<'PY' \
+    && ok "nombre configurado en el título y el cuerpo de la PR de instalación" \
+    || mal "nombre configurado en el título o el cuerpo de la PR de instalación"
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import equipo as E
+
+repo = E.cfg_proyecto("demo")["repo"]
+nombre = "Equipo de ensayo de instalación"
+config = {**E.equipo_cfg(), "nombre_equipo": nombre}
+# Demo ya tiene historia. Importarlo con otro tablero genera cambios en la rama de instalación.
+with patch.object(E, "equipo_cfg", return_value=config):
+    resultado = E.crear_proyecto("ensayo-instalacion", [repo], crear_repos=False, stack="python", descripcion="")
+
+estado = json.loads(Path(os.environ["FAKE_GH_STATE"]).read_text(encoding="utf-8"))
+prs = [pr for pr in estado["prs"] if pr["repo"] == repo and pr["head"] == "equipo-ia/instalacion"
+       and pr["state"] == "OPEN"]
+assert len(prs) == 1, prs
+pr = prs[0]
+assert resultado["prs"] == [pr["url"]], resultado
+assert pr["title"] == f"{nombre}: instalación del tablero y el mantenimiento", pr["title"]
+assert pr["body"].startswith(f"Instala **{nombre}** en este repositorio."), pr["body"]
+PY
+}
+
 # --interno <n> <sim>: lo que ejecuta cada grupo (no se usa a mano). Montaje, ayudas y el archivo del grupo se cargan
 # con `.` en este mismo proceso, con las mismas opciones (set -euo pipefail), funciones ok/mal y contador FALLOS.
 # Ojo: las secciones usan N, NR, R… para sus issues; las variables del lanzador llevan el prefijo ENSAYO_.
@@ -108,6 +138,7 @@ if [ "${1:-}" = --interno ]; then
   # shellcheck disable=SC1090
   . "$ENSAYO_ARCHIVO"
   if [ "$ENSAYO_GRUPO" = 2 ]; then ensayar_aceptar_revision_panel; fi
+  if [ "$ENSAYO_GRUPO" = 10 ]; then ensayar_nombre_pr_instalacion; fi
   if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO del grupo $ENSAYO_GRUPO: $FALLOS fallo(s)"; exit 1; fi
   echo "RESULTADO del grupo $ENSAYO_GRUPO: todo en verde"
   exit 0
@@ -188,6 +219,7 @@ case "${1:-}" in
       echo "Grupo $n ($(basename "$f")):"
       sed -n 's/^ *echo "== \(.*\)"$/    \1/p' "$f"
       if [ "$n" = 2 ]; then echo "    Aceptar desde el panel una revisión con las rondas agotadas"; fi
+      if [ "$n" = 10 ]; then echo "    Nombre del equipo en la PR de instalación"; fi
     done
     exit 0 ;;
   --total)
