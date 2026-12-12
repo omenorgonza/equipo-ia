@@ -1843,8 +1843,14 @@ def texto_estandares(reglas: dict[str, str], bloqueantes: set[str]) -> str:
 
 
 def _git_wt(cfg: dict, wt: Path, *args: str) -> subprocess.CompletedProcess:
-    return CG.con_reintentos(lambda: ejecutar(cfg.get("git_bin", ["git"]) + ["-c", "core.quotepath=false", *args],
-                                              cwd=wt, timeout=60), args, cfg.get("espera_cerrojo_git_s", CG.ESPERA_S))
+    """git en el worktree. Un cerrojo de otro proceso se reintenta (#229); si sigue tras los intentos, para la
+    tarea con el diagnóstico (CerrojoGit) en vez de devolver un fallo que quien llama leería como otra cosa."""
+    r = CG.con_reintentos(lambda: ejecutar(cfg.get("git_bin", ["git"]) + ["-c", "core.quotepath=false", *args],
+                                           cwd=wt, timeout=60), args, cfg.get("espera_cerrojo_git_s", CG.ESPERA_S))
+    texto = (r.stderr or "") + (r.stdout or "")
+    if r.returncode != 0 and CG.es_cerrojo(texto):
+        raise CerrojoGit(*CG.diagnostico(args, texto))
+    return r
 
 
 def _rastreado(cfg: dict, wt: Path, ruta: str) -> bool:
@@ -7251,8 +7257,8 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             resumen.setdefault("en_espera", []).append(n)
             esperan_turno.append((n, agente, f))
             continue
-        if f and V.descartar(proc, con, f, resumen, actualizar, T) is not False:
-            continue  # #229: justo antes de retomarla, otra vez su estado real (PR integrada o issue cerrada)
+        if V.descartar(proc, con, f, resumen, actualizar, T, numero=n) is not False:
+            continue  # #229: justo antes de reservarla, otra vez su estado real (PR integrada o issue cerrada)
         if not reservar(con, cfg["repo"], n, agente, issue["title"],
                         reencolar_bloqueada=("ready" in etq) or cola.nombre == "tablero"):
             resumen.setdefault("omitidas", []).append(n)

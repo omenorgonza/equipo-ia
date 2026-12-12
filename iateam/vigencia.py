@@ -19,9 +19,10 @@ from iateam.sistema import log
 
 def motivo_terminada(gh, repo: str, numero: int, fila) -> str | None:
     """Motivo para no retomar la tarea (PR integrada o issue cerrada) o None si sigue viva. Consulta GitHub ahora;
-    los errores de gh (red, permisos, PR que no existe) suben a quien llama."""
-    pr_n = fila["pr_numero"]
-    if not pr_n and fila["rama"]:  # la PR pudo crearse justo antes de una caída, sin llegar al registro
+    los errores de gh (red, permisos, PR que no existe) suben a quien llama. Sin `fila` (tarea aún sin reservar)
+    solo queda la issue por mirar."""
+    pr_n = fila["pr_numero"] if fila else None
+    if fila and not pr_n and fila["rama"]:  # la PR pudo crearse justo antes de una caída, sin llegar al registro
         pr_n = (gh.pr_de_rama(fila["rama"]) or {}).get("number")
     if pr_n:
         pr = json.loads(gh.run("pr", "view", str(pr_n), "--repo", repo, "--json", "state,mergedAt") or "{}")
@@ -33,11 +34,13 @@ def motivo_terminada(gh, repo: str, numero: int, fila) -> str | None:
     return None
 
 
-def descartar(proc, con, fila, resumen: dict, actualizar, T) -> bool | None:
+def descartar(proc, con, fila, resumen: dict, actualizar, T, numero: int | None = None) -> bool | None:
     """True: la tarea ya está terminada; su tarjeta pasa a Done y el registro queda «cerrada» (no se retoma).
     False: sigue viva, se puede retomar. None: no se ha podido comprobar; se deja para la vuelta siguiente.
-    `proc` es el Procesador (gh, repo, cola), `actualizar` la del registro y `T` el módulo tablero_lib."""
-    n = fila["issue"]
+    `proc` es el Procesador (gh, repo, cola), `actualizar` la del registro y `T` el módulo tablero_lib.
+    `fila` es None si la tarjeta aún no está en el registro: se pasa `numero` y la consulta se hace igual, justo
+    antes de reservarla, aunque no haya registro que cerrar."""
+    n = fila["issue"] if fila else numero
     try:
         motivo = motivo_terminada(proc.gh, proc.repo, n, fila)
     except Exception as e:  # noqa: BLE001 — red, permisos…: nunca para el ciclo
@@ -59,9 +62,11 @@ def descartar(proc, con, fila, resumen: dict, actualizar, T) -> bool | None:
             log(f"#{n}: {motivo}, pero no pude pasar su tarjeta a Done ({str(e)[:160]}); lo reintento en la próxima "
                 "vuelta y no la retomo")
             return True
-    actualizar(con, proc.repo, n, estado="cerrada", pid=0, causa=None, recuperacion=None)
+    if fila:
+        actualizar(con, proc.repo, n, estado="cerrada", pid=0, causa=None, recuperacion=None)
     tarjeta = "La tarjeta queda en Done; " if proc.cola.nombre == "tablero" else ""
-    log(f"#{n}: descarto el trabajo pendiente (paso {fila['paso'] or 'reservada'}): {motivo}. {tarjeta}no se retoma "
+    paso = (fila["paso"] or "reservada") if fila else "sin reservar"
+    log(f"#{n}: descarto el trabajo pendiente (paso {paso}):{motivo}. {tarjeta}no se retoma "
         "ni se pone la rama al día")
     resumen.setdefault("descartadas_terminadas", []).append(n)
     return True

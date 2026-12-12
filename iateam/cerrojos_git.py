@@ -43,7 +43,11 @@ def con_reintentos(lanzar: Callable[[], subprocess.CompletedProcess], args: Sequ
     for intento in range(1, INTENTOS + 1):
         r = lanzar()
         texto = (r.stderr or "") + (r.stdout or "")
-        if r.returncode == 0 or not es_cerrojo(texto) or intento == INTENTOS:
+        if r.returncode == 0 or not es_cerrojo(texto):
+            return r
+        if intento == INTENTOS:
+            log(f"git {orden}: el cerrojo sigue tras {INTENTOS} intentos ({_linea(texto)}); agotados los "
+                "reintentos")
             return r
         log(f"git {orden}: otro proceso de git tiene el cerrojo ({_linea(texto)}); es pasajero: reintento "
             f"{intento + 1}/{INTENTOS} en {espera_s:g} s")
