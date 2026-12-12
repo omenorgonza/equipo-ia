@@ -1,33 +1,17 @@
-"""Diagnósticos del equipo (#58): el equipo avisa solo cuando una tarea tiene problemas.
+"""Diagnósticos del equipo (#58): avisa solo cuando una tarea tiene problemas, con la causa en lenguaje claro y un
+árbol de soluciones con la opción recomendada (⭐). Los comentarios mencionan al dueño y no se repiten mientras la
+causa no cambie (huella). Arreglos solos (coordinador.py, `Procesador.arreglos_automaticos` y la subida de la rama):
+conflictos (merge limpio con la base, sin el agente), index-lock (un `index.lock` viejo sin git en su worktree se
+retira), push (la rama ya está en GitHub pese a «fatal error in commit_refs») y cuota (se reanuda al renovarse).
 
-Para cada caso conocido (catálogo de abajo) explica la causa en lenguaje claro y propone un árbol de soluciones con
-una opción recomendada (⭐). Los comentarios mencionan al dueño del proyecto y no se repiten mientras la causa no
-cambie (huella). Los casos seguros los arregla el coordinador solo (coordinador.py, `Procesador.arreglos_automaticos`
-y la subida de la rama):
+Móvil (#59): `/opcion N` o `/agente X` en la issue; el coordinador lo aplica en el ciclo siguiente (`ordenes_movil`).
+Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor solo local (`diagnosticos.traductor`) o usa la
+plantilla; `registrar_intento`/`aplicar_intento` guardan la firma del fallo en estado/intentos.json y ponen «2.º
+intento · mismo fallo». `preparar_aviso` hace ambas y `guardar_opciones` la llama al pausar (`_bloquear`). Todo pasa
+por `filtrar_secretos`.
 
-  conflictos     → si un merge con la base sale limpio, se hace sin llamar al agente y la tarea sigue;
-  index-lock     → un `index.lock` viejo, sin ningún proceso git en su worktree, se retira y la tarea se reanuda;
-  push           → si la rama ya está en GitHub pese al error del push («fatal error in commit_refs»), se sigue;
-  cuota          → la tarea se reanuda sola cuando se renueva la cuota (hora del aviso del CLI o una espera fija).
-
-Desde el móvil (#59): el dueño responde al aviso de la issue con `/opcion N` (o `/agente X`) y el coordinador aplica
-esa opción en el ciclo siguiente y contesta (`Procesador.ordenes_movil`). Cada opción lleva su `accion`.
-
-Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor (`diagnosticos.traductor`: solo un agente
-local de Ollama, así los logs no salen del PC; o una función) y, si no responde a tiempo con una o dos frases sin
-palabras técnicas, usa la plantilla. `registrar_intento` guarda en
-estado/intentos.json la firma de cada fallo de una tarea y `aplicar_intento` pone la cabecera «2.º intento · mismo
-fallo» (o «fallo distinto») y, si se repite el mismo fallo, deja de recomendar reintentar con el mismo agente.
-`preparar_aviso` hace las dos cosas y `guardar_opciones` la llama: es lo que el coordinador invoca al pausar una
-tarea (`Procesador._bloquear`), justo antes de publicar `seccion`, así que el aviso real ya sale traducido y con su
-intento, y `/opcion N` elige entre las opciones tal como se publicaron. La petición y la respuesta del traductor
-pasan por `filtrar_secretos`, como el resto de logs.
-
-Avisos del equipo (no de una tarea), en estado/avisos.json (los lee el panel):
-  codigo-sin-cargar → origin/main tiene código que el coordinador en marcha no ha cargado (falta `git pull` o
-                      reiniciar); desaparece al reiniciar con el código al día;
-  bloqueo-mutuo     → tarjetas en cola 🟡 tras una tarea en pausa: nadie avanza; primera acción, la tarea raíz;
-  equipo-parado     → tareas en To Do y nadie las recoge (coordinador parado o agente desactivado).
+Avisos del equipo en estado/avisos.json (los lee el panel): codigo-sin-cargar (falta `git pull` o reiniciar),
+bloqueo-mutuo (cola 🟡 tras una pausa; primero la raíz) y equipo-parado (To Do sin nadie que lo recoja).
 
 Solo biblioteca estándar. No importa coordinador.py (lo importa él).
 """
@@ -184,16 +168,9 @@ def ruta_index_lock(texto: str) -> str:
 
 
 def clasificar(causa: str, texto: str = "") -> str:
-    """Caso del catálogo para la causa de un Bloqueo (y el texto de su evidencia).
-
-    Manda la causa: el reparador (`arreglos_automaticos`) solo conoce la causa guardada, así que una mención a
-    `index.lock` o `commit_refs` en el log (p. ej. en la salida de una CI en rojo) no puede cambiar el caso de una
-    causa conocida. El texto solo decide cuando la causa por sí sola no encaja en ningún caso («otro»).
-
-    Dentro de la causa, el prefijo manda sobre una mención suelta a `index.lock`, salvo en los pasos que el coordinador
-    ejecuta con git en el worktree de la tarea (`_PREFIJOS_GIT_LOCAL`): si su causa trae el error literal de git
-    («Unable to create '…index.lock': File exists»), es ese cerrojo el que paró el paso y el caso es index-lock, como
-    antes de que mandara el prefijo (el reparador lo retira solo si es de la tarea, viejo y nadie lo usa)."""
+    """Caso del catálogo para la causa de un Bloqueo (y su evidencia). Manda la causa, porque el reparador solo
+    conoce la causa guardada; el texto decide solo si la causa es «otro». Dentro de la causa manda el prefijo, salvo
+    en los pasos git locales (`_PREFIJOS_GIT_LOCAL`) con el error literal de git sobre `index.lock`: index-lock."""
     caso = _clasificar_causa(causa or "")
     if caso != "otro":
         return caso
@@ -205,9 +182,7 @@ def clasificar(causa: str, texto: str = "") -> str:
     return "otro"
 
 
-# Pasos locales del coordinador en el worktree de la tarea: ahí un error de cerrojo de git es la causa real. Los demás
-# prefijos se quedan con su caso aunque citen el error: la CI corre en otra máquina (su cerrojo no es el nuestro) y
-# cuota, conflictos, rondas, dependencias, red o desborde tienen su propio arreglo o decisión.
+# Pasos git del coordinador en el worktree: ahí el error de cerrojo es la causa real (la CI corre en otra máquina).
 _PREFIJOS_GIT_LOCAL = ("Pruebas fallidas", "No pude subir la rama")
 _ERROR_LOCK_GIT = re.compile(r"""Unable to create\s+['"]?[^'"\n]*index\.lock['"]?:?\s*File exists""", re.I)
 
@@ -259,12 +234,8 @@ def _fusionar(base: dict, encima: dict) -> dict:
 
 
 def _cfg_disco() -> dict:
-    """Sin config del llamante: equipo.json + config.json del proyecto en curso (EQUIPO_IA_PROYECTO) completos, como
-    los fusiona el coordinador al arrancar (`cargar_config`: equipo.json solo con proyecto, el proyecto por encima);
-    hace falta `agentes` para lanzar el traductor por su nombre. Es la única lectura de disco del módulo: el traductor
-    y la promesa de arreglo del `index.lock` (`arreglo_index_lock`) ven la misma config que el reparador.
-    Quien tenga la config en memoria (el coordinador, `self.cfg`; el panel, la del proyecto) debe pasarla: el disco
-    puede haber cambiado desde que se cargó."""
+    """Sin config del llamante: equipo.json + config.json del proyecto en curso (EQUIPO_IA_PROYECTO), fusionados como
+    `cargar_config`. Única lectura de disco del módulo; quien tenga la config en memoria debe pasarla."""
     lab = Path(__file__).resolve().parent
     proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
     r: dict = {}
@@ -279,15 +250,10 @@ def _cfg_disco() -> dict:
 
 
 def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
-    """¿Es `ruta` el `index.lock` del worktree de la tarea? Mismo criterio que el reparador
-    (`Procesador._index_lock_de`: el cerrojo es `<git-dir del worktree issue-N>/index.lock`, con el git-dir que git
-    resuelve desde el `.git` del worktree), pero sin la fila de la tarea: se parte del cerrojo. Su git-dir
-    (`<clon>/.git/worktrees/<nombre>`) apunta al `.git` de un worktree `issue-N`, ese `.git` apunta de vuelta al mismo
-    git-dir (lo que leería `git rev-parse --absolute-git-dir`) y el clon es el del proyecto. No importa dónde estén
-    los worktrees (`<proyecto>/worktrees`, la carpeta hermana del laboratorio de #142 o `carpeta_worktrees`): lo que
-    los ata a la tarea y al proyecto es el nombre `issue-N` y el clon, no la estructura de carpetas. Un cerrojo de otro
-    repositorio (o de otro proyecto, o de otra tarea) no lo retira el coordinador: no se promete el arreglo.
-    `proyecto`: carpeta del proyecto de la tarea (el panel consulta varios); sin ella, la de EQUIPO_IA_PROYECTO."""
+    """¿Es `ruta` el `index.lock` del worktree de la tarea? Mismo criterio que `Procesador._index_lock_de`, partiendo
+    del cerrojo: su git-dir (`<clon>/.git/worktrees/<n>`) y el `.git` de un worktree `issue-N` se apuntan entre sí y
+    el clon es el del proyecto, esté donde esté la carpeta de worktrees. `proyecto`: carpeta del proyecto (el panel
+    consulta varios); sin ella, la de EQUIPO_IA_PROYECTO."""
     try:
         lock = Path(ruta)
         if lock.name != "index.lock":
@@ -337,11 +303,8 @@ def _clon_del_proyecto(clon: Path, dir_proy: Path) -> bool:
 
 
 def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: dict | None = None) -> bool:
-    """¿Retirará solo el coordinador este `index.lock` si es viejo y nadie lo usa? Solo si las tres cosas se cumplen:
-    el reparador lo reconoce con la causa guardada (es lo único que consulta), los arreglos automáticos están
-    activos y el cerrojo es el del worktree de la tarea. `extra` puede traer lo que el llamante ya sabe:
-    {"arreglar_solos": bool, "index_lock": ruta del cerrojo propio (o "" si la tarea no tiene worktree),
-    "proyecto": carpeta del proyecto de la tarea (para comprobar en disco que el cerrojo es suyo)}."""
+    """¿Retirará solo el coordinador este `index.lock`? Si el reparador lo reconoce por la causa, los arreglos están
+    activos y el cerrojo es el de la tarea. `extra`: {"arreglar_solos", "index_lock" (o ""), "proyecto"} ya sabidos."""
     extra = extra or {}
     ruta = ruta_index_lock(causa)
     if not ruta or clasificar(causa) != "index-lock":
@@ -768,11 +731,8 @@ def _limpiar_respuesta(salida: str) -> str:
 
 
 def traductor_de_config(cfg: dict | None):
-    """Traductor configurado en `diagnosticos.traductor`, como función `peticion -> texto`, o None si no hay.
-    Solo vale un agente LOCAL activo de `agentes` (proveedor "ollama", p. ej. gpt-oss o Gemma): así los logs nunca
-    salen del PC. Un agente de la nube (claude, codex…), uno inactivo o uno que no existe se ignora con un aviso en el
-    log y se usa la plantilla. Se lanza como el coordinador lanza a OpenCode (`bin run --model <modelo> <petición>`),
-    en una carpeta temporal vacía (PWD incluida): no puede tocar ningún proyecto."""
+    """Traductor de `diagnosticos.traductor` como función `peticion -> texto`, o None. Solo un agente LOCAL activo
+    (ollama): los logs no salen del PC; otro se ignora con aviso. Se lanza como OpenCode en una carpeta temporal vacía."""
     c = config(cfg)
     nombre = c["traductor"]
     if not nombre:
@@ -1012,11 +972,8 @@ def vez_del_fallo(estado: Path, numero: int, diag: dict) -> str:
 
 def preparar_aviso(estado: Path, numero: int, diag: dict, *, vez: str | None = None, traductor=None,
                    cfg: dict | None = None) -> dict:
-    """Deja `diag` listo para publicarse: anota el fallo en el registro de intentos (cabecera y recomendada según
-    se repita o no) y pide «Qué ha pasado» al traductor (con la plantilla de respaldo). Una sola vez por `diag`;
-    una pausa repetida con la misma `vez` no suma otro intento (`guardar_opciones` la calcula con `vez_del_fallo`).
-    `vez`: identifica el fallo si se puede registrar más de una vez. `cfg`: sin ella, la de disco del proyecto en
-    curso. Nunca lanza: si algo falla, el aviso sale con la plantilla y sin cabecera."""
+    """Deja `diag` listo para publicar: anota el intento (cabecera y recomendada) y traduce «Qué ha pasado» (o usa la
+    plantilla). Una vez por `diag`; la misma `vez` no suma otro intento. `cfg`: sin ella, la de disco. Nunca lanza."""
     if diag.get("preparado"):
         return diag
     diag["preparado"] = True
@@ -1081,11 +1038,8 @@ def lista_opciones(opciones: list[dict]) -> str:
 
 
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
-    """Las opciones del último diagnóstico de la tarea: `/opcion N` elige entre estas (las mismas que vio Óscar).
-    El coordinador la llama al pausar la tarea, antes de publicar el aviso: aquí se registra el intento y se traduce
-    «Qué ha pasado» (`preparar_aviso`), así que las opciones guardadas ya llevan la recomendada del intento.
-    Volver a pausar por el mismo fallo sin haber vuelto a trabajar en la tarea no cuenta como otro intento
-    (ver `vez_del_fallo`)."""
+    """Las opciones del último diagnóstico (`/opcion N` elige entre las que vio Óscar). Se llama al pausar, antes de
+    publicar: registra el intento y traduce (`preparar_aviso`); repausar sin trabajo nuevo no suma (`vez_del_fallo`)."""
     try:
         vez = vez_del_fallo(Path(estado), numero, diag)
     except Exception:  # noqa: BLE001 — sin identificador, como antes: cada pausa cuenta
@@ -1107,10 +1061,8 @@ def leer_opciones(estado: Path, numero: int) -> list[dict] | None:
 
 
 def marcar_pausa(estado: Path, numero: int, *, desde: str | None = None, corte: int | None = None) -> None:
-    """Dónde empieza la pausa actual de la tarea: solo cuentan las órdenes escritas DESPUÉS. `corte` es el id del
-    último comentario de la issue al pausarse (el propio aviso, si se publicó): los ids de GitHub crecen, así que no
-    depende del texto del aviso (que cualquiera puede imitar) ni de que el aviso siga existiendo. `desde` (hora UTC
-    de la pausa) es la reserva si no se pudo leer ese id. Una pausa nueva borra el corte anterior."""
+    """Dónde empieza la pausa: solo cuentan las órdenes escritas DESPUÉS. `corte`: id del último comentario al pausar
+    (los ids crecen; no depende del texto del aviso). `desde` (UTC) es la reserva. Una pausa nueva borra el corte."""
     with _lock:
         d = _leer(estado / MOVIL)
         p = d.setdefault("pausas", {})
@@ -1468,22 +1420,11 @@ def _proc_oculto(proc: Path) -> bool:
 
 
 def _opaco_cuenta(d: Path, dueno_lock: int | None) -> bool:
-    """Un proceso que no se deja inspeccionar, ¿impide declarar libre el cerrojo?
-
-    Sí, salvo que sea de otro usuario distinto del dueño del cerrojo (git lo crea con O_EXCL y su uid de ficheros
-    queda como dueño): ese no pudo crearlo. Que el proceso no se llame «git» no lo descarta: un hijo (un editor, un
-    hook) puede heredar el descriptor abierto del cerrojo, y su nombre no prueba nada. Si no se puede inspeccionar,
-    no se declara libre: decide Óscar.
-
-    Tampoco cuenta un proceso opaco que no es git ni desciende de un git: solo git crea el cerrojo, y un descriptor
-    solo se hereda de padres a hijos (un editor o un hook lanzados por ese git). Así no cuentan los procesos del
-    sistema o del runner de la CI que no se dejan inspeccionar.
-
-    Salvo que pueda ser el huérfano de un git: si git muere, el hijo que heredó el descriptor sigue con el cerrojo
-    abierto, pero lo adopta init o un subreaper y su linaje ya no pasa por git. Lo delata su grupo de procesos, que no
-    cambia al quedar huérfano: el git lanzado desde una terminal encabeza el grupo de sus hijos, así que un proceso
-    cuyo líder de grupo ya no existe (o es git) cuenta (`_huerfano_de_grupo`). Los demonios y los procesos del runner
-    encabezan su propio grupo o tienen un líder vivo que no es git: siguen sin contar.
+    """Un proceso que no se deja inspeccionar, ¿impide declarar libre el cerrojo? Sí (decide Óscar), salvo que:
+    - sea de otro usuario que el dueño del cerrojo (git lo crea con O_EXCL): ese no pudo crearlo;
+    - no sea git ni descienda de un git (un descriptor solo se hereda de padres a hijos), y tampoco pueda ser el
+      huérfano de un git: si git muere, init adopta al hijo, pero su grupo de procesos no cambia; cuenta si el líder
+      de su grupo ya no existe o es git (`_huerfano_de_grupo`). Así no cuentan los procesos del sistema o del runner.
     """
     if not (_git_en_su_linaje(d) or _huerfano_de_grupo(d)):
         return False
