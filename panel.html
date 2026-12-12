@@ -417,16 +417,20 @@ function htmlAvisoPausa(a) {
 
 function botonesPausa(p, a) {
   if (!a.recomendada) return "";
-  const titulos = {reanudar: "▶ Continuar", reintentar: "🔧 Corregir con el agente"};
-  const otra = a.recomendada === "reanudar" ? "reintentar" : "reanudar";
+  const titulos = {reanudar: "▶ Continuar", reintentar: "🔧 Corregir con el agente",
+                   aceptar: "Aceptar el código tal cual"};
+  const alternativas = Object.keys(titulos).filter(accion => accion !== a.recomendada && a[accion]);
   const boton = accion => {
     const principal = a.recomendada === accion;
     const aviso = principal ? "" : `Se recomienda ${titulos[a.recomendada]}. ${a.motivo_recomendacion}\n\n¿Quieres usar «${titulos[accion]}» de todos modos?`;
-    return `<button type="button" class="mini${principal ? " primary" : ""}"
-      data-confirmacion="${esc(aviso)}" onclick="if (!this.dataset.confirmacion || confirm(this.dataset.confirmacion)) ${accion}('${p}', ${a.numero})"
+    const aceptar = accion === "aceptar";
+    const llamada = aceptar ? `reanudar('${p}', ${a.numero}, true)` : `${accion}('${p}', ${a.numero})`;
+    const title = aceptar ? ` title="python3 coordinador.py reanudar ${a.numero} --aceptar-revision"` : "";
+    return `<button type="button" class="mini${principal ? " primary" : ""}"${title}
+      data-confirmacion="${esc(aviso)}" onclick="if (!this.dataset.confirmacion || confirm(this.dataset.confirmacion)) ${llamada}"
       >${principal ? "⭐ " : ""}${titulos[accion]}</button>`;
   };
-  return `<div class="acciones-pausa"><div class="acciones">${boton(a.recomendada)}${a[otra] ? boton(otra) : ""}</div>
+  return `<div class="acciones-pausa"><div class="acciones">${boton(a.recomendada)}${alternativas.map(boton).join("")}</div>
     <p class="motivo-pausa">${esc(a.motivo_recomendacion)}</p></div>`;
 }
 
@@ -644,7 +648,12 @@ async function cambiarColor(p, c) { const r = await post(`/api/proyecto/${p}/col
   guardados++;
   const pr = datos.proyectos.find(x => x.nombre === p); if (pr) pr.color = r.color; pintar(); }
 async function reintentar(p, n) { const r = await post(`/api/proyecto/${p}/reintentar`, {numero: n}); toast(r.ok ? `#${n} vuelve a To Do para el agente` : r.mensaje); setTimeout(() => cargar(true), 1500); }
-async function reanudar(p, n) { const r = await post(`/api/proyecto/${p}/reanudar`, {numero: n}); toast(r.ok ? `#${n} se reanuda desde el paso pendiente` : (r.mensaje || r.error)); setTimeout(() => cargar(true), 1500); }
+async function reanudar(p, n, aceptar = false) {
+  const cuerpo = aceptar ? {numero: n, aceptar_revision: true} : {numero: n};
+  const r = await post(`/api/proyecto/${p}/reanudar`, cuerpo);
+  toast(r.ok ? (aceptar ? `#${n} queda pendiente de pasar a Testing / Review` : `#${n} se reanuda desde el paso pendiente`) : (r.mensaje || r.error));
+  setTimeout(() => cargar(true), 1500);
+}
 async function verLog(p) { const r = await (await fetch(`/api/proyecto/${p}/log`)).json();
   document.getElementById("logbox").hidden = false; document.getElementById("log-t").textContent = `Log del equipo · ${p}`;
   document.getElementById("log-pre").textContent = r.log; document.getElementById("logbox").scrollIntoView({behavior: "smooth"}); }

@@ -879,9 +879,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                                  f"para siempre (mueve {d['texto']} a To Do o saca #{it['numero']} de To Do)"})
             if it["bloqueo"]:
                 cuando = reanudar.get(((it["repo"] or "").lower(), it["numero"]))
-                # #58: causa en claro y árbol de soluciones; sin cuota, solo «Esperar» si la reanudación está programada
-                # El index.lock solo se da por propio si es del worktree de ESTE proyecto (no de otro con el mismo N)
-                extra_diag = {"proyecto": directorio_proyecto}
+                extra_diag = {"proyecto": directorio_proyecto}  # Comprueba el index.lock en el worktree de este proyecto.
                 if cuando:
                     extra_diag["reanudar_en"] = D.hora_local(cuando)
                 diag = D.diagnosticar(it["bloqueo"], it["numero"], extra=extra_diag, cfg=cfg)
@@ -890,6 +888,9 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 ultimo = fallos[-1] if isinstance(fallos, list) and fallos else None
                 if isinstance(ultimo, dict) and ultimo.get("caso") == diag["caso"]:
                     D.aplicar_intento(diag, ultimo)
+                aceptar = diag["caso"] == "rondas-agotadas"
+                for opcion in diag["opciones"] if aceptar else ():
+                    opcion["recomendada"] = opcion["accion"]["tipo"] == "aceptar"
                 aviso = {k: diag[k] for k in ("que_ha_pasado", "perdido", "si_no_haces_nada")}
                 aviso.update(
                     intento=diag.get("cabecera") or "1.er intento",
@@ -897,13 +898,12 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                               for o in diag["opciones"]],
                     tecnico=C.publicable("\n\n".join((
                         it["bloqueo"], diag["explicacion"], D.arbol(diag["opciones"])))),
-                    reintentar=not sin_reintento(it["bloqueo"]) and any(
-                        marca in it["bloqueo"] for marca in (
-                            "CI en rojo", "sin modificar", "Pruebas fallidas", "PR con conflictos")),
-                    reanudar=True,
-                )
-                aviso["recomendada"], aviso["motivo_recomendacion"] = D.recomendacion_pausa(
-                    diag["caso"], aviso["reintentar"])
+                    reintentar=not sin_reintento(it["bloqueo"]) and (aceptar or any(
+                        marca in it["bloqueo"] for marca in ("CI en rojo", "sin modificar", "Pruebas fallidas", "PR con conflictos"))),
+                    reanudar=True, aceptar=aceptar)
+                aviso["recomendada"], aviso["motivo_recomendacion"] = (
+                    ("aceptar", "Pasa a Testing / Review con los hallazgos pendientes para revisión manual.")
+                    if aceptar else D.recomendacion_pausa(diag["caso"], aviso["reintentar"]))
                 tarjeta.update(aviso)
                 salida["atencion"].append({"nivel": "alta", "tipo": "bloqueo", "numero": it["numero"],
                                            "texto": f"#{it['numero']} en pausa",
@@ -1131,8 +1131,7 @@ def sin_reintento(bloqueo: str) -> bool:
 
 
 def reintentar(nombre: str, numero: int) -> dict:
-    r = E.script(nombre, "coordinador.py", "reanudar", str(numero), "--desde", "agente", capturar=True, timeout=60)
-    return {"ok": r.returncode == 0, "mensaje": (r.stdout or r.stderr).strip()[-300:]}
+    return reanudar(nombre, numero, "--desde", "agente")
 
 
 AGENTES_TAREA = ("claude", "local")  # proyecto antiguo sin agentes en la config: los de siempre
@@ -1315,9 +1314,8 @@ def guardar_escalado(nombre: str, d: dict) -> tuple[dict, int]:
             "mensaje": f"Escalado de {nombre}: {texto}. Se aplica en el siguiente ciclo del equipo."}, 200
 
 
-def reanudar(nombre: str, numero: int) -> dict:
-    """Continúa una tarea bloqueada desde su paso pendiente (sin --desde: no repite el trabajo del agente)."""
-    r = E.script(nombre, "coordinador.py", "reanudar", str(numero), capturar=True, timeout=60)
+def reanudar(nombre: str, numero: int, *opciones: str) -> dict:
+    r = E.script(nombre, "coordinador.py", "reanudar", str(numero), *opciones, capturar=True, timeout=60)
     return {"ok": r.returncode == 0, "mensaje": (r.stdout or r.stderr).strip()[-300:]}
 
 
@@ -1418,7 +1416,8 @@ class Manejador(BaseHTTPRequestHandler):
             if accion == "parar":
                 return self._json(parar(nombre))
             if accion == "reanudar":
-                return self._json(reanudar(nombre, int(cuerpo.get("numero", 0))))
+                opciones = ("--aceptar-revision",) if cuerpo.get("aceptar_revision") is True else ()
+                return self._json(reanudar(nombre, int(cuerpo.get("numero", 0)), *opciones))
             return self._json(reintentar(nombre, int(cuerpo.get("numero", 0))))
         m = re.match(r"^/api/proyecto/([a-z0-9-]+)/tarea$", ruta)
         if m:
