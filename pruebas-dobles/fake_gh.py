@@ -3,8 +3,73 @@
 
 Admite varios repos y varios proyectos. La CI se simula por repo con s["ci"][repo] = "success" | "failure".
 Los repos nuevos se crean como bare en FAKE_GH_REMOTOS/<nombre>.git y git los alcanza con url.insteadOf.
+Prueba del ciclo del título: python3 pruebas-dobles/fake_gh.py --probar-titulo-tablero
 """
 import base64, datetime, json, os, re, subprocess, sys
+
+
+def probar_titulo_tablero():
+    import io
+    import tempfile
+    import unittest
+    from contextlib import redirect_stdout
+    from pathlib import Path
+    from unittest.mock import patch
+
+    doble = Path(__file__).resolve()
+    lab = doble.parents[1]
+    sys.path.insert(0, str(lab))
+    import tablero
+
+    class TituloTablero(unittest.TestCase):
+        def test_ciclo_del_titulo(self):
+            with tempfile.TemporaryDirectory(dir=lab) as temporal:
+                carpeta = Path(temporal)
+                estado = carpeta / "gh.json"
+                config = carpeta / "config.json"
+                gh_bin = [sys.executable, str(doble)]
+                cfg = {"repo": "oscar/demo", "nombre_equipo": "Equipo Prueba", "gh_bin": gh_bin, "agentes": {}}
+                config.write_text(json.dumps(cfg), encoding="utf-8")
+
+                def ejecutar(*args):
+                    with patch.object(sys, "argv", ["tablero.py", *args]), redirect_stdout(io.StringIO()) as salida:
+                        tablero.main()
+                    return salida.getvalue()
+
+                def estado_gh():
+                    return json.loads(estado.read_text(encoding="utf-8"))
+
+                with patch.dict(os.environ, {"FAKE_GH_STATE": str(estado), "FAKE_GH_LOGIN": "oscar"}), \
+                        patch.object(tablero.C, "PD", carpeta), patch.object(tablero, "plantilla_de", return_value=None):
+                    nuevo = "Equipo Prueba · demo"
+                    antiguo = "Equipo IA · demo"
+                    ejecutar("crear")
+                    self.assertEqual(estado_gh()["projects"]["1"]["title"], nuevo)
+                    subprocess.run(gh_bin + ["project", "edit", "1", "--owner", "@me", "--title", antiguo],
+                                   cwd=lab, check=True)
+                    salida = ejecutar("crear")
+                    self.assertIn("python3 tablero.py renombrar", salida)
+                    self.assertEqual(list(estado_gh()["projects"]), ["1"])
+                    self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["tablero"]["numero"], 1)
+
+                    salida = ejecutar("renombrar")
+                    self.assertIn(f"Título actual: {antiguo}", salida)
+                    self.assertIn(f"Título nuevo: {nuevo}", salida)
+                    self.assertIn("python3 tablero.py renombrar --si", salida)
+                    self.assertEqual(estado_gh()["projects"]["1"]["title"], antiguo)
+                    ejecutar("renombrar", "--si")
+                    self.assertEqual(estado_gh()["projects"]["1"]["title"], nuevo)
+
+                    llamadas = len(estado_gh()["calls"])
+                    self.assertIn(f"Tablero: {nuevo}", ejecutar("ver"))
+                    self.assertEqual(estado_gh()["calls"][llamadas:], ["api graphql -f"] * 2)
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(TituloTablero)
+    sys.exit(0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--probar-titulo-tablero"]:
+    probar_titulo_tablero()
 
 ST = os.environ["FAKE_GH_STATE"]
 LOGIN = os.environ.get("FAKE_GH_LOGIN", "oscar")
@@ -240,7 +305,10 @@ def graphql(s, a):
         raiz = "organization" if "organization(" in q else "user"
         p = s["projects"].get(str(v["numero"]))
         ok = p and p["owner"] == v["owner"]
-        return {raiz: {"projectV2": {"id": f"PVT_{v['numero']}"} if ok else None}}
+        proyecto = {"id": f"PVT_{v['numero']}"} if ok else None
+        if proyecto and "title" in q:
+            proyecto["title"] = p["title"]
+        return {raiz: {"projectV2": proyecto}}
     if "updateProjectV2Field(" in q:  # sustituye las opciones; los valores de opciones que desaparecen se vacían
         p = s["projects"][v["f"].split("~")[1]]
         f = next(x for x in p["campos_extra"] if x["id"] == v["f"])
@@ -501,7 +569,10 @@ elif a[:2] == ["project", "list"]:
 elif a[:2] == ["project", "edit"]:
     proyecto = s["projects"].get(a[2])
     titulo = opt(a, "--title")
-    if not proyecto or proyecto["owner"] != opt(a, "--owner") or not titulo:
+    owner = opt(a, "--owner")
+    if owner == "@me":
+        owner = LOGIN
+    if not proyecto or proyecto["owner"] != owner or not titulo:
         print("fake gh: proyecto o título no válido", file=sys.stderr)
         sys.exit(1)
     proyecto["title"] = titulo

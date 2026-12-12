@@ -116,10 +116,12 @@ def cmd_crear(a) -> None:
     lista = json.loads(gh(cfg, "project", "list", "--owner", owner, "--format", "json", "--limit", "100") or "{}")
     proyectos = lista.get("projects", [])
     proyecto = next((p for p in proyectos if p["title"] == titulo), None)
+    reutilizado_antiguo = False
     if not proyecto and not a.titulo:
         # Compatibilidad con los tableros creados con el nombre antiguo del equipo.
         titulo_antiguo = f"Equipo IA · {cfg['repo'].split('/')[1]}"
         proyecto = next((p for p in proyectos if p["title"] == titulo_antiguo), None)
+        reutilizado_antiguo = proyecto is not None
     if proyecto:
         print(f"Reutilizo el proyecto existente #{proyecto['number']}: {proyecto.get('url')}")
     else:
@@ -131,6 +133,8 @@ def cmd_crear(a) -> None:
     numero = proyecto["number"]
     guardar_cfg({"tablero": {"owner": owner, "numero": numero, "owner_tipo": a.owner_tipo,
                              "url": proyecto.get("url")}})
+    if reutilizado_antiguo:
+        print("Puedes renombrarlo con: python3 tablero.py renombrar")
     cfg = C.cargar_config()
     t = cfg_tablero(cfg)
     existentes = t.campos
@@ -299,7 +303,14 @@ def cmd_migrar(a) -> None:
 def cmd_ver(_a) -> None:
     cfg = C.cargar_config()
     t = cfg_tablero(cfg)
-    print(f"Tablero: {t.info()['title']}")
+    raiz = "organization" if t.owner_tipo == "org" else "user"
+    q = f"query($owner:String!,$numero:Int!){{ {raiz}(login:$owner){{ projectV2(number:$numero){{ id title }} }} }}"
+    datos = t.graphql(q, owner=t.owner, numero=t.numero)
+    proyecto = (datos.get(raiz) or {}).get("projectV2")
+    if not proyecto:
+        raise T.ErrorTablero(f"No encuentro el proyecto {t.owner}#{t.numero} (¿falta el scope 'project'?)")
+    t._id = proyecto["id"]  # items() reutiliza el ID de la consulta que trae el título.
+    print(f"Tablero: {proyecto['title']}")
     items = t.items()
     for estado in T.ESTADOS + [None]:
         grupo = sorted([i for i in items if i["estado"] == estado],
