@@ -188,7 +188,12 @@ def clasificar(causa: str, texto: str = "") -> str:
 
     Manda la causa: el reparador (`arreglos_automaticos`) solo conoce la causa guardada, así que una mención a
     `index.lock` o `commit_refs` en el log (p. ej. en la salida de una CI en rojo) no puede cambiar el caso de una
-    causa conocida. El texto solo decide cuando la causa por sí sola no encaja en ningún caso («otro»)."""
+    causa conocida. El texto solo decide cuando la causa por sí sola no encaja en ningún caso («otro»).
+
+    Dentro de la causa, el prefijo manda sobre una mención suelta a `index.lock`, salvo en los pasos que el coordinador
+    ejecuta con git en el worktree de la tarea (`_PREFIJOS_GIT_LOCAL`): si su causa trae el error literal de git
+    («Unable to create '…index.lock': File exists»), es ese cerrojo el que paró el paso y el caso es index-lock, como
+    antes de que mandara el prefijo (el reparador lo retira solo si es de la tarea, viejo y nadie lo usa)."""
     caso = _clasificar_causa(causa or "")
     if caso != "otro":
         return caso
@@ -200,7 +205,16 @@ def clasificar(causa: str, texto: str = "") -> str:
     return "otro"
 
 
+# Pasos locales del coordinador en el worktree de la tarea: ahí un error de cerrojo de git es la causa real. Los demás
+# prefijos se quedan con su caso aunque citen el error: la CI corre en otra máquina (su cerrojo no es el nuestro) y
+# cuota, conflictos, rondas, dependencias, red o desborde tienen su propio arreglo o decisión.
+_PREFIJOS_GIT_LOCAL = ("Pruebas fallidas", "No pude subir la rama")
+_ERROR_LOCK_GIT = re.compile(r"""Unable to create\s+['"]?[^'"\n]*index\.lock['"]?:?\s*File exists""", re.I)
+
+
 def _clasificar_causa(c: str) -> str:
+    if c.startswith(_PREFIJOS_GIT_LOCAL) and _ERROR_LOCK_GIT.search(c):
+        return "index-lock"
     if c.startswith("CI en rojo"):
         return "ci-rojo"
     if c.startswith("No pude subir la rama"):
@@ -237,22 +251,6 @@ def _misma_ruta(a: str | Path, b: str | Path) -> bool:
         return False
 
 
-def _cfg_entorno() -> dict:
-    """Sin config del llamante: el bloque `diagnosticos` de equipo.json y del config.json del proyecto en curso
-    (EQUIPO_IA_PROYECTO, como el coordinador), el del proyecto por encima."""
-    lab = Path(__file__).resolve().parent
-    proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
-    d: dict = {}
-    for p in (lab / "equipo.json", (lab / "proyectos" / proyecto if proyecto else lab) / "config.json"):
-        try:
-            v = json.loads(p.read_text(encoding="utf-8")).get("diagnosticos")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if isinstance(v, dict):
-            d.update(v)
-    return {"diagnosticos": d}
-
-
 def _fusionar(base: dict, encima: dict) -> dict:
     r = dict(base)
     for k, v in encima.items():
@@ -262,7 +260,11 @@ def _fusionar(base: dict, encima: dict) -> dict:
 
 def _cfg_disco() -> dict:
     """Sin config del llamante: equipo.json + config.json del proyecto en curso (EQUIPO_IA_PROYECTO) completos, como
-    los fusiona el coordinador; hace falta `agentes` para lanzar el traductor por su nombre."""
+    los fusiona el coordinador al arrancar (`cargar_config`: equipo.json solo con proyecto, el proyecto por encima);
+    hace falta `agentes` para lanzar el traductor por su nombre. Es la única lectura de disco del módulo: el traductor
+    y la promesa de arreglo del `index.lock` (`arreglo_index_lock`) ven la misma config que el reparador.
+    Quien tenga la config en memoria (el coordinador, `self.cfg`; el panel, la del proyecto) debe pasarla: el disco
+    puede haber cambiado desde que se cargó."""
     lab = Path(__file__).resolve().parent
     proyecto = os.environ.get("EQUIPO_IA_PROYECTO") or ""
     r: dict = {}
@@ -277,8 +279,13 @@ def _cfg_disco() -> dict:
 
 
 def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
-    """¿Es `ruta` el `index.lock` del worktree de la tarea? Su git-dir (`<clon>/.git/worktrees/<nombre>`) apunta a
-    `<proyecto>/worktrees/issue-N/.git` y ese worktree apunta de vuelta al mismo git-dir. Un cerrojo de otro
+    """¿Es `ruta` el `index.lock` del worktree de la tarea? Mismo criterio que el reparador
+    (`Procesador._index_lock_de`: el cerrojo es `<git-dir del worktree issue-N>/index.lock`, con el git-dir que git
+    resuelve desde el `.git` del worktree), pero sin la fila de la tarea: se parte del cerrojo. Su git-dir
+    (`<clon>/.git/worktrees/<nombre>`) apunta al `.git` de un worktree `issue-N`, ese `.git` apunta de vuelta al mismo
+    git-dir (lo que leería `git rev-parse --absolute-git-dir`) y el clon es el del proyecto. No importa dónde estén
+    los worktrees (`<proyecto>/worktrees`, la carpeta hermana del laboratorio de #142 o `carpeta_worktrees`): lo que
+    los ata a la tarea y al proyecto es el nombre `issue-N` y el clon, no la estructura de carpetas. Un cerrojo de otro
     repositorio (o de otro proyecto, o de otra tarea) no lo retira el coordinador: no se promete el arreglo.
     `proyecto`: carpeta del proyecto de la tarea (el panel consulta varios); sin ella, la de EQUIPO_IA_PROYECTO."""
     try:
@@ -286,11 +293,13 @@ def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None 
         if lock.name != "index.lock":
             return False
         gitdir = lock.parent
+        if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
+            return False  # el cerrojo del clon (o de otro sitio), no el de un worktree
         enlace_wt = Path((gitdir / "gitdir").read_text(encoding="utf-8").strip())
         if not enlace_wt.is_absolute():  # worktree.useRelativePaths: relativo al propio git-dir
             enlace_wt = Path(os.path.normpath(gitdir / enlace_wt))
         wt = enlace_wt.parent
-        if wt.name != f"issue-{numero}" or wt.parent.name != "worktrees":
+        if wt.name != f"issue-{numero}":
             return False
         if proyecto:
             dir_proy = Path(proyecto)
@@ -298,7 +307,7 @@ def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None 
             dir_proy = Path(__file__).resolve().parent / "proyectos" / os.environ["EQUIPO_IA_PROYECTO"]
         else:
             dir_proy = None
-        if dir_proy is not None and not _misma_ruta(wt.parent.parent, dir_proy):
+        if dir_proy is not None and not _clon_del_proyecto(gitdir.parent.parent.parent, dir_proy):
             return False
         enlace = (wt / ".git").read_text(encoding="utf-8").strip()
         if not enlace.startswith("gitdir:"):
@@ -308,6 +317,22 @@ def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None 
             destino = wt / destino
         return _misma_ruta(destino, gitdir)
     except (OSError, ValueError):
+        return False
+
+
+def _clon_del_proyecto(clon: Path, dir_proy: Path) -> bool:
+    """¿Es `clon` el clon del proyecto? El de su config (`clon_local`, relativo a la carpeta del proyecto, como lo
+    resuelve el coordinador) o, sin config legible, uno que esté dentro de la carpeta del proyecto."""
+    try:
+        v = json.loads((dir_proy / "config.json").read_text(encoding="utf-8")).get("clon_local")
+    except (OSError, ValueError, AttributeError):
+        v = None
+    if isinstance(v, str) and v.strip():
+        return _misma_ruta(clon, dir_proy / v.strip())
+    try:
+        Path(os.path.abspath(clon)).relative_to(os.path.abspath(dir_proy))
+        return True
+    except ValueError:
         return False
 
 
@@ -323,7 +348,7 @@ def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: 
         return False
     activo = extra.get("arreglar_solos")
     if not isinstance(activo, bool):
-        activo = config(cfg if cfg is not None else _cfg_entorno())["arreglar_solos"]
+        activo = config(cfg if cfg is not None else _cfg_disco())["arreglar_solos"]
     if not activo:
         return False
     if "index_lock" in extra:
@@ -1452,9 +1477,15 @@ def _opaco_cuenta(d: Path, dueno_lock: int | None) -> bool:
 
     Tampoco cuenta un proceso opaco que no es git ni desciende de un git: solo git crea el cerrojo, y un descriptor
     solo se hereda de padres a hijos (un editor o un hook lanzados por ese git). Así no cuentan los procesos del
-    sistema o del runner de la CI que no se dejan inspeccionar. Si git ya murió, su cerrojo está abandonado.
+    sistema o del runner de la CI que no se dejan inspeccionar.
+
+    Salvo que pueda ser el huérfano de un git: si git muere, el hijo que heredó el descriptor sigue con el cerrojo
+    abierto, pero lo adopta init o un subreaper y su linaje ya no pasa por git. Lo delata su grupo de procesos, que no
+    cambia al quedar huérfano: el git lanzado desde una terminal encabeza el grupo de sus hijos, así que un proceso
+    cuyo líder de grupo ya no existe (o es git) cuenta (`_huerfano_de_grupo`). Los demonios y los procesos del runner
+    encabezan su propio grupo o tienen un líder vivo que no es git: siguen sin contar.
     """
-    if not _git_en_su_linaje(d):
+    if not (_git_en_su_linaje(d) or _huerfano_de_grupo(d)):
         return False
     u = _uid_fs(d)
     return u is None or dueno_lock is None or u == dueno_lock
@@ -1476,22 +1507,50 @@ def _git_en_su_linaje(d: Path, max_saltos: int = 64) -> bool:
     Si no se puede leer, se responde True (no se descarta)."""
     actual = d
     for _ in range(max_saltos):
-        try:
-            st = (actual / "stat").read_text(errors="replace")
-            nombre = st[st.index("(") + 1:st.rindex(")")]
-            padre = int(st[st.rindex(")") + 2:].split()[1])
-        except (OSError, ValueError, IndexError):
+        st = _stat_proc(actual)
+        if st is None:
             return True
-        try:
-            arg0 = os.path.basename((actual / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace"))
-        except (OSError, IndexError):
-            arg0 = ""
-        if nombre.startswith("git") or arg0 in ("git", "git.exe") or arg0.startswith("git-"):
+        nombre, padre, _grupo = st
+        if _es_git(actual, nombre):
             return True
         if padre <= 1:
             return False
         actual = actual.parent / str(padre)
     return True
+
+
+def _stat_proc(d: Path) -> tuple[str, int, int] | None:
+    """(nombre, pid del padre, pid del líder de su grupo) de /proc/<pid>/stat; None si no se puede leer."""
+    try:
+        st = (d / "stat").read_text(errors="replace")
+        campos = st[st.rindex(")") + 2:].split()  # estado, padre, grupo, sesión…
+        return st[st.index("(") + 1:st.rindex(")")], int(campos[1]), int(campos[2])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _es_git(d: Path, nombre: str) -> bool:
+    try:
+        arg0 = os.path.basename((d / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace"))
+    except (OSError, IndexError):
+        arg0 = ""
+    return nombre.startswith("git") or arg0 in ("git", "git.exe") or arg0.startswith("git-")
+
+
+def _huerfano_de_grupo(d: Path) -> bool:
+    """¿Puede ser el hijo huérfano de un git (ver `_opaco_cuenta`)? Sí si el líder de su grupo de procesos ya no
+    existe o es git. Si no se puede leer su grupo, se responde True (no se descarta)."""
+    st = _stat_proc(d)
+    if st is None:
+        return True
+    grupo = st[2]
+    if grupo <= 0 or str(grupo) == d.name:
+        return False  # encabeza su propio grupo: no lo lanzó en su grupo ningún otro proceso
+    lider = d.parent / str(grupo)
+    st_lider = _stat_proc(lider)
+    if st_lider is None:
+        return True  # líder muerto: huérfano (o existe pero no se puede leer: no se descarta)
+    return _es_git(lider, st_lider[0])
 
 
 # --------------------------------------------------------------------------- bloqueo mutuo
