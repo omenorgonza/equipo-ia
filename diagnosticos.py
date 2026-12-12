@@ -329,6 +329,12 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
     detalle = ""
     primer_error = primera_linea_error(texto)
     si_no_haces_nada = "La tarea seguirá en pausa hasta que alguien la reanude."
+    aviso_reintentar = ("Pide al asistente que intente resolver el fallo.",
+                        "Una nueva intervención del asistente.",
+                        "El fallo puede repetirse o la corrección puede necesitar revisión.")
+    aviso_revisar = ("Comprueba qué impide continuar y vuelve a intentarlo cuando se resuelva.",
+                     "Tiempo para revisar el fallo.",
+                     "El fallo puede repetirse si la causa sigue presente.")
     if caso == "ci-rojo":
         detalle = primer_error
         explicacion = ("La CI del proyecto ha fallado en la PR. "
@@ -338,9 +344,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             _op("Reintentar con el agente", f"«Corregir con el agente» en el panel o `reanudar {n} --desde agente`: "
                 "recibe el extracto del log de la CI.", True, "si vuelve a fallar en lo mismo, pasa a B",
                 _reanudar("agente"),
-                aviso=("Pide al asistente que intente resolver el fallo.",
-                       "Una nueva intervención del asistente.",
-                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
+                aviso=aviso_reintentar),
             _op("Corregir tú la línea", f"Arregla la línea en la rama de la PR (o en el worktree), súbela y "
                 f"`reanudar {n} --desde ci`.", accion=_reanudar("ci"),
                 aviso=("Tú corriges el fallo y pides que se vuelva a comprobar.",
@@ -360,9 +364,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             _op("Reintentar con el agente", f"«Corregir con el agente» o `reanudar {n} --desde agente`: parte de la "
                 "base actualizada y recibe los archivos en conflicto y sus cambios anteriores.", True,
                 "si el resultado mezcla mal las dos versiones, pasa a B", _reanudar("agente"),
-                aviso=("Pide al asistente que intente resolver el fallo.",
-                       "Una nueva intervención del asistente.",
-                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
+                aviso=aviso_reintentar),
             _op("Resolver tú el conflicto", "En el worktree: `git merge origin/<base>`, resuelve, confirma y sube; "
                 f"después `reanudar {n} --desde ci`.", accion=_reanudar("ci"),
                 aviso=("Tú combinas los cambios y pides que se compruebe el resultado.",
@@ -433,9 +435,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             opciones = [
                 retirar,
                 _op("Revisar el log y reanudar", f"Si el cerrojo ya no existe, `reanudar {n}`.", accion=_reanudar(),
-                    aviso=("Comprueba qué impide continuar y vuelve a intentarlo cuando se resuelva.",
-                           "Tiempo para revisar el fallo.",
-                           "El fallo puede repetirse si la causa sigue presente.")),
+                    aviso=aviso_revisar),
             ]
     elif caso == "push":
         explicacion = ("El push de la rama devolvió un error (p. ej. «fatal error in commit_refs»). A menudo GitHub ya "
@@ -510,9 +510,7 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         opciones = [
             _op("Reintentar con el agente", f"`reanudar {n} --desde agente`: recibe la salida de las pruebas.", True,
                 "si las pruebas no pueden ejecutarse (comando no encontrado), pasa a B", _reanudar("agente"),
-                aviso=("Pide al asistente que intente resolver el fallo.",
-                       "Una nueva intervención del asistente.",
-                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
+                aviso=aviso_reintentar),
             _op("Revisar el comando de pruebas", f"Revisa `pruebas` en el config.json y `reanudar {n}`.",
                 accion=_reanudar(),
                 aviso=("Comprueba cómo se lanzan las pruebas y vuelve a intentarlo.",
@@ -542,19 +540,14 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
         opciones = [
             _op("Revisar el log y reanudar", f"Mira la evidencia y `reanudar {n}`.", True,
                 "si el fallo es del código del agente, pasa a B", _reanudar(),
-                aviso=("Comprueba qué impide continuar y vuelve a intentarlo cuando se resuelva.",
-                       "Tiempo para revisar el fallo.",
-                       "El fallo puede repetirse si la causa sigue presente.")),
+                aviso=aviso_revisar),
             _op("Reintentar con el agente", f"`reanudar {n} --desde agente`.", accion=_reanudar("agente"),
-                aviso=("Pide al asistente que intente resolver el fallo.",
-                       "Una nueva intervención del asistente.",
-                       "El fallo puede repetirse o la corrección puede necesitar revisión.")),
+                aviso=aviso_reintentar),
         ]
     que_ha_pasado, perdido = PLANTILLAS_AVISO[caso]
     return {"caso": caso, "numero": n, "titulo": TITULOS.get(caso, "Tarea en pausa"), "explicacion": explicacion,
             "detalle": detalle, "opciones": opciones, "causa": causa, "primer_error": primer_error,
-            "que_ha_pasado": que_ha_pasado,
-            "perdido": perdido, "si_no_haces_nada": si_no_haces_nada,
+            "que_ha_pasado": que_ha_pasado, "perdido": perdido, "si_no_haces_nada": si_no_haces_nada,
             # #136: evidencia para el traductor de `preparar_aviso`; no se publica. Entera: `peticion_traductor` la
             # filtra y después la corta (cortar antes podría partir un secreto y dejar una parte sin filtrar)
             "evidencia": texto or ""}
@@ -589,43 +582,49 @@ TITULOS = {
 }
 
 
+TITULOS_OPCIONES_AVISO = {
+    "Relanzar la CI": "Repetir las comprobaciones",
+    "Revisar el log y reanudar": "Revisar el fallo y continuar",
+    "Revisar la sesión de GitHub": "Comprobar el acceso al proyecto",
+}
+
+
 def render_aviso(diag: dict) -> str:
     """Monta en Markdown el aviso sencillo de un diagnóstico."""
-    opciones = diag["opciones"]
-    tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
-    for letra, opcion in zip(LETRAS, opciones):
-        marca = " ⭐ (recomendada)" if opcion["recomendada"] else ""
-        celdas = (f"{letra}. {opcion['titulo']}{marca}", opcion["hace"], opcion["cuesta"], opcion["riesgo"])
-        tabla.append("| " + " | ".join(" ".join(celda.splitlines()).replace("|", r"\|") for celda in celdas) + " |")
     detalle = [f"Causa: {diag['causa']}", diag["explicacion"]]
-    # La explicación de CI ya trae el primer error.
-    if diag["primer_error"] and diag["caso"] != "ci-rojo":
+    if diag["primer_error"] and diag["caso"] != "ci-rojo":  # La CI ya lo incluye en la explicación.
         detalle.append(f"Primer error: {diag['primer_error']}")
     if diag["detalle"] and diag["detalle"] != diag["primer_error"]:
         detalle.append(diag["detalle"])
-    for letra, opcion in zip(LETRAS, opciones):
+    tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
+    for letra, opcion in zip(LETRAS, diag["opciones"]):
+        titulo = TITULOS_OPCIONES_AVISO.get(opcion["titulo"], opcion["titulo"])
+        marca = " ⭐ (recomendada)" if opcion["recomendada"] else ""
+        celdas = (f"{letra}. {titulo}{marca}", opcion.get("hace") or "Ver detalles técnicos",
+                 opcion.get("cuesta") or "—", opcion.get("riesgo") or "—")
+        tabla.append("| " + " | ".join(" ".join(celda.splitlines()).replace("|", r"\|") for celda in celdas) + " |")
         detalle.append(f"{letra}. {opcion['como']}")
-        if opcion["si_no"]:
+        if opcion.get("si_no"):
             detalle.append(opcion["si_no"])
-    tecnico = "\n".join(f"    {linea}" for bloque in detalle for linea in bloque.splitlines())
+    tecnico = "\n".join(detalle)  # La cerca debe superar cualquier serie de tildes del texto.
+    cerca = "~" * max(3, 1 + max(map(len, re.findall(r"~+", tecnico)), default=0))
     cabecera = [f"**{diag['cabecera']}**", ""] if diag.get("cabecera") else []
     return "\n".join([
         *cabecera,
         "### Qué ha pasado", "", diag["que_ha_pasado"], "",
         "### ¿Se ha perdido algo?", "", diag["perdido"], "",
         *tabla, "", "### Si no haces nada", "", diag["si_no_haces_nada"], "",
-        "<details>", "<summary>Detalles técnicos</summary>", "", tecnico, "", "</details>", "",
+        "<details>", "<summary>Detalles técnicos</summary>", "", cerca, tecnico, cerca, "", "</details>", "",
     ])
 
 
 def arbol(opciones: list[dict]) -> str:
     """Árbol de soluciones en Markdown: la recomendada primero (⭐) y, en cada una, a dónde ir si no funciona."""
-    letras = "ABCDEFG"
     lineas = []
     for i, o in enumerate(opciones):
         marca = "⭐ " if o.get("recomendada") else ""
         rec = " (recomendada)" if o.get("recomendada") else ""
-        lineas.append(f"- {marca}**{letras[i]}. {o['titulo']}**{rec}: {o['como']}")
+        lineas.append(f"- {marca}**{LETRAS[i]}. {o['titulo']}**{rec}: {o['como']}")
         if o.get("si_no"):
             lineas.append(f"  - ↳ {o['si_no']}")
     return "\n".join(lineas)
@@ -633,8 +632,7 @@ def arbol(opciones: list[dict]) -> str:
 
 def opciones_cortas(opciones: list[dict]) -> list[str]:
     """Para el panel: «⭐ A. Reintentar con el agente: …»."""
-    letras = "ABCDEFG"
-    return [f"{'⭐ ' if o.get('recomendada') else ''}{letras[i]}. {o['titulo']}: {o['como']}"
+    return [f"{'⭐ ' if o.get('recomendada') else ''}{LETRAS[i]}. {o['titulo']}: {o['como']}"
             for i, o in enumerate(opciones)]
 
 
