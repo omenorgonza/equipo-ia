@@ -125,6 +125,103 @@ assert [estados[f"oscar/demo-app#{h}"] for h in hijas] == ["Doing", "To Do", "To
 r = json.loads(sys.argv[1])
 assert hijas[0] in r.get("detenida", []) and set(hijas[1:]) <= set(r.get("esperando_dependencias", [])), r
 PY
+# #224: pruebas por niveles. La PR de una tarjeta suelta y la de la última subtarea llevan `ensayo:completo`; las
+# intermedias no (la CI les hace el ensayo rápido). Lo comprueba el flujo real: el coordinador crea las PR de la
+# primera hija, de la última y de una tarjeta suelta (`una-vez --detener-tras pr`) y un envoltorio del GitHub
+# simulado anota en qué PR pone cada etiqueta (fake_gh no implementa ese POST). Se compara con los números de las PR
+# que existen de verdad en el estado simulado, no con números inventados.
+cat > "$S.gh-etiquetas.py" <<'PY'
+import json, os, subprocess, sys
+a = sys.argv[1:]
+if a[:3] == ["api", "-X", "POST"] and len(a) > 3 and a[3].endswith("/labels"):
+    with open(os.environ["ENSAYO_ETIQUETAS"], "a") as f:
+        f.write(json.dumps([int(a[3].split("/")[-2]), a[-1]]) + "\n")
+    print("[]")
+    sys.exit(0)
+sys.exit(subprocess.call([sys.executable, os.environ["ENSAYO_FAKE_GH"]] + a))
+PY
+export ENSAYO_ETIQUETAS="$S.etiquetas.jsonl" ENSAYO_FAKE_GH="$PWD/pruebas-dobles/fake_gh.py"
+: > "$ENSAYO_ETIQUETAS"; : > "$S.nivel.log"
+cp proyectos/demo/config.json "$S.demo-nivel.bak"
+python3 - "$S.gh-etiquetas.py" <<'PY'
+import json, sys
+r = "proyectos/demo/config.json"; c = json.load(open(r)); c["gh_bin"] = ["python3", sys.argv[1]]
+json.dump(c, open(r, "w"), indent=2)
+PY
+read -r H1 H2 H3 <<< "$(GA="$GA" python3 -c '
+import json, os, re
+s = json.load(open(os.environ["FAKE_GH_STATE"])); m = s["issues"]["oscar/demo-app#" + os.environ["GA"]]["body"]
+print(*re.findall(r"^- #(\d+)", m.split("### Subtareas", 1)[1], re.M))')"
+pr_de() {  # pr_de <n> → número de la PR de la issue n en el GitHub simulado (vacío si no hay)
+  N="$1" python3 -c '
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+print(next((p["number"] for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith("/issue-" + os.environ["N"])), ""))'
+}
+hasta_pr() {  # hasta_pr <n>: una-vez --detener-tras pr hasta que la issue n tenga PR
+  local i
+  for i in 1 2 3 4; do
+    python3 equipo.py demo una-vez --detener-tras pr >> "$S.nivel.log" 2>&1 || true
+    [ -n "$(pr_de "$1")" ] && return 0
+  done
+  return 1
+}
+apartar() {  # apartar <n>...: la tarea deja de estar en curso (tarjeta en Planning, sin fila en el registro, PR cerrada)
+  python3 - "$@" <<'PY'
+import json, os, sqlite3, sys
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st)); ns = [int(x) for x in sys.argv[1:]]
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+for it in p["items"].values():
+    if it.get("issue") in {f"oscar/demo-app#{n}" for n in ns}:
+        it["fields"]["Estado"] = "Planning"
+for pr in s["prs"]:
+    if pr["repo"] == "oscar/demo-app" and any(pr["head"].endswith(f"/issue-{n}") for n in ns):
+        pr["state"] = "CLOSED"
+json.dump(s, open(st, "w"), indent=1)
+with sqlite3.connect("proyectos/demo/estado/registro.db") as con:
+    for n in ns:
+        con.execute("DELETE FROM tareas WHERE repo=? AND issue=?", ("oscar/demo-app", n))
+PY
+}
+# Una a una (max_por_proveedor = 1): la tarea que se detuvo tras la PR se aparta para que no ocupe el hueco.
+hasta_pr "$H1" || { tail -40 "$S.nivel.log"; mal "#224: no se creó la PR de la primera hija #$H1"; }
+apartar "$H1"
+NS=$(nueva_tarea_ci docs/nivel-suelta.md)
+hasta_pr "$NS" || { tail -40 "$S.nivel.log"; mal "#224: no se creó la PR de la tarjeta suelta #$NS"; }
+apartar "$NS"
+# La última hija sale de la cadena para no ejecutar la del medio: sin dependencias y con la intermedia apartada.
+# La sección «Subtareas» de la madre, que decide cuál es la última, no se toca.
+CUERPO_H3=$(H="$H3" python3 - <<'PY'
+import json, os, re
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st)); i = s["issues"]["oscar/demo-app#" + os.environ["H"]]
+antes = i["body"]
+i["body"] = re.sub(r"### Dependencias\n\n[^\n]*", "### Dependencias\n\nninguna", antes)
+i["blocked_by"] = []
+json.dump(s, open(st, "w"), indent=1)
+print(json.dumps(antes))
+PY
+)
+apartar "$H2"
+hasta_pr "$H3" || { tail -40 "$S.nivel.log"; mal "#224: no se creó la PR de la última hija #$H3"; }
+P1=$(pr_de "$H1") P3=$(pr_de "$H3") PS=$(pr_de "$NS") python3 - <<'PY' \
+  && ok "ensayo:completo en la PR de la tarjeta suelta y de la última subtarea, no en las intermedias" \
+  || { tail -40 "$S.nivel.log"; mal "nivel del ensayo en las PR (ensayo:completo)"; }
+import json, os
+p1, p3, ps = (int(os.environ[k]) for k in ("P1", "P3", "PS"))
+assert len({p1, p3, ps}) == 3, (p1, p3, ps)
+etiquetas = [tuple(json.loads(l)) for l in open(os.environ["ENSAYO_ETIQUETAS"]) if l.strip()]
+assert sorted(etiquetas) == sorted([(p3, "labels[]=ensayo:completo"), (ps, "labels[]=ensayo:completo")]), \
+    (p1, p3, ps, etiquetas)
+PY
+# Deja el estado como estaba: config sin envoltorio, la última hija con su dependencia y todo apartado.
+cp "$S.demo-nivel.bak" proyectos/demo/config.json
+H="$H3" CUERPO="$CUERPO_H3" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+s["issues"]["oscar/demo-app#" + os.environ["H"]]["body"] = json.loads(os.environ["CUERPO"])
+json.dump(s, open(st, "w"), indent=1)
+PY
+apartar "$H3"
 # Aislar el ensayo de cierre posterior: se simula el cierre de las hijas sin ejecutar sus PR.
 GA="$GA" python3 - <<'PY'
 import json, os, re, sqlite3
