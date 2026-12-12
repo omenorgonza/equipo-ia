@@ -742,17 +742,26 @@ echo "== 5f. Gestión automática (#240): Planning → To Do en orden, de una en
 auto_post() {  # auto_post <json>: POST /api/proyecto/demo/autonomo
   curl -sf -X POST -H "Content-Type: application/json" -H "X-Token: $TOKEN" -d "$1" "$API/demo/autonomo"
 }
-auto_pasada() {  # la pasada de la gestión automática que hace el coordinador en cada ciclo → números movidos
+auto_pasada() {  # un ciclo normal (procesar_cola) cortado justo tras la gestión automática → números movidos
   { EQUIPO_IA_PROYECTO=demo python3 - <<'PY'
 import sys
 sys.argv = ["coordinador.py"]
 import coordinador as C
-cfg = C.cargar_config()
-cola = C.Procesador(cfg).cola
-cola.candidatos()
-print("MOVIDAS:" + " ".join(map(str, C.gestion_automatica(cfg, cola, {}))))
+class Corte(BaseException):  # no lo captura el `except Exception` del ciclo: no se lanza ningún agente
+    pass
+original = C.gestion_automatica
+def espia(*a, **k):
+    print("MOVIDAS:" + " ".join(map(str, original(*a, **k))))
+    raise Corte
+C.gestion_automatica = espia
+try:
+    C.procesar_cola(C.cargar_config())
+    print("el ciclo no llamó a la gestión automática")
+except Corte:
+    pass
 PY
   } > "$S.auto-pasada.log" 2>&1 || true
+  grep -q '^MOVIDAS:' "$S.auto-pasada.log" || { echo "SIN-PASADA"; cat "$S.auto-pasada.log" >&2; }
   sed -n 's/^MOVIDAS://p' "$S.auto-pasada.log"
 }
 auto_estado() {  # auto_estado <json {numero: estado}>: cambia la columna (y «Done» cierra la issue) en el tablero simulado
@@ -817,6 +826,11 @@ f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"osca
 assert f["Estado"] == "Planning", f
 assert json.load(open("proyectos/demo/config.json"))["autonomo"] == {"activo": False, "max_a_la_vez": 1}
 PY
+auto_post '{"activo": true, "max_a_la_vez": 1}' >/dev/null || mal "panel: no se pudo volver a encender la gestión automática"
+P5=$(auto_pasada)
+[ "$P5" = "$AC" ] && [ "$P1 $P3 $P5" = "$AA $AB $AC" ] \
+  && ok "gestión automática: al volver a encenderla pasa #$AC; orden del ciclo normal: #$AA, #$AB, #$AC" \
+  || mal "gestión automática: tercera tarjeta ($P5; orden $P1 $P3 $P5, se esperaba $AA $AB $AC)"
 auto_estado "$(APARTADAS="$APARTADAS" AC="$AC" python3 -c \
   "import json,os; d=json.loads(os.environ['APARTADAS'] or '{}'); d[os.environ['AC']]='Backlog'; print(json.dumps(d))")"
 cp "$S.demo-config-panel.bak" proyectos/demo/config.json

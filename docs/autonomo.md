@@ -25,7 +25,8 @@ En cada ciclo, después de leer la cola, el coordinador mira las tarjetas abiert
 orden que la cola: **prioridad** (P0 → P3), después **antigüedad** y después número. Pasa a To Do las primeras que
 pueden empezar, hasta llenar el hueco (`max_a_la_vez` menos las que ya hay en To Do y Doing). Una tarjeta espera si:
 
-- alguna **dependencia** de su sección «Dependencias» sigue abierta y no está en Done ni PRO;
+- alguna **dependencia** de su sección «Dependencias» sigue abierta y no está en Done ni PRO (si la issue no está en el tablero, espera hasta que esté cerrada;
+  si no se puede consultar, también espera);
 - es una **tarea madre** dividida en subtareas (la hacen sus hijas; tampoco ocupa hueco);
 - es una **épica** (etiqueta `épica`, `epica` o `epic`, o título que empieza así);
 - tiene **Bloqueo**, su autor no está en `autores_autorizados` o su **agente** está desactivado;

@@ -51,7 +51,16 @@ def agente_de(it: dict, agentes: dict, T) -> str:
     return c[0] if len(c) == 1 else T.datos_cuerpo(it.get("cuerpo") or "")["agente"]
 
 
-def motivo(it: dict, por_clave: dict, T, agentes: dict, autorizados, sin_cuota) -> str | None:
+def fuera_lista(dep_lista, d: int) -> bool:
+    """¿Está lista (cerrada) la dependencia #d que no figura en el tablero? Si no se sabe, no."""
+    try:
+        return bool(dep_lista(d))
+    except Exception:  # noqa: BLE001 — sin respuesta, la tarjeta espera
+        return False
+
+
+def motivo(it: dict, por_clave: dict, T, agentes: dict, autorizados, sin_cuota,
+           dep_lista=lambda _n: False) -> str | None:
     """Por qué esta tarjeta de Planning no puede pasar a To Do; None si puede."""
     if T.es_madre(it):
         return "tarea madre dividida: la hacen sus subtareas"
@@ -65,6 +74,8 @@ def motivo(it: dict, por_clave: dict, T, agentes: dict, autorizados, sin_cuota) 
         dep = por_clave.get((it["repo"].lower(), d))
         if dep and dep["abierta"] and dep["estado"] not in (T.DONE, T.PRO):
             return f"espera dependencia #{d} (en {dep['estado'] or 'sin estado'})"
+        if dep is None and not fuera_lista(dep_lista, d):
+            return f"espera dependencia #{d} (fuera del tablero y sin cerrar)"
     agente = agente_de(it, agentes, T)
     ag = agentes.get(agente)
     if isinstance(ag, dict) and not ag.get("activo", True):
@@ -75,8 +86,9 @@ def motivo(it: dict, por_clave: dict, T, agentes: dict, autorizados, sin_cuota) 
 
 
 def elegir(items: list[dict], repo: str, auto: dict, T, agentes: dict, autorizados,
-           sin_cuota=lambda _a: False) -> tuple[list[dict], dict[int, str]]:
-    """(tarjetas a mover en orden, {n: motivo de espera}). Orden: prioridad, antigüedad y número, como la cola."""
+           sin_cuota=lambda _a: False, dep_lista=lambda _n: False) -> tuple[list[dict], dict[int, str]]:
+    """(tarjetas a mover en orden, {n: motivo de espera}). Orden: prioridad, antigüedad y número, como la cola.
+    `dep_lista(n)` dice si una dependencia que no está en el tablero ya está cerrada."""
     if not auto.get("activo"):
         return [], {}
     por_clave = {(it["repo"].lower(), it["numero"]): it for it in items}
@@ -86,7 +98,7 @@ def elegir(items: list[dict], repo: str, auto: dict, T, agentes: dict, autorizad
     hueco = max(0, auto["max_a_la_vez"] - ocupadas(items, repo, T))
     elegidas, esperas = [], {}
     for it in planning:
-        m = motivo(it, por_clave, T, agentes, autorizados, sin_cuota)
+        m = motivo(it, por_clave, T, agentes, autorizados, sin_cuota, dep_lista)
         if m is None and len(elegidas) >= hueco:
             m = f"sin hueco ({auto['max_a_la_vez']} a la vez)"
         if m:
@@ -103,7 +115,8 @@ def paso(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, sin_cuota, resumen: di
     if not auto["activo"] or cola.nombre != "tablero":
         return []
     elegidas, _ = elegir(cola.items, cfg["repo"], auto, T, cfg.get("agentes") or {},
-                         cfg.get("autores_autorizados") or [], sin_cuota)
+                         cfg.get("autores_autorizados") or [], sin_cuota,
+                         getattr(cola, "dependencia_lista", lambda _n: False))
     movidas: list[int] = []
     for it in elegidas:
         if Path(parar).exists() or not leer(ruta_cfg)["activo"]:

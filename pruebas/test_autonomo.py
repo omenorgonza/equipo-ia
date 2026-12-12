@@ -101,6 +101,17 @@ class Limites(unittest.TestCase):
         cerrada = card(1, estado=T.REVIEW, abierta=False)
         self.assertEqual(numeros([cerrada, card(2, deps=(1,))]), [2])
 
+    def test_dependencia_fuera_del_tablero(self):
+        items = [card(2, deps=(9,))]
+        self.assertIn("fuera del tablero", elegir(items)[1][2])  # sin saber su estado, espera
+
+        def falla(_n):
+            raise RuntimeError("sin red")
+        for lista, pasa in ((lambda n: n != 9, False), (lambda n: n == 9, True), (falla, False)):
+            with self.subTest(pasa=pasa):
+                elegidas, _ = A.elegir(items, R, ACTIVO, T, AGENTES, ["oscar"], dep_lista=lista)
+                self.assertEqual(bool(elegidas), pasa)
+
     def test_dependencia_espera_y_pasa_otra(self):
         items = [card(1, prioridad="P2 normal"), card(2, prioridad="P0 urgente", deps=(1,)), card(3, prioridad="P3 baja")]
         elegidas, esperas = elegir(items)
