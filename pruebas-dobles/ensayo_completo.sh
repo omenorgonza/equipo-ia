@@ -35,6 +35,54 @@ archivo_grupo() {  # archivo_grupo <n> → ruta de pruebas-dobles/ensayo/NN-*.sh
   return 1
 }
 
+ensayar_aceptar_revision_panel() {
+  local numero
+  echo "== Aceptar desde el panel una revisión con las rondas agotadas"
+  numero=$(nueva_rev rev-agota-panel claude agota ci)
+  python3 equipo.py demo una-vez > "$S.rev-agota-panel.log" 2>&1 || true
+  if ! comprobar_rev "$numero" "el panel recomienda aceptar y su API reanuda la tarea" <<'PY'
+from revlib import campos, com, n
+import json
+import threading
+from urllib.request import Request, urlopen
+
+import panel as P
+
+assert campos["Estado"] == "To Do" and "3 rondas agotadas" in campos.get("Bloqueo", ""), campos
+assert len(com) == 3, com
+with P.ThreadingHTTPServer(("127.0.0.1", 0), P.Manejador) as servidor:
+    hilo = threading.Thread(target=servidor.serve_forever)
+    hilo.start()
+    base = f"http://127.0.0.1:{servidor.server_port}"
+
+    def api(ruta, cuerpo=None):
+        datos = None if cuerpo is None else json.dumps(cuerpo).encode()
+        peticion = Request(base + ruta, datos, {"X-Token": P.TOKEN, "Content-Type": "application/json"})
+        with urlopen(peticion, timeout=90) as respuesta:
+            return json.load(respuesta)
+
+    try:
+        demo = next(p for p in api("/api/estado")["proyectos"] if p["nombre"] == "demo")
+        tarjeta = next(t for t in demo["tarjetas"]["To Do"] if t["numero"] == n)
+        assert tarjeta["recomendada"] == "aceptar" and tarjeta["aceptar"] and tarjeta["reintentar"], tarjeta
+        resultado = api("/api/proyecto/demo/reanudar", {"numero": n, "aceptar_revision": True})
+        assert resultado["ok"], resultado
+    finally:
+        servidor.shutdown()
+        hilo.join()
+PY
+  then
+    cat "$S.rev-agota-panel.log"
+    return
+  fi
+  python3 equipo.py demo una-vez > "$S.rev-aceptada-panel.log" 2>&1 || true
+  comprobar_rev "$numero" "aceptada por la API: Testing / Review sin más rondas" <<'PY' || cat "$S.rev-aceptada-panel.log"
+from revlib import campos, com, pr
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(com) == 3 and "aceptada por Óscar" in pr["body"] and not pr["draft"], (com, pr)
+PY
+}
+
 # --interno <n> <sim>: lo que ejecuta cada grupo (no se usa a mano). Montaje, ayudas y el archivo del grupo se cargan
 # con `.` en este mismo proceso, con las mismas opciones (set -euo pipefail), funciones ok/mal y contador FALLOS.
 # Ojo: las secciones usan N, NR, R… para sus issues; las variables del lanzador llevan el prefijo ENSAYO_.
@@ -59,6 +107,7 @@ if [ "${1:-}" = --interno ]; then
   . "$ENSAYO/ayudas.sh"
   # shellcheck disable=SC1090
   . "$ENSAYO_ARCHIVO"
+  if [ "$ENSAYO_GRUPO" = 2 ]; then ensayar_aceptar_revision_panel; fi
   if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO del grupo $ENSAYO_GRUPO: $FALLOS fallo(s)"; exit 1; fi
   echo "RESULTADO del grupo $ENSAYO_GRUPO: todo en verde"
   exit 0
@@ -138,6 +187,7 @@ case "${1:-}" in
       f=$(archivo_grupo "$n")
       echo "Grupo $n ($(basename "$f")):"
       sed -n 's/^ *echo "== \(.*\)"$/    \1/p' "$f"
+      if [ "$n" = 2 ]; then echo "    Aceptar desde el panel una revisión con las rondas agotadas"; fi
     done
     exit 0 ;;
   --total)

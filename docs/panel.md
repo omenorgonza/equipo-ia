@@ -35,7 +35,7 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
   esperando algo que no llega, ver [Parar el equipo](guia-uso.md#parar-el-equipo).
 - **Ver log** muestra las últimas 60 líneas del log del coordinador (`proyectos/<p>/estado/vigilar.log`).
 
-## Continuar o corregir con el agente
+## Continuar, corregir con el agente o aceptar la revisión
 
 El panel destaca con ⭐ el botón recomendado para cada pausa y muestra el motivo junto a los botones.
 Con la CI en rojo, **🔧 Corregir con el agente** (`reanudar N --desde agente`) le pasa el fallo al agente
@@ -43,7 +43,13 @@ para que intente corregirlo. Con la cuota agotada o un error de conexión con Gi
 (`reanudar N`) retoma el paso pendiente cuando se resuelve la causa. Si eliges el otro botón cuando
 está disponible, el panel te pide confirmación y te recuerda el motivo.
 
-`GET /api/estado` incluye `recomendada` (`reanudar` o `reintentar`) y
+Cuando se agotan las rondas de revisión, el panel recomienda **Aceptar el código tal cual**.
+El botón envía `{"numero": N, "aceptar_revision": true}` a `POST /api/proyecto/<p>/reanudar`,
+que ejecuta `coordinador.py reanudar N --aceptar-revision`. En el siguiente ciclo, el coordinador
+lleva la tarjeta a Testing / Review con los hallazgos pendientes visibles en la PR y sin más rondas.
+Si aún se puede pedir otra corrección al agente, el panel ofrece ese botón como alternativa.
+
+`GET /api/estado` incluye `recomendada` (`reanudar`, `reintentar` o `aceptar`) y
 `motivo_recomendacion` en la tarjeta en pausa y en su aviso de atención.
 
 ## Escalado al senior
