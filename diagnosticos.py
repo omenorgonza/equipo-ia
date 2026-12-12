@@ -589,13 +589,22 @@ TITULOS = {
 }
 
 
+TITULOS_OPCIONES_AVISO = {
+    "Relanzar la CI": "Repetir las comprobaciones",
+    "Revisar el log y reanudar": "Revisar el fallo y continuar",
+    "Revisar la sesión de GitHub": "Comprobar el acceso al proyecto",
+}
+
+
 def render_aviso(diag: dict) -> str:
     """Monta en Markdown el aviso sencillo de un diagnóstico."""
     opciones = diag["opciones"]
     tabla = ["| Opción | Qué hace | Cuesta | Riesgo |", "| --- | --- | --- | --- |"]
     for letra, opcion in zip(LETRAS, opciones):
+        titulo = TITULOS_OPCIONES_AVISO.get(opcion["titulo"], opcion["titulo"])
         marca = " ⭐ (recomendada)" if opcion["recomendada"] else ""
-        celdas = (f"{letra}. {opcion['titulo']}{marca}", opcion["hace"], opcion["cuesta"], opcion["riesgo"])
+        celdas = (f"{letra}. {titulo}{marca}", opcion.get("hace") or "Ver detalles técnicos",
+                 opcion.get("cuesta") or "—", opcion.get("riesgo") or "—")
         tabla.append("| " + " | ".join(" ".join(celda.splitlines()).replace("|", r"\|") for celda in celdas) + " |")
     detalle = [f"Causa: {diag['causa']}", diag["explicacion"]]
     # La explicación de CI ya trae el primer error.
@@ -607,14 +616,16 @@ def render_aviso(diag: dict) -> str:
         detalle.append(f"{letra}. {opcion['como']}")
         if opcion["si_no"]:
             detalle.append(opcion["si_no"])
-    tecnico = "\n".join(f"    {linea}" for bloque in detalle for linea in bloque.splitlines())
+    tecnico = "\n".join(detalle)
+    # Una cerca más larga que cualquier serie de tildes del texto mantiene el HTML y los logs como código literal.
+    cerca = "~" * max(3, 1 + max(map(len, re.findall(r"~+", tecnico)), default=0))
     cabecera = [f"**{diag['cabecera']}**", ""] if diag.get("cabecera") else []
     return "\n".join([
         *cabecera,
         "### Qué ha pasado", "", diag["que_ha_pasado"], "",
         "### ¿Se ha perdido algo?", "", diag["perdido"], "",
         *tabla, "", "### Si no haces nada", "", diag["si_no_haces_nada"], "",
-        "<details>", "<summary>Detalles técnicos</summary>", "", tecnico, "", "</details>", "",
+        "<details>", "<summary>Detalles técnicos</summary>", "", cerca, tecnico, cerca, "", "</details>", "",
     ])
 
 
