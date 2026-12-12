@@ -1,4 +1,5 @@
-# Grupo 1 del ensayo: CI como juez con conflictos, commits ajenos y tareas de specs (secciones 4 ter a 4 quater bis).
+# Grupo 1 del ensayo: CI como juez con conflictos, commits ajenos, tareas de specs y tareas ya terminadas en la cola
+# (secciones 4 ter a 4 quater ter).
 
 echo "== 4 ter. PR con conflictos con la base: bloqueo inmediato → reintento desde la base actualizada → verde"
 N1=$(nueva_tarea_ci docs/conflicto.md)
@@ -337,5 +338,157 @@ t.write_bytes(b"- [ ] T016.1 Crear el hogar\n"); g("add", "-A"); g("commit", "-q
 base2 = g("rev-parse", "HEAD").decode().strip()
 assert P.marcar_specs(12, wt, datos, base2, base2, P.entrada_specs(wt, datos))["resultado"] == "no-encontrada"
 assert g("show", ":specs/001-hogar/tasks.md") == b"- [ ] T016.1 Crear el hogar\n"
+PY
+
+echo "== 4 quater ter. Cola (#229): no se reprocesa una tarea ya integrada o con la issue cerrada; cerrojos de git"
+# Una tarea con `reanudar` en cola puede quedarse vieja antes de que el coordinador la coja: Óscar integra su PR o
+# cierra la issue a mano. Justo antes de retomarla, el coordinador pregunta a GitHub y, si ya está terminada, su
+# tarjeta pasa a Done (o se queda allí) sin poner la rama al día, sin comentar conflictos y sin volver a To Do.
+nueva_229() {  # nueva_229 <archivo> → número de la issue (P0: la primera de la cola)
+  python3 equipo.py demo tablero nueva "Tarea $1" --agente local --prioridad P0 --objetivo "Crea el archivo $1 con un título." \
+    --archivo "$1" --criterio "existe $1" --prueba ci --todo | num_de
+}
+pr_de_issue() {  # pr_de_issue <issue> → número de su PR en demo-app
+  NI="$1" python3 -c '
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+print(next(p["number"] for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith("/issue-" + os.environ["NI"])))'
+}
+bloquear_por_ci() {  # bloquear_por_ci <issue>: la tarea hace su PR, la CI sale en rojo (Bloqueo) y Óscar la reanuda
+  ci_demo failure
+  python3 equipo.py demo una-vez > "$S.vig-$1-0.log" 2>&1 || true
+  ci_demo success
+  grep -q "CI en rojo" "$S.vig-$1-0.log" || { cat "$S.vig-$1-0.log"; mal "#$1: la CI en rojo no bloqueó la tarea"; }
+  python3 equipo.py demo reanudar "$1" > /dev/null
+}
+cat >> "$S.revlib/revlib.py" <<'PY'
+def llamadas_que_escriben():  # llamadas a gh (desde reiniciar_llamadas) que comentan o cambian la issue n o su PR
+    mias = {str(n), str(pr.get("number"))}
+    return [c for c in s["calls"] if c.startswith(("issue comment", "pr comment", "pr ready", "pr merge", "pr close"))
+            and c.split()[-1] in mias]
+PY
+
+NI=$(nueva_229 docs/integrada-229.md)
+bloquear_por_ci "$NI"
+PR_NI=$(pr_de_issue "$NI")
+python3 "$ORIG/pruebas-dobles/fake_gh.py" pr merge "$PR_NI" --repo oscar/demo-app \
+  && ok "PR de #$NI integrada mientras su «reanudar» espera en la cola" || mal "no pude integrar la PR de #$NI"
+RAMA_NI=$(git -C "$REM" rev-parse "agente/local/issue-$NI")
+reiniciar_llamadas
+python3 equipo.py demo una-vez > "$S.vig-i1.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.vig-i2.log" 2>&1 || true   # y en el ciclo siguiente sigue igual
+LOGU="$S.vig-i1.log" L2="$S.vig-i2.log" comprobar_rev "$NI" "reanudar en cola con la PR integrada entretanto: Done, sin conflicto ni puesta al día, y no vuelve a To Do" <<'PY' || cat "$S.vig-i1.log"
+from revlib import *
+assert campos["Estado"] == "Done" and not campos.get("Bloqueo"), campos
+assert registro_estado() == "cerrada", registro_estado()
+l = log_de("LOGU")
+assert f"#{n}: descarto el trabajo pendiente" in l and f"su PR #{pr['number']} ya está integrada" in l, l
+assert f"pr view {pr['number']}" in s["calls"], s["calls"]   # consultó el estado actual de la PR, no el registro
+assert f"#{n}: invocando agente" not in l + log_de("L2"), l
+assert not llamadas_que_escriben() and len(prs) == 1, (llamadas_que_escriben(), prs)
+assert not any("PR con conflictos" in c for c in issue["comments"] + com), (issue["comments"], com)
+assert f"#{n}: descarto" not in log_de("L2"), log_de("L2")   # ya cerrada en el registro: no se vuelve a mirar
+PY
+[ "$(git -C "$REM" rev-parse "agente/local/issue-$NI")" = "$RAMA_NI" ] \
+  && ok "la rama de la PR integrada no se toca (ni merge de main ni push)" || mal "la rama de la PR integrada cambió"
+
+NC=$(nueva_229 docs/cerrada-229.md)
+bloquear_por_ci "$NC"
+python3 "$ORIG/pruebas-dobles/fake_gh.py" issue close "$NC" --repo oscar/demo-app \
+  && ok "issue #$NC cerrada a mano mientras su «reanudar» espera en la cola" || mal "no pude cerrar la issue #$NC"
+reiniciar_llamadas
+python3 equipo.py demo una-vez > "$S.vig-c1.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.vig-c2.log" 2>&1 || true
+LOGU="$S.vig-c1.log" L2="$S.vig-c2.log" comprobar_rev "$NC" "reanudar en cola con la issue cerrada a mano: no se reprocesa y la tarjeta no vuelve a To Do" <<'PY' || cat "$S.vig-c1.log"
+from revlib import *
+assert campos["Estado"] == "Done" and not campos.get("Bloqueo"), campos
+assert registro_estado() == "cerrada" and issue["state"] == "CLOSED", (registro_estado(), issue["state"])
+l = log_de("LOGU")
+assert f"#{n}: descarto el trabajo pendiente" in l and "la issue está cerrada" in l, l
+assert f"issue view {n}" in s["calls"], s["calls"]   # consultó el estado actual de la issue
+assert f"#{n}: invocando agente" not in l + log_de("L2"), l
+assert not llamadas_que_escriben() and len(prs) == 1, (llamadas_que_escriben(), prs)
+assert pr["state"] == "OPEN", pr["state"]   # la PR no se toca: decide Óscar
+PY
+
+# Caída con la tarea en Doing (registro en_curso, sin coordinador vivo) y la issue cerrada a mano antes de recuperarla
+NH=$(nueva_229 docs/huerfana-229.md)
+python3 equipo.py demo una-vez --detener-tras worktree > "$S.vig-h0.log" 2>&1 || true
+python3 "$ORIG/pruebas-dobles/fake_gh.py" issue close "$NH" --repo oscar/demo-app > /dev/null
+python3 equipo.py demo una-vez > "$S.vig-h1.log" 2>&1 || true
+LOGU="$S.vig-h1.log" comprobar_rev "$NH" "tarea huérfana con la issue cerrada a mano: no se retoma, pasa a Done y no vuelve a To Do" <<'PY' || cat "$S.vig-h0.log" "$S.vig-h1.log"
+from revlib import *
+assert campos["Estado"] == "Done" and not campos.get("Bloqueo"), campos
+assert registro_estado() == "cerrada", registro_estado()
+l = log_de("LOGU")
+assert "la issue está cerrada" in l and f"#{n}: invocando agente" not in l and not prs, (l, prs)
+PY
+
+# Cerrojos de git (#229): «cannot lock ref» o un «.lock» ocupado por otro git es un fallo pasajero: hasta 3 intentos
+python3 - <<'PY' && ok "git con «cannot lock ref» o un .lock ocupado: reintenta y lo anota en el log; tras 3 fallos para la tarea con un diagnóstico claro" || mal "reintentos de git por cerrojo"
+import subprocess
+import coordinador as C
+from iateam import cerrojos_git as CG
+
+avisos = []
+CG.log = avisos.append
+REF = "error: cannot lock ref 'refs/remotes/origin/agente/claude/issue-223': is at 1111 but expected 2222"
+LOCK = "fatal: Unable to create '/x/repo/.git/refs/remotes/origin/main.lock': File exists."
+
+
+def falso(errores):
+    llamadas = []
+
+    def ejecutar(cmd, cwd=None, timeout=None, **_):
+        llamadas.append(list(cmd))
+        if len(llamadas) <= len(errores):
+            return subprocess.CompletedProcess(cmd, 1, "", errores[len(llamadas) - 1])
+        return subprocess.CompletedProcess(cmd, 0, "hecho\n", "")
+    return ejecutar, llamadas
+
+
+git = C.Git({"git_bin": ["git"], "clon_local": "repo", "espera_cerrojo_git_s": 0})
+# 1) falla una vez con «cannot lock ref» y luego funciona: no para la tarea y el reintento queda en el log
+C.ejecutar, llamadas = falso([REF])
+assert git.run("fetch", "origin", "--prune") == "hecho" and len(llamadas) == 2, llamadas
+assert len(avisos) == 1 and "git fetch origin" in avisos[0] and "cannot lock ref" in avisos[0], avisos
+assert "reintento 2/3" in avisos[0], avisos
+# 2) el .lock de otro git (referencia o índice) también es pasajero
+avisos.clear()
+C.ejecutar, llamadas = falso([LOCK, LOCK])
+assert git.run("fetch", "origin") == "hecho" and len(llamadas) == 3 and len(avisos) == 2, (llamadas, avisos)
+# 3) tres fallos seguidos: la tarea se para con un Bloqueo claro (que también es RuntimeError, como antes)
+avisos.clear()
+C.ejecutar, llamadas = falso([REF] * 3)
+try:
+    git.run("fetch", "origin", "--prune")
+    raise AssertionError("tres fallos por cerrojo no pararon la tarea")
+except C.CerrojoGit as e:
+    assert isinstance(e, C.Bloqueo) and isinstance(e, RuntimeError), type(e).__mro__
+    assert "git fetch origin --prune" in e.causa and "3 veces" in e.causa and "cannot lock ref" in e.causa, e.causa
+    assert "reanudar" in e.recuperacion and REF in e.evidencia, (e.recuperacion, e.evidencia)
+assert len(llamadas) == 3 and len(avisos) == 2, (llamadas, avisos)
+# 4) otro error de git ni se reintenta ni se disfraza de cerrojo
+avisos.clear()
+C.ejecutar, llamadas = falso(["fatal: not a git repository"])
+try:
+    git.run("status")
+    raise AssertionError("el error de git no subió")
+except C.CerrojoGit:
+    raise AssertionError("un error cualquiera tratado como cerrojo")
+except RuntimeError as e:
+    assert "not a git repository" in str(e), e
+assert len(llamadas) == 1 and not avisos, (llamadas, avisos)
+# 5) comprobar=False (comando opcional): tras los 3 intentos devuelve sin lanzar
+C.ejecutar, llamadas = falso([LOCK] * 3)
+assert git.run("worktree", "prune", comprobar=False) == "" and len(llamadas) == 3, llamadas
+# 6) los git del worktree (_git_wt) también reintentan
+avisos.clear()
+C.ejecutar, llamadas = falso([LOCK])
+assert C._git_wt({"espera_cerrojo_git_s": 0}, C.Path("."), "add", "-A").returncode == 0 and len(llamadas) == 2, llamadas
+assert len(avisos) == 1, avisos
+# 7) un index.lock ocupado sigue diagnosticándose como «index.lock olvidado», con su ruta, para el arreglo automático
+causa = C.CerrojoGit(*CG.diagnostico(["add", "-A"], "fatal: Unable to create '/x/wt/.git/index.lock': File exists.")).causa
+assert C.D.clasificar(causa) == "index-lock" and C.D.ruta_index_lock(causa) == "/x/wt/.git/index.lock", causa
 PY
 
