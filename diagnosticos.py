@@ -1045,6 +1045,7 @@ def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
         d = _leer(estado / MOVIL)
         d.setdefault("opciones", {})[f"issue-{numero}"] = {
             "caso": diag.get("caso"), "titulo": diag.get("titulo"),
+            **({"desbloqueo_nivel": 2} if diag.get("desbloqueo_nivel") == 2 else {}),
             "opciones": [{k: o.get(k) for k in ("titulo", "como", "recomendada", "accion")} for o in diag["opciones"]]}
         _escribir(estado / MOVIL, d)
 

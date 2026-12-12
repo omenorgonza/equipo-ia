@@ -1,10 +1,12 @@
 """Pruebas unitarias de iateam/autonomo.py: «Gestión automática», Planning → To Do (#240)."""
 
+import contextlib
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 RAIZ = Path(__file__).resolve().parents[1]
 for ruta in (RAIZ, RAIZ / "repo-plantilla" / ".equipo-ia"):
@@ -12,12 +14,79 @@ for ruta in (RAIZ, RAIZ / "repo-plantilla" / ".equipo-ia"):
         sys.path.insert(0, str(ruta))
 
 import tablero_lib as T  # noqa: E402
+import coordinador as C  # noqa: E402
 from iateam import autonomo as A  # noqa: E402
 
 R = "oscar/x"
 AGENTES = {"local": {"etiqueta": "agent:local"}, "claude": {"etiqueta": "agent:claude"},
            "codex": {"etiqueta": "agent:codex", "activo": False}}
 ACTIVO = {"activo": True, "max_a_la_vez": 1}
+
+
+class DesbloqueoAutomatico(unittest.TestCase):
+    def setUp(self):
+        recursos = self.enterContext(contextlib.ExitStack())
+        self.ruta = Path(recursos.enter_context(tempfile.TemporaryDirectory()))
+        recursos.enter_context(patch.multiple(C, ESTADO=self.ruta, PD=self.ruta,
+                                              DB_PATH=self.ruta / "registro.db", STOP_PATH=self.ruta / "DETENER"))
+        recursos.enter_context(patch.object(C, "traductor_avisos", return_value=None))
+        recursos.enter_context(patch.object(C.D, "notificar"))
+        self.ejecucion = recursos.enter_context(patch.object(C.D, "ejecucion_en_curso", return_value="primera"))
+        self.con = recursos.enter_context(contextlib.closing(C.db()))
+        self.proc = object.__new__(C.Procesador)
+        self.proc.repo, self.proc.cfg = R, {"agentes": AGENTES}
+        self.proc.gh = Mock()
+        self.proc.gh.comentarios.return_value = []
+        self.proc.cola = Mock(nombre="tablero")
+        self.proc.cola.nombre = "tablero"
+        self.proc._log_archivo = Mock(return_value=self.ruta / "bloqueo.log")
+
+    def pausar(self, activo=True, evidencia="AssertionError: 90 != 100"):
+        (self.ruta / "config.json").write_text(json.dumps({"autonomo": {"activo": activo}}))
+        self.assertTrue(C.reservar(self.con, R, 1, "local", "Prueba de CI", False))
+        C.actualizar(self.con, R, 1, paso="ci")
+        self.proc._bloquear(self.con, 1, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "Reintenta", evidencia))
+        return C.obtener(self.con, R, 1)
+
+    def test_reintenta_la_recomendada_y_marca_el_segundo_fallo_igual(self):
+        fila = self.pausar()
+        self.assertEqual((fila["estado"], fila["paso"]), ("pendiente", C.PASOS[C.PASOS.index("agente") - 1]))
+        self.proc.cola.desbloquear.assert_called_once_with(1)
+        self.assertIn("Aplicada la opción 1 (A). Reintentar con el agente", self.proc.gh.comentar.call_args.args[1])
+
+        self.ejecucion.return_value = "segunda"
+        self.assertEqual(self.pausar()["estado"], "bloqueada")
+        self.proc.cola.desbloquear.assert_called_once_with(1)
+        aviso = self.proc.gh.comentar.call_args.args[1]
+        self.assertIn(A.AVISO_NIVEL_2, aviso)
+        self.assertIn("2.º intento · mismo fallo", aviso)
+        movil = json.loads((self.ruta / C.D.MOVIL).read_text())
+        self.assertEqual(movil["opciones"]["issue-1"]["desbloqueo_nivel"], 2)
+
+    def test_firma_distinta_puede_reintentarse(self):
+        self.assertEqual(self.pausar()["estado"], "pendiente")
+        self.ejecucion.return_value = "segunda"
+        self.assertEqual(self.pausar(evidencia="AssertionError: 7 != 9")["estado"], "pendiente")
+        self.assertEqual(self.proc.cola.desbloquear.call_count, 2)
+
+    def test_apagado_conserva_la_pausa(self):
+        self.assertEqual(self.pausar(activo=False)["estado"], "bloqueada")
+        self.proc.cola.desbloquear.assert_not_called()
+        self.proc.gh.comentar.assert_called_once()
+
+    def test_senal_de_parada_conserva_la_pausa(self):
+        C.STOP_PATH.touch()
+        self.assertEqual(self.pausar()["estado"], "bloqueada")
+        self.proc.cola.desbloquear.assert_not_called()
+
+    def test_solo_aplica_la_recomendada_si_puede_completarla(self):
+        diag = {"intento": {"firma": "abc"}, "opciones": [
+            {"accion": {"tipo": "reanudar"}},
+            {"accion": {"tipo": "agente"}, "recomendada": True},
+        ]}
+        self.assertIsNone(A.opcion_pausa(diag))
+        diag["opciones"][1]["accion"]["tipo"] = "aceptar"
+        self.assertEqual(A.opcion_pausa(diag), 2)
 
 
 def card(n, estado=T.PLANNING, prioridad="P2 normal", deps=(), agente="local", autor="oscar", **extra):

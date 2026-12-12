@@ -41,5 +41,15 @@ Lo que pasa a To Do lo recoge la cola en la pasada siguiente, con sus reglas de 
   mover cada tarjeta, así que no mueve ni una más, aunque esté a mitad de pasada.
 - Desmarcar la casilla hace lo mismo. «Parar equipo» (o `coordinador.py parar`) también corta los movimientos.
 
+## Desbloqueo automático de nivel 1
+
+Con la gestión activa, al publicar un aviso de pausa el coordinador aplica su opción ⭐ mediante la misma acción
+que `/opcion N`, si puede completarla sin intervención. Por ejemplo, ante CI en rojo aplica «Reintentar con el
+agente», retira el bloqueo y deja la tarea pendiente para el próximo ciclo. La issue recoge la opción aplicada.
+
+Si la ejecución siguiente vuelve a fallar con la misma firma, la tarea sigue en pausa. El aviso y el registro de
+opciones marcan el caso como pendiente de desbloqueo de nivel 2. El nivel 1 consulta el interruptor y la señal de
+parada antes de actuar. Con la gestión apagada se mantiene el flujo habitual de respuesta desde la issue o el panel.
+
 El código está en `iateam/autonomo.py`; las pruebas, en `pruebas/test_autonomo.py` y en la sección 5f del grupo 6
-del ensayo.
+del ensayo para la cola, y en el grupo 9 para las pausas.

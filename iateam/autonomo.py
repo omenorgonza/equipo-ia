@@ -1,7 +1,4 @@
-"""Gestión automática (#240, A1 de la épica #87): pasa tarjetas de Planning a To Do según hay hueco.
-
-Lo activa el interruptor del panel (`autonomo` del config.json). No importa coordinador.py: recibe lo que necesita.
-"""
+"""Gestión automática de la cola y de las opciones recomendadas en las pausas."""
 from __future__ import annotations
 
 import json
@@ -13,6 +10,23 @@ CLAVE = "autonomo"
 MAX_A_LA_VEZ = (1, 2, 3, 4, 5)
 DEFECTO = {"activo": False, "max_a_la_vez": 1}
 EPICAS = ("épica", "epica", "epic")
+CABECERA_PAUSA = "**⭐ Gestión automática**"
+AVISO_NIVEL_2 = "Pendiente de desbloqueo de nivel 2: se ha repetido el mismo fallo."
+
+
+def opcion_pausa(diag: dict) -> int | None:
+    """Número de la opción recomendada si el nivel 1 puede aplicarla."""
+    intento = diag.get("intento") or {}
+    if not intento.get("firma") or intento.get("mismo"):
+        return None
+    for n, opcion in enumerate(diag["opciones"], 1):
+        if opcion.get("recomendada"):
+            return n if (opcion.get("accion") or {}).get("tipo") in ("reanudar", "aceptar") else None
+    return None
+
+
+def desbloqueo_activo(ruta_cfg: Path, parar: Path) -> bool:
+    return not parar.exists() and leer(ruta_cfg)["activo"]
 
 
 def normalizar(valor) -> dict:
