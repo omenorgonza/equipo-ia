@@ -1,4 +1,5 @@
-# Grupo 3 del ensayo: revisión que converge y revisión antes de la PR (sección 4 quinquies ter).
+# Grupo 3 del ensayo: revisión que converge, revisión antes de la PR y «SyntaxError» del revisor (secciones 4 quinquies
+# ter y quater).
 
 echo "== 4 quinquies ter. Revisión que converge (#71): carreras, ronda 3 por criterios, crecimiento del diff y laxa"
 N=$(nueva_rev rev-carrera local carrera ci)
@@ -145,6 +146,47 @@ ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
 del c["revision"], c["pruebas"]
 json.dump(c, open(ruta, "w"), indent=2)
 PY
+
+echo "== 4 quinquies quater. «SyntaxError» del revisor (#228/#229): si el archivo compila no bloquea; si no compila, sí"
+# El revisor (claude) es pruebas-dobles/ensayo/revisor_sintaxis.py: con [SINTAXIS:<ruta>] en el objetivo dice en todas
+# las rondas «SyntaxError … no compila» sobre <ruta>; lo demás lo hace fake_agente.py. El autor escribe <ruta> con
+# [COLA:<ruta>=<texto>]: «hola» compila; «1roto» no («invalid decimal literal»).
+cp proyectos/demo/config.json "$S.demo-config-229.bak"
+REVISOR_229="$S/lab/pruebas-dobles/ensayo/revisor_sintaxis.py" python3 - <<'PY'
+import json, os
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c.setdefault("agentes", {}).setdefault("claude", {})["bin"] = ["python3", os.environ["REVISOR_229"]]
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+nueva_sintaxis() {  # nueva_sintaxis <nombre> <agente> <texto del .py> → número de la issue
+  python3 equipo.py demo tablero nueva "Sintaxis $1" --agente "$2" --prioridad P0 \
+    --objetivo "Crea el archivo docs/$1.md con un título. [COLA:src/$1.py=$3] [SINTAXIS:src/$1.py]" \
+    --archivo "docs/$1.md" --archivo "src/$1.py" --criterio "existe src/$1.py" --prueba ci --todo | num_de
+}
+N=$(nueva_sintaxis sint-compila local hola)
+python3 equipo.py demo una-vez > "$S.sint-compila.log" 2>&1 || true
+comprobar_rev "$N" "revisor que dice SyntaxError sobre un archivo que compila: cuenta como menor y llega a Testing / Review" <<'PY' || cat "$S.sint-compila.log"
+from revlib import *
+import coordinador as C
+assert en_rama("src/sint-compila.py") == "hola\n", en_rama("src/sint-compila.py")
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(com) == 2 and all("aprobada" in c for c in com), com
+assert all("SyntaxError" in c and f"cuenta como menor: {C.REBAJA_COMPILACION}" in c for c in com), com
+assert "1 bloqueante(s)" not in com[0], com[0]
+PY
+N=$(nueva_sintaxis sint-roto claude 1roto)
+python3 equipo.py demo una-vez > "$S.sint-roto.log" 2>&1 || true
+comprobar_rev "$N" "revisor que dice SyntaxError sobre un archivo que de verdad no compila: sigue bloqueando" <<'PY' || cat "$S.sint-roto.log"
+from revlib import *
+import coordinador as C
+b = campos.get("Bloqueo") or ""
+assert campos["Estado"] == "To Do" and "rondas agotadas" in b and "SyntaxError" in b, campos
+assert len(com) == 3 and all("1 bloqueante(s)" in c for c in com), com
+assert not any(C.REBAJA_COMPILACION in c for c in com), com
+wt = f"proyectos/demo/worktrees/issue-{n}/src/sint-roto.py"
+assert open(wt, encoding="utf-8").read() == "1roto\n", open(wt, encoding="utf-8").read()
+PY
+cp "$S.demo-config-229.bak" proyectos/demo/config.json
 comprobar_rev "$N" "ninguna PR en Testing / Review sin dos rondas registradas" <<'PY' || true
 from revlib import *
 for it in tablero["items"].values():

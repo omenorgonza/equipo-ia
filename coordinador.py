@@ -54,6 +54,8 @@ from iateam.sistema import (  # noqa: E402,F401
     entorno_limpio, env_con_pwd, expandir, fusionar, log, matar_arbol, pid_vivo, redactar, reloj, resolver_bin,
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
+from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
+from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
 PROYECTO = os.environ.get("EQUIPO_IA_PROYECTO") or None
@@ -139,38 +141,6 @@ CAUSA_DESBORDE = "Agente desbordado"
 PATRONES_PERMISO = re.compile(r"permission denied|not permitted|denied by|requires approval|permission to (write|edit)", re.I)
 
 AVISO_PAUSA = "**Tarea en pausa"  # resumen de los detalles del aviso de Bloqueo (#59: la pausa se marca por id, no por texto)
-
-
-class Bloqueo(Exception):
-    """Fallo no recuperable automáticamente: la tarea pasa a `blocked`."""
-
-    def __init__(self, causa: str, recuperacion: str, evidencia: str = "", culpa: bool = False):
-        super().__init__(causa)
-        self.causa = causa
-        self.recuperacion = recuperacion
-        self.evidencia = evidencia
-        self.culpa = culpa        # fallo del propio agente al implementar (reintento y escalado automáticos)
-        self.historial = ""       # intentos anteriores de la tarea (va al comentario y al log del bloqueo)
-        self.anotada = False      # la lección pendiente ya se anotó
-
-
-class SinCuota(Exception):
-    """El autor se ha quedado sin cuota (#176). No es un Bloqueo: se pausa solo ese motor (estado/cuotas.json) y la
-    tarea espera en To Do hasta la hora de renovación (o la espera creciente), cuando se reintenta sola."""
-
-    def __init__(self, motor: str, texto: str, evidencia: str = ""):
-        super().__init__(f"{motor} sin cuota")
-        self.motor = motor
-        self.texto = texto          # salida del CLI: de ahí sale la hora de renovación
-        self.evidencia = evidencia
-
-
-class Transitorio(Exception):
-    """Error transitorio de red: se permite un reintento con espera."""
-
-
-class DetenerTrasPaso(Exception):
-    """Usado en el ensayo para simular una caída justo después de un paso."""
 
 
 # --------------------------------------------------------------------------- config
@@ -1873,7 +1843,14 @@ def texto_estandares(reglas: dict[str, str], bloqueantes: set[str]) -> str:
 
 
 def _git_wt(cfg: dict, wt: Path, *args: str) -> subprocess.CompletedProcess:
-    return ejecutar(cfg.get("git_bin", ["git"]) + ["-c", "core.quotepath=false", *args], cwd=wt, timeout=60)
+    """git en el worktree. Un cerrojo de otro proceso se reintenta (#229); si sigue tras los intentos, para la
+    tarea con el diagnóstico (CerrojoGit) en vez de devolver un fallo que quien llama leería como otra cosa."""
+    r = CG.con_reintentos(lambda: ejecutar(cfg.get("git_bin", ["git"]) + ["-c", "core.quotepath=false", *args],
+                                           cwd=wt, timeout=60), args, cfg.get("espera_cerrojo_git_s", CG.ESPERA_S))
+    texto = (r.stderr or "") + (r.stdout or "")
+    if r.returncode != 0 and CG.es_cerrojo(texto):
+        raise CerrojoGit(*CG.diagnostico(args, texto))
+    return r
 
 
 def _rastreado(cfg: dict, wt: Path, ruta: str) -> bool:
@@ -2299,17 +2276,15 @@ class Git:
         self.clon = (PD / cfg["clon_local"]).resolve()
 
     def run(self, *args, cwd: Path | None = None, comprobar=True) -> str:
-        for intento in range(6):
-            r = ejecutar(self.cfg["git_bin"] + list(args), cwd=cwd or self.clon, timeout=300)
-            # Otro git (p. ej. el panel consultando el worktree) tiene el index.lock un instante: se espera, no se borra.
-            if r.returncode == 0 or not ("index.lock" in (r.stderr or "") and "File exists" in (r.stderr or "")) \
-                    or intento == 5:
-                break
-            time.sleep(1)
+        # Otro git (el panel, otro fetch de la misma rama…) tiene un cerrojo un instante: se espera, no se borra (#229)
+        r = CG.con_reintentos(lambda: ejecutar(self.cfg["git_bin"] + list(args), cwd=cwd or self.clon, timeout=300),
+                              args, self.cfg.get("espera_cerrojo_git_s", CG.ESPERA_S))
         if r.returncode != 0:
             texto = (r.stderr or "") + (r.stdout or "")
             if PATRONES_RED.search(texto) or "Could not resolve host" in texto:
                 raise Transitorio(texto.strip())
+            if comprobar and CG.es_cerrojo(texto):
+                raise CerrojoGit(*CG.diagnostico(args, texto))
             if comprobar:
                 raise RuntimeError(f"git {' '.join(args)} falló: {texto.strip()}")
         return r.stdout.strip()
@@ -4723,6 +4698,8 @@ class Procesador:
                     self._avisar_arreglo(n, "index-lock", hecho + " y la tarea se ha reanudado.")
                     resumen.setdefault("reanudadas_solas", []).append(n)
                 elif caso == "conflictos" and t.get("conflicto") and f["pr_numero"] and f["rama"]:
+                    if V.descartar(self, con, f, resumen, actualizar, T) is not False:
+                        continue  # #229: ya integrada o cerrada: ni merge ni push sobre una rama terminada
                     if not traido:
                         with self.git_lock:
                             self.git.run("fetch", "origin", "--prune")
@@ -7174,8 +7151,12 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             prs = None if nuevas is None else {**{k: v for k, v in prs.items() if v.get("omitida")}, **nuevas}
 
     # a) tareas huérfanas del registro (caída tras reservar) y reanudaciones pedidas a mano
-    for f in con.execute("SELECT * FROM tareas WHERE repo=? AND estado IN ('en_curso','pendiente')", (cfg["repo"],)):
+    filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado IN ('en_curso','pendiente')", (cfg["repo"],))
+    for f in filas.fetchall():
         if f["estado"] == "en_curso" and pid_vivo(f["pid"] or 0) and f["pid"] != os.getpid():
+            continue
+        # #229: PR integrada o issue cerrada (aunque su tarjeta ya no esté en To Do) → Done y no se retoma
+        if V.descartar(proc, con, f, resumen, actualizar, T) is not False:
             continue
         if f["estado"] == "pendiente" and cola.nombre == "tablero":
             continue  # en modo tablero, reanudar = volver a To Do sin bloqueo; se recoge en b)
@@ -7276,6 +7257,8 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             resumen.setdefault("en_espera", []).append(n)
             esperan_turno.append((n, agente, f))
             continue
+        if V.descartar(proc, con, f, resumen, actualizar, T, numero=n) is not False:
+            continue  # #229: justo antes de reservarla, otra vez su estado real (PR integrada o issue cerrada)
         if not reservar(con, cfg["repo"], n, agente, issue["title"],
                         reencolar_bloqueada=("ready" in etq) or cola.nombre == "tablero"):
             resumen.setdefault("omitidas", []).append(n)
