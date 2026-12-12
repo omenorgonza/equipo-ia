@@ -737,6 +737,103 @@ PY
 cp "$S.demo-config-panel.bak" proyectos/demo/config.json
 grep -q "htmlEscalado(p)" panel.html && grep -q "/escalado" panel.html && grep -q 'id="esc-a-' panel.html \
   && grep -q 'id="esc-n-' panel.html && ok "panel.html pinta la casilla y el selector del escalado" || mal "panel.html: escalado"
+
+echo "== 5f. Gestión automática (#240): Planning → To Do en orden, de una en una según hay hueco, y «Parar ya»"
+auto_post() {  # auto_post <json>: POST /api/proyecto/demo/autonomo
+  curl -sf -X POST -H "Content-Type: application/json" -H "X-Token: $TOKEN" -d "$1" "$API/demo/autonomo"
+}
+auto_pasada() {  # un ciclo normal (procesar_cola) cortado justo tras la gestión automática → números movidos
+  { EQUIPO_IA_PROYECTO=demo python3 - <<'PY'
+import sys
+sys.argv = ["coordinador.py"]
+import coordinador as C
+class Corte(BaseException):  # no lo captura el `except Exception` del ciclo: no se lanza ningún agente
+    pass
+original = C.gestion_automatica
+def espia(*a, **k):
+    print("MOVIDAS:" + " ".join(map(str, original(*a, **k))))
+    raise Corte
+C.gestion_automatica = espia
+try:
+    C.procesar_cola(C.cargar_config())
+    print("el ciclo no llamó a la gestión automática")
+except Corte:
+    pass
+PY
+  } > "$S.auto-pasada.log" 2>&1 || true
+  grep -q '^MOVIDAS:' "$S.auto-pasada.log" || { echo "SIN-PASADA"; cat "$S.auto-pasada.log" >&2; }
+  sed -n 's/^MOVIDAS://p' "$S.auto-pasada.log"
+}
+auto_estado() {  # auto_estado <json {numero: estado}>: cambia la columna (y «Done» cierra la issue) en el tablero simulado
+  if CAMBIOS="$1" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+for n, estado in json.loads(os.environ["CAMBIOS"]).items():
+    it = next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+    it["fields"]["Estado"] = estado
+    if estado == "Done":
+        s["issues"][f"oscar/demo-app#{n}"]["state"] = "CLOSED"
+json.dump(s, open(st, "w"), indent=1)
+PY
+  then :; else mal "gestión automática: no pude cambiar las columnas $1"; fi
+}
+auto_nueva() {  # auto_nueva <letra> <prioridad> [--dep N] → número de la issue (queda en Backlog)
+  local l=$1 pri=$2; shift 2
+  python3 equipo.py demo tablero nueva "Automática $l" --agente local --objetivo "Crea docs/auto-$l.md." \
+    --archivo "docs/auto-$l.md" --criterio "existe docs/auto-$l.md" --prueba ci --prioridad "$pri" "$@" | num_de
+}
+AA=$(auto_nueva a P2 || true); AB=$(auto_nueva b P0 --dep "$AA" || true); AC=$(auto_nueva c P3 || true)
+# Las demás tarjetas abiertas en Planning, To Do o Doing se apartan a Backlog para tener el hueco medido; vuelven al final.
+APARTADAS=$(AUTO="$AA $AB $AC" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+nuestras = {f"oscar/demo-app#{n}" for n in os.environ["AUTO"].split()}
+apartadas = {}
+for it in p["items"].values():
+    i = s["issues"].get(it.get("issue", ""))
+    if it.get("issue") in nuestras:
+        it["fields"]["Estado"] = "Planning"
+    elif i and i["state"] != "CLOSED" and it["fields"].get("Estado") in ("Planning", "To Do", "Doing"):
+        apartadas[i["number"]] = it["fields"]["Estado"]
+        it["fields"]["Estado"] = "Backlog"
+json.dump(s, open(st, "w"), indent=1)
+print(json.dumps(apartadas))
+PY
+) || APARTADAS="{}"
+[ -n "$AA" ] && [ -n "$AB" ] && [ -n "$AC" ] && ok "gestión automática: 3 tarjetas en Planning (#$AB P0 depende de #$AA P2; #$AC P3)" \
+  || mal "gestión automática: no se crearon las tarjetas"
+[ -z "$(auto_pasada)" ] && ok "gestión automática apagada: no mueve nada de Planning" || mal "gestión automática apagada movió tarjetas"
+auto_post '{"activo": true, "max_a_la_vez": 1}' | grep -q '"activo": true' \
+  && ok "panel: interruptor «Gestión automática» encendido (1 a la vez)" || mal "panel: no se pudo encender la gestión automática"
+P1=$(auto_pasada); P2=$(auto_pasada)
+[ "$P1" = "$AA" ] && [ -z "$P2" ] && ok "gestión automática: pasa #$AA (#$AB espera su dependencia) y, sin hueco, nada más" \
+  || mal "gestión automática: primera tarjeta ($P1 / $P2; se esperaba $AA y nada)"
+auto_estado "{\"$AA\": \"Done\"}"
+P3=$(auto_pasada)
+[ "$P3" = "$AB" ] && ok "gestión automática: con #$AA en Done y hueco, pasa #$AB (P0) antes que #$AC (P3)" \
+  || mal "gestión automática: segunda tarjeta ($P3; se esperaba $AB)"
+auto_post '{"parar": true}' | grep -q '"activo": false' && ok "panel: «Parar ya» apaga la gestión automática" \
+  || mal "panel: «Parar ya» no la apagó"
+auto_estado "{\"$AB\": \"Done\"}"
+P4=$(auto_pasada)
+[ -z "$P4" ] && AC="$AC" python3 - <<'PY' && ok "«Parar ya»: con hueco libre, #$AC sigue en Planning" || mal "«Parar ya» no la detuvo ($P4)"
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+f = next(it["fields"] for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os.environ['AC']}")
+assert f["Estado"] == "Planning", f
+assert json.load(open("proyectos/demo/config.json"))["autonomo"] == {"activo": False, "max_a_la_vez": 1}
+PY
+auto_post '{"activo": true, "max_a_la_vez": 1}' >/dev/null || mal "panel: no se pudo volver a encender la gestión automática"
+P5=$(auto_pasada)
+[ "$P5" = "$AC" ] && [ "$P1 $P3 $P5" = "$AA $AB $AC" ] \
+  && ok "gestión automática: al volver a encenderla pasa #$AC; orden del ciclo normal: #$AA, #$AB, #$AC" \
+  || mal "gestión automática: tercera tarjeta ($P5; orden $P1 $P3 $P5, se esperaba $AA $AB $AC)"
+auto_estado "$(APARTADAS="$APARTADAS" AC="$AC" python3 -c \
+  "import json,os; d=json.loads(os.environ['APARTADAS'] or '{}'); d[os.environ['AC']]='Backlog'; print(json.dumps(d))")"
+cp "$S.demo-config-panel.bak" proyectos/demo/config.json
 tarea() {  # tarea <proyecto> <json> → imprime «código cuerpo»
   curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -H "X-Token: $TOKEN" -d "$2" "$API/$1/tarea"
 }

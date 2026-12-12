@@ -776,7 +776,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
               "tarjetas": {}, "error": None, "pruebas": pruebas_proyecto(cfg), "progreso": [],
               "siguiente": siguiente_json({}), "escalado": escalado_proyecto(cfg),
               "agentes": agentes_proyecto(cfg), "agentes_tablero": C.agentes_activos(cfg.get("agentes")),
-              "sin_cuota": motores_sin_cuota(nombre, cfg)}
+              "sin_cuota": motores_sin_cuota(nombre, cfg), "autonomo": C.A.normalizar(cfg.get(C.A.CLAVE))}
     try:
         prog = progreso_tareas(nombre, cfg)
     except Exception:  # noqa: BLE001 — el panel nunca se cae por el progreso
@@ -1402,11 +1402,13 @@ class Manejador(BaseHTTPRequestHandler):
             return self._json(actualizar_ahora())
         if ruta == "/api/actualizacion/modo":
             return self._json(*guardar_modo(cuerpo))
-        m = re.match(r"^/api/proyecto/([a-z0-9-]+)/(arrancar|parar|reintentar|reanudar|color|escalado)$", ruta)
+        m = re.match(r"^/api/proyecto/([a-z0-9-]+)/(arrancar|parar|reintentar|reanudar|color|escalado|autonomo)$", ruta)
         if m:
             nombre, accion = m.groups()
             if nombre not in E.proyectos():
                 return self._json({"error": "proyecto desconocido"}, 404)
+            if accion == "autonomo":  # #240: «Gestión automática» y «Parar ya»
+                return self._json(*C.A.guardar_panel(E, nombre, cuerpo, _cache))
             if accion == "escalado":
                 return self._json(*guardar_escalado(nombre, cuerpo))
             if accion == "color":
@@ -1429,7 +1431,6 @@ class Manejador(BaseHTTPRequestHandler):
             if m.group(1) not in E.proyectos():
                 return self._json({"error": "proyecto desconocido"}, 404)
             return self._json(*cambiar_agente(m.group(1), cuerpo))
-
         m = re.match(r"^/api/proyecto/([a-z0-9-]+)/secreto$", ruta)
         if m:
             nombre = m.group(1)

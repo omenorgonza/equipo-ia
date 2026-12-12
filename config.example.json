@@ -121,6 +121,11 @@
   "solapes": {
     "respetar": true
   },
+  "autonomo": {
+    "_activo": "Gestión automática (interruptor del panel): pasa tarjetas de Planning a To Do por prioridad cuando hay hueco, sus dependencias están en Done y su motor tiene cuota. No mueve madres ni épicas. «Parar ya» la apaga. Ver docs/autonomo.md.",
+    "activo": false,
+    "max_a_la_vez": 1
+  },
   "planificacion": {
     "activa": true,
     "autorizar_hijas": true,

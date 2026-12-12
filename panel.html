@@ -553,6 +553,7 @@ function pintar() {
           ${t.que_ha_pasado ? botonesPausa(p.nombre, t) + htmlAvisoPausa(t) :
             t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
       ${htmlEscalado(p)}
+      ${htmlAutonomo(p)}
       <div class="acciones">
         ${p.tablero ? `<a class="btn mini" href="${esc(p.tablero)}" target="_blank" rel="noopener">Abrir tablero ↗</a>` : ""}
         ${p.activo ? `<button class="mini" onclick="accion('${p.nombre}','parar')">Parar equipo</button>`
@@ -630,6 +631,28 @@ async function guardarEscalado(p) {
   delete escPendiente[p];
   const pr = datos.proyectos.find(x => x.nombre === p);
   if (pr) pr.escalado = {...pr.escalado, activo: r.activo, fallos: r.fallos};
+  pintar(); toast(r.mensaje);
+}
+
+// #240: «Gestión automática» (autonomo del config.json): pasa tarjetas de Planning a To Do según hay hueco.
+// Cada cambio se guarda al momento; «Parar ya» la apaga y el coordinador no mueve ni una tarjeta más.
+function htmlAutonomo(p) {
+  const a = p.autonomo || {activo: false, max_a_la_vez: 1}, id = esc(p.nombre);
+  const opciones = [1, 2, 3, 4, 5].map(n => `<option value="${n}" ${n === a.max_a_la_vez ? "selected" : ""}>${n}</option>`).join("");
+  return `<div class="escalado" title="Pasa a To Do las tarjetas de Planning por prioridad, cuando sus dependencias están integradas, su motor tiene cuota y hay hueco. No mueve tareas madre ni épicas.">
+        <label class="check"><input type="checkbox" id="auto-a-${id}" ${a.activo ? "checked" : ""} onchange="guardarAutonomo('${id}')"> Gestión automática</label>
+        <label class="check">hasta <select id="auto-n-${id}" onchange="guardarAutonomo('${id}')">${opciones}</select> tarea(s) a la vez en To Do y Doing</label>
+        ${a.activo ? `<button class="mini" onclick="guardarAutonomo('${id}', true)">Parar ya</button>` : ""}
+      </div>`;
+}
+async function guardarAutonomo(p, parar) {
+  const cuerpo = parar ? {parar: true} : {activo: document.getElementById(`auto-a-${p}`).checked,
+                                          max_a_la_vez: Number(document.getElementById(`auto-n-${p}`).value)};
+  const r = await post(`/api/proyecto/${p}/autonomo`, cuerpo);
+  if (!r.ok) return toast(r.error || "No se pudo guardar la gestión automática");
+  guardados++;
+  const pr = datos.proyectos.find(x => x.nombre === p);
+  if (pr) pr.autonomo = {activo: r.activo, max_a_la_vez: r.max_a_la_vez};
   pintar(); toast(r.mensaje);
 }
 
