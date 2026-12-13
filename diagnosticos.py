@@ -819,6 +819,7 @@ _VOLATILES = (
     # Un número largo suelto NO se quita: puede ser el valor de una aserción («1000000 is 2000000»). Solo los que
     # una palabra marca como identificador (id 123, build=9, epoch 1700000000…), aquí y en la regla de «línea 12».
     (re.compile(r"#\d+"), "#<n>"),                                                                # PR o issue
+    (re.compile(r"\s+por \d+\.[ªºa] vez\b"), ""),     # #242: agotar las rondas otra vez es el mismo fallo
     (re.compile(r"\b\d+\.[ªºa]"), "<n>.ª"),                                                        # «por 2.ª vez»
     (re.compile(r"(\.\w{1,6}):\d+(?::\d+)?"), r"\1:<n>"),                                         # archivo.py:12:5
     (re.compile(r"\b(l[ií]neas?|lines?|ln|pid|ronda|rondas|round|intento|attempt|run|job|step|paso|puerto|port"

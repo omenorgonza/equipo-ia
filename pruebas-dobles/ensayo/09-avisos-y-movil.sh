@@ -587,3 +587,78 @@ PY
 ci_demo success
 config_demo restaurar
 
+echo "== Desbloqueo de niveles 2 y 3 (#242): desatascador con un Claude simulado y aviso de error no controlado"
+# claude es pruebas-dobles/ensayo/desatascador_simulado.py (lo demás lo hace fake_agente.py); ver su docstring
+cp proyectos/demo/config.json "$S.demo-config-242.bak"
+export DESATASCADOR_LOG="$S.desatascador.jsonl"; : > "$DESATASCADOR_LOG"
+autonomo_242() {  # autonomo_242 true|false: claude simulado y gestión automática encendida o apagada
+  AUTO="$1" DOBLE="$S/lab/pruebas-dobles/ensayo/desatascador_simulado.py" python3 - <<'PY'
+import json, os
+ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
+c.setdefault("agentes", {}).setdefault("claude", {})["bin"] = ["python3", os.environ["DOBLE"]]
+c["autonomo"] = {"activo": os.environ["AUTO"] == "true", "max_a_la_vez": 1}
+json.dump(c, open(ruta, "w"), indent=2)
+PY
+}
+autonomo_242 true
+cat >> "$S.revlib/revlib.py" <<'PY'
+def sesiones_desatascador():  # sesiones del desatascador simulado en esta issue
+    return [x for x in map(json.loads, open(os.environ["DESATASCADOR_LOG"], encoding="utf-8")) if x["issue"] == n]
+def en_rama_de(agente, ruta):
+    rem = os.environ["FAKE_GH_REMOTOS"] + "/demo-app.git"
+    return subprocess.run(["git", "-C", rem, "show", f"agente/{agente}/issue-{n}:{ruta}"], capture_output=True,
+                          text=True).stdout
+PY
+nueva_242() {  # nueva_242 <nombre> <módulo .py> <agente> <marcas> → número de la issue (P0, To Do, juez CI)
+  python3 equipo.py demo tablero nueva "Desatasca $1" --agente "$3" --prioridad P0 \
+    --objetivo "Crea el archivo docs/$1.md con un título. [COLA:src/$2.py=hola] $4" \
+    --archivo "docs/$1.md" --archivo "src/$2.py" --criterio "existe docs/$1.md" --prueba ci --todo | num_de
+}
+# (a) CI roja de tamaño: el autor deja src/des_tam.py con 30 líneas de relleno; el nivel 1 reintenta y falla igual;
+# el desatascador compacta, se confirma su cambio y la tarea vuelve a la CI, que pasa
+ci_demo failure
+NTAM=$(nueva_242 des-tam des_tam claude "[INFLA:src/des_tam.py] [DESATASCA:compactar=src/des_tam.py:5]")
+for i in 1 2 3 4; do python3 equipo.py demo una-vez > "$S.des-tam$i.log" 2>&1 || true; done
+L2="$S.des-tam2.log" comprobar_rev "$NTAM" "nivel 2: el desatascador compacta el archivo de la CI roja de tamaño, vuelve a la CI y pasa" <<'PY' || cat "$S".des-tam*.log
+from revlib import *
+import iateam.desatascador as DS
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert len(sesiones_desatascador()) == 1, sesiones_desatascador()
+d = [c for c in issue["comments"] if c.startswith(DS.CABECERA)]
+assert len(d) == 1 and "`src/des_tam.py`" in d[0] and "vuelve a la CI" in d[0], issue["comments"]
+assert "Pendiente de desbloqueo de nivel 2" in diagnosticos()[-1], diagnosticos()
+assert en_rama_de("claude", "src/des_tam.py") == "hola\n", en_rama_de("claude", "src/des_tam.py")
+assert "desatascador: sesión con 'claude'" in log_de("L2"), log_de("L2")
+assert not [c for c in issue["comments"] if c.startswith(DS.CABECERA_N3)], issue["comments"]
+PY
+# (c) el desatascador no lo consigue: aviso de «error no controlado» con mención, una sola vez y sin otra sesión
+ci_demo failure
+NNO=$(nueva_242 des-no des_no claude "")
+for i in 1 2 3; do python3 equipo.py demo una-vez > "$S.des-no$i.log" 2>&1 || true; done
+comprobar_rev "$NNO" "nivel 3: si el desatascador no lo consigue, llega el aviso de error no controlado (una vez)" <<'PY' || cat "$S".des-no*.log
+from revlib import *
+import iateam.desatascador as DS
+assert registro_estado() == "bloqueada" and "CI en rojo" in (campos.get("Bloqueo") or ""), campos
+assert len(sesiones_desatascador()) == 1, sesiones_desatascador()
+n3 = [c for c in issue["comments"] if c.startswith(DS.CABECERA_N3)]
+assert len(n3) == 1 and "@oscar" in n3[0] and "no sé qué falla aquí" in n3[0], issue["comments"]
+PY
+# (b) revisor con un «SyntaxError» falso: rondas agotadas; el nivel 1 aplica la recomendada (otra vuelta con el
+# agente), se agotan otra vez (mismo fallo) y el coordinador escala solo al desatascador, que lo demuestra
+ci_demo success
+NSF=$(nueva_242 des-sint des_sint local "[SINTAXIS_FALSO:src/des_sint.py]")
+for i in 1 2 3 4; do python3 equipo.py demo una-vez > "$S.des-sint$i.log" 2>&1 || true; done
+cat "$S".des-sint[1-4].log > "$S.des-sint.log"
+L2="$S.des-sint.log" comprobar_rev "$NSF" "nivel 2: tras fallar la recomendada, el desatascador demuestra que el SyntaxError es falso y se acepta la revisión" <<'PY' || cat "$S.des-sint.log"
+from revlib import *
+import iateam.desatascador as DS
+assert "Gestión automática" in "\n".join(issue["comments"]), issue["comments"]   # nivel 1: otra vuelta
+assert "rondas agotadas por 2.ª vez" in log_de("L2"), log_de("L2")
+assert "desatascador: sesión con 'claude'" in log_de("L2") and "desatascador: demostrado" in log_de("L2")
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+d = [c for c in issue["comments"] if c.startswith(DS.CABECERA)]
+assert len(d) == 1 and "acepta la revisión" in d[0] and "src/des_sint.py compila" in d[0], issue["comments"]
+assert len(sesiones_desatascador()) == 1 and en_rama("src/des_sint.py") == "hola\n"
+PY
+cp "$S.demo-config-242.bak" proyectos/demo/config.json
+

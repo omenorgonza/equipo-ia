@@ -53,7 +53,7 @@ from iateam.sistema import (  # noqa: E402,F401
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
-from iateam import autonomo as A, ci as CI, niveles as NV  # noqa: E402  — #240; #224; #259: CI cancelada
+from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -4236,6 +4236,8 @@ class Procesador:
                 respuesta, _ = self._orden_movil(con, f, {"orden": "opcion", "arg": str(opcion)},
                                                  diag["opciones"], automatico=True)
                 self.gh.comentar(numero, respuesta)
+            elif f and diag.get("desbloqueo_nivel") == 2:  # #242: desatascador (nivel 2) o aviso (nivel 3)
+                DS.nivel_2(self, sys.modules[__name__], con, obtener(con, self.repo, numero), diag, b.causa, texto_ev)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
 
@@ -4284,8 +4286,7 @@ class Procesador:
 
     def _avisar_arreglo(self, numero: int, caso: str, hecho: str) -> None:
         """Comentario «Arreglado solo» (con mención y opciones), sin repetirlo si ya se publicó el mismo."""
-        h = D.huella("arreglo", caso, hecho)
-        clave = f"issue-{numero}"
+        h, clave = D.huella("arreglo", caso, hecho), f"issue-{numero}"
         if D.ya_avisado(ESTADO, clave, h):
             return
         try:
@@ -5683,11 +5684,9 @@ class Procesador:
         partes = []
         for nombre, (_, estado, url) in rojos.items():
             m = re.search(r"/actions/runs/(\d+)", url)
-            texto = ""
-            if m:
-                r = ejecutar(self.cfg["gh_bin"] + ["run", "view", m.group(1), "--repo", self.repo, "--log-failed"],
-                             cwd=LAB, timeout=120)
-                texto = "\n".join((r.stdout or r.stderr).splitlines()[-80:])
+            r = m and ejecutar(self.cfg["gh_bin"] + ["run", "view", m.group(1), "--repo", self.repo, "--log-failed"],
+                               cwd=LAB, timeout=120)
+            texto = DS.extracto_ci(r.stdout or r.stderr) if r else ""  # #134: con el error del job final
             partes.append(f"== {nombre}: {estado} {url}\n{texto}")
         return "\n".join(partes)
 
@@ -7147,6 +7146,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     con = db()
     resumen: dict[str, list[int]] = {}
     proc.arreglos_automaticos(con, resumen)  # #58: casos seguros (merge limpio, index.lock viejo, cuota renovada)
+    DS.reintentar_esperas(proc, sys.modules[__name__], con)  # #242: desatascador que esperaba cuota
     # #59: `/opcion N` o `/agente X` del dueño en la issue (antes de leer la cola: lo reanudado se recoge ya)
     proc.ordenes_movil(con, resumen)
     candidatos: list[dict] = []
