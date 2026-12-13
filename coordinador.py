@@ -3602,7 +3602,8 @@ def seccion_revision(tiempos: dict, cfg: dict) -> str:
     rondas = rev.get("rondas", [])
     lineas = [MARCA_REVISION[0], "### Revisión entre agentes"]
     if rev.get("completa_sha") and rev.get("aceptada"):
-        lineas.append(f"Resultado: ✋ **aceptada por Óscar** sin aprobación de los revisores, tras {len(rondas)} rondas, "
+        autor = rev.get("aceptada_por") or "Óscar"
+        lineas.append(f"Resultado: ✋ **aceptada por {autor}** sin aprobación de los revisores, tras {len(rondas)} rondas, "
                       f"sobre `{rev['completa_sha'][:10]}` (los hallazgos pendientes están abajo).")
     elif rev.get("completa_sha"):
         lineas.append(f"Resultado: ✅ **aprobada** tras {len(rondas)} rondas sobre `{rev['completa_sha'][:10]}`. "
@@ -4210,6 +4211,8 @@ class Procesador:
                              traductor=traductor_avisos() or False)   # False: plantilla, sin volver a buscarlo
         except Exception as e:  # noqa: BLE001 — sin esto, guardar_opciones lo prepara como siempre
             log(f"#{numero}: no pude preparar el aviso ({_corto(str(e), 160)})")
+        if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and diag.get("intento", {}).get("mismo"):
+            diag["desbloqueo_nivel"] = 2
         try:  # #59: `/opcion N` en la issue elige entre estas mismas opciones
             D.guardar_opciones(ESTADO, numero, diag)
         except OSError as e:
@@ -4231,15 +4234,15 @@ class Procesador:
             D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}"
                         + (f" ({diag['cabecera']})" if diag.get("cabecera") else ""),
                         (f"{pasado} " if pasado else "") + f"Recomendado: {rec['titulo']}", self.cfg)
+            if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and (opcion := A.opcion_pausa(diag)):
+                respuesta, _ = self._orden_movil(con, f, {"orden": "opcion", "arg": str(opcion)},
+                                                 diag["opciones"], automatico=True)
+                self.gh.comentar(numero, respuesta)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
 
     def _aviso_pausa(self, diag: dict, b: Bloqueo, ev, wt) -> str:
-        """Comentario de pausa en la issue (#137). Arriba, en lenguaje sencillo: «Qué ha pasado» (del traductor o la
-        plantilla, con «N.º intento · mismo fallo / fallo distinto» si no es el primero), «¿Se ha perdido algo?», las
-        opciones con coste y riesgo, qué pasa si no se hace nada y cómo elegir desde el móvil. Todo lo técnico (causa,
-        recuperación, evidencia, worktree, árbol de soluciones e historial) va dentro de <details>. Lo que viene del
-        fallo o de un agente pasa por `publicable` (sin secretos, menciones ni enlaces a issues)."""
+        """Presenta las opciones de la pausa y deja la evidencia técnica saneada en el desplegable."""
         def celda(x) -> str:
             return sin_html(" ".join(publicable(x or "").split()).replace("|", r"\|"))
         opciones = diag["opciones"]
@@ -4265,6 +4268,7 @@ class Procesador:
             "### ¿Se ha perdido algo?", "", sin_html(diag.get("perdido") or ""), "",
             *tabla, "",
             "### Si no haces nada", "", sin_html(diag.get("si_no_haces_nada") or ""), "",
+            *([A.AVISO_NIVEL_2, ""] if diag.get("desbloqueo_nivel") == 2 else []),
             sin_html(D.ayuda_movil(opciones)), "",
             "<details>", f"<summary>{AVISO_PAUSA.strip('*')} — detalles técnicos</summary>", "",
             *(sin_html(x) for x in tecnico), "", "</details>", ""])
@@ -4543,12 +4547,12 @@ class Procesador:
         extra = {"reanudar_en": D.hora_local(float(t["reanudar_en"]))} if t.get("reanudar_en") else {}
         return D.diagnosticar(f["causa"] or "", f["issue"], f["causa"] or "", extra)["opciones"]
 
-    def _orden_movil(self, con, f, orden: dict, opciones: list[dict]) -> tuple[str, bool]:
-        """Aplica una orden del dueño → (respuesta para la issue, ¿la tarea se ha reanudado?)."""
+    def _orden_movil(self, con, f, orden: dict, opciones: list[dict], *, automatico: bool = False) -> tuple[str, bool]:
+        """Aplica una opción de pausa y devuelve la respuesta y si se reanudó la tarea."""
         n = f["issue"]
         activos = agentes_activos(self.cfg["agentes"])
         lista_agentes = ", ".join(f"`{a}`" for a in activos) or "ninguno"
-        cab = "**📱 Respuesta a tu orden**"
+        cab = A.CABECERA_PAUSA if automatico else "**📱 Respuesta a tu orden**"
         if orden["orden"] == "agente":
             nombre = (orden["arg"].split() or [""])[0].strip("`").lower()
             if not nombre:
@@ -4591,9 +4595,9 @@ class Procesador:
             return (f"{cab}\n\n✋ La opción {nombre_op} la tienes que hacer tú: {op['como']}\n\nCuando esté hecha, "
                     f"responde con otra opción o reanúdala desde el panel.", False)
         try:
-            paso = reanudar_tarea(con, self.repo, n, desde=acc.get("desde") or None, aceptar=acc.get("tipo") == "aceptar")
-            if self.cola.nombre == "tablero":
-                self.cola.desbloquear(n)
+            desbloquear = self.cola.desbloquear if self.cola.nombre == "tablero" else None
+            paso = reanudar_tarea(con, self.repo, n, desde=acc.get("desde") or None,
+                                 aceptar=acc.get("tipo") == "aceptar", automatico=automatico, desbloquear=desbloquear)
         except Exception as e:  # noqa: BLE001
             return (f"{cab}\n\n❌ No he podido aplicar la opción {nombre_op}: {publicable(_corto(str(e), 300))}", False)
         D.recordar(ESTADO, f"issue-{n}", None)  # si vuelve a pausarse, aunque sea por lo mismo, se avisa otra vez
@@ -6022,11 +6026,13 @@ class Procesador:
             self._publicar_rondas(con, numero, rev, meta)
         quitar_estandares(self.cfg, wt)  # la sección de AGENTS.md no cuenta como corrección pendiente
         if rev.get("aceptar") and not rev.get("repetir") and not self._sucio(wt):
-            # `reanudar N --aceptar-revision`: Óscar acepta el código tal cual, sin más rondas (#71)
-            rev.pop("aceptar")
+            automatico = rev.pop("aceptar") == "autonomo"
             rev.update(completa_sha=self._head(wt), cuando=ahora(), aceptada=True, agotada=False, correccion=None)
+            if automatico:
+                rev["aceptada_por"] = "la gestión automática"
             self._guardar_revision(con, numero, rev, meta)
-            log(f"#{numero}: Óscar acepta el código sin más rondas de revisión")
+            quien = "La gestión automática" if automatico else "Óscar"
+            log(f"#{numero}: {quien} acepta el código sin más rondas de revisión")
             return agente
         if rev.get("completa_sha") and rev["completa_sha"] == self._head(wt) and not self._sucio(wt) \
                 and not rev.get("repetir"):
@@ -7729,10 +7735,9 @@ def cmd_estado(_a) -> None:
             print(f"       causa: {f['causa']}\n       recuperación: {f['recuperacion']}")
 
 
-def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False) -> str:
-    """Marca la tarea como pendiente en el registro (lo que hace `reanudar`; también `/opcion N` desde la issue, #59).
-    Devuelve el último paso completado. ValueError con el motivo si no se puede. No toca el tablero: quien llama
-    retira el bloqueo de la tarjeta."""
+def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False,
+                   *, automatico: bool = False, desbloquear=None) -> str:
+    """Valida la reanudación, retira el bloqueo si se solicita y guarda el último paso completado."""
     f = obtener(con, repo, numero)
     if not f:
         raise ValueError(f"La issue #{numero} no está en el registro. Ponle la etiqueta ready para que se recoja.")
@@ -7741,13 +7746,13 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
     if desde is not None and desde not in PASOS[1:-1]:
         raise ValueError(f"Paso desconocido: {desde!r}")
     campos = {"estado": "pendiente", "causa": None, "recuperacion": None}
-    if aceptar:  # Óscar acepta el código tal cual, sin más rondas (#71)
+    if aceptar:
         if desde:
             raise ValueError("--aceptar-revision no se combina con --desde.")
         tiempos = json.loads(f["tiempos"] or "{}")
         if not (tiempos.get("revision") or {}).get("rondas"):
             raise ValueError(f"La issue #{numero} no tiene rondas de revisión entre agentes que aceptar.")
-        tiempos["revision"]["aceptar"] = True
+        tiempos["revision"]["aceptar"] = "autonomo" if automatico else True
         tiempos["revision"].pop("repetir", None)
         campos["tiempos"] = json.dumps(tiempos)
     if desde:
@@ -7760,7 +7765,11 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
             campos["tiempos"] = json.dumps(tiempos)
         if not f["pr_url"]:  # la PR aún no existe (antes_de_pr): no saltarse el push ni la PR
             campos["paso"] = min(f["paso"] or "reservada", "commit", key=PASOS.index)
+    if desbloquear and automatico:
+        desbloquear(numero)
     actualizar(con, repo, numero, **campos)
+    if desbloquear and not automatico:
+        desbloquear(numero)
     return campos.get("paso", f["paso"])
 
 

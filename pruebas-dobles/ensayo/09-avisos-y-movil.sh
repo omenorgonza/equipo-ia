@@ -558,3 +558,32 @@ assert "→ aplicada" in l and f"#{n}: invocando agente" in l, l
 assert sum(1 for x in json.load(open("proyectos/demo/estado/movil.json"))["atendidos"][f"issue-{n}"] if x) == 4
 PY
 
+echo "== Desbloqueo de nivel 1 (#241): reintento automático de CI y escalado del mismo fallo"
+config_demo autonomo '{"activo":true}'
+ci_demo failure
+NDAUTO=$(diag_tarea diag-auto-ci "")
+python3 equipo.py demo una-vez > "$S.auto-ci1.log" 2>&1 || true
+comprobar_rev "$NDAUTO" "CI roja: aplica la recomendación y deja la tarea pendiente" <<'PY' || cat "$S.auto-ci1.log"
+from revlib import *
+assert registro_estado() == "pendiente" and not campos.get("Bloqueo"), campos
+assert len(diagnosticos()) == 1, issue["comments"]
+assert any(c.startswith("**⭐ Gestión automática**") and "Aplicada la opción 1 (A). Reintentar con el agente" in c
+           for c in issue["comments"]), issue["comments"]
+PY
+python3 equipo.py demo una-vez > "$S.auto-ci2.log" 2>&1 || true
+python3 equipo.py demo una-vez > "$S.auto-ci3.log" 2>&1 || true
+L2="$S.auto-ci2.log" L3="$S.auto-ci3.log" comprobar_rev "$NDAUTO" "dos fallos iguales: se marca nivel 2 sin otro reintento" <<'PY' || cat "$S.auto-ci2.log" "$S.auto-ci3.log"
+from revlib import *
+assert registro_estado() == "bloqueada" and "CI en rojo" in (campos.get("Bloqueo") or ""), campos
+d = diagnosticos()
+assert len(d) == 2 and "2.º intento · mismo fallo" in d[-1], d
+assert "Pendiente de desbloqueo de nivel 2" in d[-1], d[-1]
+with open("proyectos/demo/estado/movil.json", encoding="utf-8") as archivo:
+    assert json.load(archivo)["opciones"][f"issue-{n}"]["desbloqueo_nivel"] == 2
+invocacion = f"#{n}: invocando agente"
+assert invocacion in log_de("L2") and invocacion not in log_de("L3")
+assert sum(c.startswith("**⭐ Gestión automática**") for c in issue["comments"]) == 1, issue["comments"]
+PY
+ci_demo success
+config_demo restaurar
+
