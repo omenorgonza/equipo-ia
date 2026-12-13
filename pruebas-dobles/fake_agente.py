@@ -5,6 +5,7 @@ from pathlib import Path
 
 a = sys.argv[1:]
 modo = os.environ.get("FAKE_AGENTE_MODO", "ok")
+# Antes de cualquier rama (también la del traductor, #162): una credencial heredada es un fallo (código 3).
 leak = [k for k in os.environ if k.startswith(("ANTHROPIC_", "OPENAI_"))]
 if leak:
     print("FUGA DE CREDENCIALES:", leak, file=sys.stderr)
