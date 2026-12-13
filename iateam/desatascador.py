@@ -1,0 +1,235 @@
+"""Desbloqueo de niveles 2 y 3 (#242, épica #87): un agente desatascador y, si no basta, aviso de error no controlado.
+
+Recibe el procesador `p` y el módulo coordinador `C` como argumentos (no importa coordinador.py).
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+import string
+import time
+from pathlib import Path
+
+from iateam.sistema import log
+
+REGISTRO = "desatascador.json"   # estado/: {"issue-N": {"firmas": [...], "sesiones": n, "espera": {...}}}
+PLANTILLA = Path(__file__).resolve().parents[1] / "plantillas" / "desatascador.md"
+DEFECTO = {"motores": ["claude", "codex", "local-plus"], "max_sesiones": 2, "timeout_s": 1800}
+CABECERA = "**🧰 Desatascador (nivel 2)**"
+CABECERA_N3 = "**🚨 Error no controlado (nivel 3)**"
+_RE_RESULTADO = re.compile(r"RESULTADO:\s*(arreglado|demostrado|no_puedo)", re.I)
+_RE_EXPLICACION = re.compile(r"EXPLICACI[OÓ]N:\s*(.+)", re.I)
+_RE_ERROR = re.compile(r"##\[error\]|\berror\b|supera el tope|Traceback|FAILED|FAILURES!|exit code [1-9]", re.I)
+
+
+def config(cfg: dict) -> dict:
+    """`desatascador` del config.json con valores válidos (lo que falte o no valga, por defecto)."""
+    d = cfg.get("desatascador") if isinstance(cfg.get("desatascador"), dict) else {}
+    motores = d.get("motores")
+    ok = isinstance(motores, list) and all(isinstance(m, str) for m in motores)
+    lim = {k: d[k] if isinstance(d.get(k), int) and not isinstance(d.get(k), bool) and d[k] > 0 else DEFECTO[k]
+           for k in ("max_sesiones", "timeout_s")}
+    return {"motores": motores if ok else list(DEFECTO["motores"]), **lim}
+
+
+def elegir_motor(cfg: dict, sin_cuota, kb: float | None, max_kb) -> tuple[str | None, str]:
+    """(motor, "") o (None, "esperar"|"nadie"). Orden: claude, codex y local-plus (si le caben los archivos)."""
+    agentes, espera = cfg.get("agentes") or {}, False
+    for m in config(cfg)["motores"]:
+        ag = agentes.get(m)
+        if not isinstance(ag, dict) or not ag.get("activo", True):
+            continue
+        if sin_cuota(m):
+            espera = True
+            continue
+        limite = max_kb(cfg, m)
+        if limite is not None and kb and kb > limite:
+            continue
+        return m, ""
+    return None, "esperar" if espera else "nadie"
+
+
+def extracto_ci(texto: str, final: str = "ensayos", por_job: int = 40) -> str:
+    """Extracto de `--log-failed`: el final de cada job y siempre las líneas de error del job final (#134)."""
+    jobs: dict[str, list[str]] = {}
+    for linea in (texto or "").splitlines():
+        job = linea.split("\t", 1)[0] if "\t" in linea else ""
+        jobs.setdefault(job, []).append(linea)
+    partes = []
+    for job, lineas in jobs.items():
+        cola = lineas[-por_job:]
+        if job == final or job.startswith(final + " "):
+            errores = [x for x in lineas[:-por_job] if _RE_ERROR.search(x)][-20:]
+            cola = errores + (["…"] if errores else []) + cola
+        partes.append("\n".join(cola))
+    return "\n".join(partes)
+
+
+def leer(estado: Path) -> dict:
+    try:
+        d = json.loads((Path(estado) / REGISTRO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def guardar(estado: Path, d: dict) -> None:
+    ruta = Path(estado) / REGISTRO
+    tmp = ruta.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(ruta)
+
+
+def anotar(estado: Path, numero: int, **campos) -> dict:
+    d = leer(estado)
+    t = d.setdefault(f"issue-{numero}", {})
+    t.update(campos)
+    guardar(estado, d)
+    return t
+
+
+def resultado(salida: str) -> tuple[str | None, str]:
+    """(«arreglado»|«demostrado»|«no_puedo»|None, explicación) de la salida del agente (texto o líneas JSON)."""
+    textos = []
+    for linea in (salida or "").splitlines():
+        try:
+            x = json.loads(linea)
+        except ValueError:
+            textos.append(linea)
+            continue
+        if isinstance(x, dict) and isinstance(x.get("result"), str):
+            textos.append(x["result"])
+    texto = "\n".join(textos)
+    r = _RE_RESULTADO.findall(texto)
+    e = _RE_EXPLICACION.findall(texto)
+    return (r[-1].lower() if r else None), (e[-1].strip()[:600] if e else "")
+
+
+def prompt(p, C, f, diag: dict, causa: str, evidencia: str, datos: dict) -> str:
+    """Prompt del desatascador desde plantillas/desatascador.md (datos del fallo, sin secretos)."""
+    opciones = "\n".join(f"- {o.get('titulo')}: {o.get('como')}" for o in diag.get("opciones") or [])
+    return string.Template(PLANTILLA.read_text(encoding="utf-8")).safe_substitute(
+        numero=f["issue"], titulo=C.publicable(datos.get("titulo") or ""), caso=diag.get("caso") or "otro",
+        causa=C.publicable(causa), explicacion=C.publicable(diag.get("explicacion") or ""),
+        evidencia=C.publicable(evidencia or "")[-6000:], objetivo=C.publicable(datos.get("objetivo") or ""),
+        archivos="\n".join(f"- {a}" for a in datos.get("archivos") or []) or "- (ninguno)", opciones=opciones)
+
+
+def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
+    """Lanza una sesión del desatascador para la pausa de `f`. Devuelve qué pasó (para el log y las pruebas)."""
+    n, estado = f["issue"], C.ESTADO
+    firma = (diag.get("intento") or {}).get("firma") or C.D.firma_fallo(diag)
+    if Path(C.STOP_PATH).exists():
+        return "parado"
+    lim, previo = config(p.cfg), leer(estado).get(f"issue-{n}") or {}
+    if firma in (previo.get("firmas") or []):
+        log(f"#{n}: desatascador: ya hubo una sesión con esta misma firma; no lanzo otra")
+        return nivel_3(p, C, n, firma, "el desatascador ya lo intentó con este mismo fallo y ha vuelto a pasar")
+    if (previo.get("sesiones") or 0) >= lim["max_sesiones"]:
+        return nivel_3(p, C, n, firma, f"la tarea ya gastó sus {lim['max_sesiones']} sesiones del desatascador")
+    wt = Path(f["worktree"]) if f["worktree"] else None
+    if wt is None or not wt.is_dir():
+        return nivel_3(p, C, n, firma, "no queda worktree donde trabajar")
+    issue = p.gh.issue(n)
+    datos = {**C.parsear_issue(issue.get("body") or ""), "titulo": issue.get("title") or ""}
+    kb = C.kb_archivos(wt, datos["archivos"])
+    motor, porque = elegir_motor(p.cfg, lambda m: C.CUOTAS.motor_sin_cuota(estado, m, time.time()), kb,
+                                 C.max_kb_agente)
+    if motor is None:
+        if porque == "esperar":
+            anotar(estado, n, espera={"firma": firma, "causa": causa, "caso": diag.get("caso")})
+            log(f"#{n}: desatascador: ningún motor con cuota; espero a que vuelva alguno")
+            return "esperar"
+        return nivel_3(p, C, n, firma, "no hay ningún agente desatascador activo (claude, codex ni local-plus)")
+    anotar(estado, n, firmas=[*(previo.get("firmas") or []), firma], sesiones=(previo.get("sesiones") or 0) + 1,
+           espera=None)
+    log(f"#{n}: desatascador: sesión con '{motor}' (nivel 2)")
+    try:
+        r, _ = C.invocar_agente(dict(p.cfg, timeout_agente_s=min(p.cfg.get("timeout_agente_s") or lim["timeout_s"],
+                                                                  lim["timeout_s"])),
+                                motor, wt, prompt(p, C, f, diag, causa, evidencia, datos),
+                                C.ESTADO / "prompts" / f"issue-{n}-desatascador.md", cocina=(n, "desatascador"))
+    except Exception as e:  # noqa: BLE001 — incluye FueraDelWorktree (ya deshecho por el vigía)
+        return nivel_3(p, C, n, firma, f"la sesión de `{motor}` falló: {C.publicable(str(e))[:300]}")
+    que, explicacion = resultado(r.stdout or "")
+    if r.returncode != 0 or getattr(r, "timeout", False):
+        que = None
+    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos)
+
+
+def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict) -> str:
+    """Comprueba los permisos de lo que hizo la sesión y reanuda la tarea (o pasa al nivel 3)."""
+    n = f["issue"]
+    cambiados = [c for c in p.cambios(wt, "HEAD") if "__pycache__/" not in c]  # restos de compilar al comprobar
+    fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])]
+    if fuera or (cambiados and que != "arreglado"):
+        p.git.run("checkout", "--", ".", cwd=wt, comprobar=False)
+        p.git.run("clean", "-fdq", cwd=wt, comprobar=False)
+        motivo = (f"`{motor}` tocó archivos fuera de los permitidos ({', '.join(fuera[:5])}); deshecho" if fuera
+                  else f"`{motor}` cambió archivos sin dar el fallo por arreglado; deshecho")
+        return nivel_3(p, C, n, firma, motivo)
+    acc = None
+    if que == "arreglado" and cambiados:
+        p.git.run("add", "-A", cwd=wt)
+        p.git.run("commit", "-m", f"Issue #{n}: desatascador ({motor})\n\nAgente-IA: {motor}", cwd=wt)
+        acc = {"desde": "ci" if diag.get("caso") == "ci-rojo" else None, "aceptar": False}
+    elif que == "demostrado" and any((o.get("accion") or {}).get("tipo") == "aceptar" for o in diag["opciones"]):
+        acc = {"desde": None, "aceptar": True}
+    if acc is None:
+        return nivel_3(p, C, n, firma, f"`{motor}` no ha podido desatascarla"
+                       + (f": {C.publicable(explicacion)}" if explicacion else ""))
+    try:
+        desbloquear = p.cola.desbloquear if p.cola.nombre == "tablero" else None
+        C.reanudar_tarea(con, p.repo, n, desde=acc["desde"], aceptar=acc["aceptar"], automatico=True,
+                         desbloquear=desbloquear)
+    except Exception as e:  # noqa: BLE001
+        return nivel_3(p, C, n, firma, f"no pude reanudarla tras el desatascador: {C.publicable(str(e))[:300]}")
+    C.D.recordar(C.ESTADO, f"issue-{n}", None)
+    if acc["aceptar"]:
+        hecho = "ha demostrado que el hallazgo no es real: se acepta la revisión"
+    else:
+        hecho = "ha corregido " + ", ".join(f"`{c}`" for c in cambiados[:6]) + (
+            " y la tarea vuelve a la CI" if acc["desde"] == "ci" else "")
+    p.gh.comentar(n, f"{CABECERA}\n\n✅ `{motor}` {hecho}."
+                  + (f"\n\n{C.publicable(explicacion)}" if explicacion else ""))
+    log(f"#{n}: desatascador: {que}; tarea reanudada")
+    return que
+
+
+def nivel_3(p, C, n: int, firma: str, motivo: str) -> str:
+    """Aviso a Óscar de un error no controlado (una vez por firma): comentario con mención y notificación."""
+    t = leer(C.ESTADO).get(f"issue-{n}") or {}
+    if t.get("aviso_n3") == firma:
+        return "nivel_3"
+    anotar(C.ESTADO, n, aviso_n3=firma)
+    quien = C.D.mencion(p.cfg)
+    texto = (f"{CABECERA_N3}" + (f" · {quien}" if quien else "") + f"\n\nNo he podido desatascar la tarea: {motivo}. "
+             "Sigue en pausa: elige una opción del último aviso o reanúdala cuando lo hayas mirado.")
+    try:
+        p.gh.comentar(n, texto)
+    except Exception as e:  # noqa: BLE001
+        log(f"#{n}: no pude publicar el aviso de nivel 3 ({str(e)[:160]})")
+    C.D.notificar(f"#{n}: error no controlado", motivo, p.cfg)
+    log(f"#{n}: nivel 3: {motivo}")
+    return "nivel_3"
+
+
+def reintentar_esperas(p, C, con) -> list[int]:
+    """Al empezar el ciclo: las tareas cuyo desatascador esperaba cuota lo lanzan si ya hay motor."""
+    hechas = []
+    if not C.A.desbloqueo_activo(C.PD / "config.json", C.STOP_PATH):
+        return hechas
+    for clave, t in leer(C.ESTADO).items():
+        esp = t.get("espera") if isinstance(t, dict) else None
+        f = C.obtener(con, p.repo, int(clave.split("-")[1])) if esp and clave.startswith("issue-") else None
+        if not f or f["estado"] != "bloqueada":
+            if esp and clave.startswith("issue-"):  # ya no está en esa pausa: la espera caduca
+                anotar(C.ESTADO, int(clave.split("-")[1]), espera=None)
+            continue
+        diag = C.D.diagnosticar(esp.get("causa") or "", f["issue"], "")
+        diag["intento"] = {"firma": esp.get("firma")}
+        diag["opciones"] = C.D.leer_opciones(C.ESTADO, f["issue"]) or diag["opciones"]
+        if nivel_2(p, C, con, f, diag, esp.get("causa") or "", "") != "esperar":
+            hechas.append(f["issue"])
+    return hechas

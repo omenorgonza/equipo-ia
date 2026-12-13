@@ -51,5 +51,40 @@ Si la ejecución siguiente vuelve a fallar con la misma firma, la tarea sigue en
 opciones marcan el caso como pendiente de desbloqueo de nivel 2. El nivel 1 consulta el interruptor y la señal de
 parada antes de actuar. Con la gestión apagada se mantiene el flujo habitual de respuesta desde la issue o el panel.
 
-El código está en `iateam/autonomo.py`; las pruebas, en `pruebas/test_autonomo.py` y en la sección 5f del grupo 6
-del ensayo para la cola, y en el grupo 9 para las pausas.
+## Desatascador (nivel 2) y error no controlado (nivel 3)
+
+Cuando el caso queda pendiente de nivel 2 (#242), el coordinador lanza una sesión del **desatascador** en el
+worktree de la tarea, con el prompt de `plantillas/desatascador.md`: el fallo, su evidencia, el objetivo y los
+archivos permitidos. Es lo que antes se hacía a mano (#134, #187, #201, #223). El agente termina con
+`RESULTADO: arreglado | demostrado | no_puedo`:
+
+- **arreglado**: se confirma su cambio y la tarea se reanuda; ante CI en rojo, desde la CI (p. ej. un módulo que
+  supera su tope de líneas y se compacta).
+- **demostrado**: el fallo no es real (p. ej. un «SyntaxError» de un revisor sobre un archivo que compila). Sin
+  cambios, se acepta la revisión.
+- **no_puedo**, o cualquier otro final: nivel 3.
+
+Motor: `claude`; sin cuota, `codex`; sin ninguno de los dos, `local-plus` si le caben los archivos
+(`max_kb_archivos`). Si todos están sin cuota, espera y lo reintenta al empezar cada ciclo. Si no hay ninguno
+activo, pasa al nivel 3.
+
+Límites y permisos:
+
+- una sola sesión por firma de fallo: si vuelve el mismo fallo, no se lanza otra sesión;
+- como mucho `max_sesiones` por tarea;
+- cada sesión dura como mucho `timeout_s`;
+- lo que toque fuera de los archivos permitidos se deshace y pasa al nivel 3;
+- antes de lanzar la sesión se mira «Parar ya».
+
+```json
+"desatascador": {"motores": ["claude", "codex", "local-plus"], "max_sesiones": 2, "timeout_s": 1800}
+```
+
+En el **nivel 3** se publica en la issue «🚨 Error no controlado», con mención a Óscar y el motivo, y se envía la
+notificación de Windows, una vez por firma. La tarea sigue en pausa con sus opciones.
+
+El extracto del log de la CI conserva el final de cada job y, siempre, las líneas de error del job final (#134).
+
+El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas están en `pruebas/test_autonomo.py`
+y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6. Las pausas y los
+niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.
