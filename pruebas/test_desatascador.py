@@ -121,7 +121,7 @@ class Niveles(unittest.TestCase):
 
     def test_arreglado_confirma_y_vuelve_a_la_ci(self):
         self.assertEqual(self.lanzar(), "arreglado")
-        self.p.git.run.assert_any_call("add", "-A", cwd=self.wt)
+        self.p.git.run.assert_any_call("add", "-A", "--", "src/a.py", cwd=self.wt)
         k = self.C.reanudar_tarea.call_args.kwargs
         self.assertEqual((k["desde"], k["aceptar"], k["automatico"]), ("ci", False, True))
         self.assertTrue(self.comentarios()[-1].startswith(DS.CABECERA))
@@ -143,6 +143,61 @@ class Niveles(unittest.TestCase):
         self.p.git.run.assert_any_call("reset", "-q", "--hard", "HEAD", cwd=self.wt, comprobar=False)
         self.C.reanudar_tarea.assert_not_called()
         self.assertIn("fuera de los permitidos", self.comentarios()[-1])
+
+    def repo_real(self):
+        def git(*a, cwd, comprobar=True):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,
+                                  capture_output=True, text=True, check=comprobar).stdout
+        git("init", "-q", cwd=self.wt)
+        for ruta in ("src/a.py", "otro.py"):
+            (self.wt / ruta).parent.mkdir(exist_ok=True)
+            (self.wt / ruta).write_text("x\n")
+        git("add", "-A", cwd=self.wt)
+        git("commit", "-qm", "base", cwd=self.wt)
+        self.p.git.run = git
+        self.p.cambios = lambda wt, c: sorted({*git("diff", "--name-only", c, cwd=wt).split(),
+                                               *git("ls-files", "-o", "--exclude-standard", cwd=wt).split()})
+        return git
+
+    def test_pycache_preparado_no_se_confirma(self):
+        git = self.repo_real()
+
+        def sesion(*a, **k):
+            (self.wt / "src/a.py").write_text("arreglado\n")
+            (self.wt / "src/__pycache__").mkdir()
+            (self.wt / "src/__pycache__/a.pyc").write_text("bin")
+            git("add", "-f", "src/__pycache__/a.pyc", cwd=self.wt)
+            return self.respuesta, {}
+        self.C.invocar_agente.side_effect = sesion
+        self.assertEqual(self.lanzar(), "arreglado")
+        self.assertEqual(git("show", "--name-only", "--format=", "HEAD", cwd=self.wt).split(), ["src/a.py"])
+
+    def test_deshacer_conserva_lo_preparado_antes_de_la_sesion(self):
+        git = self.repo_real()
+        (self.wt / "src/a.py").write_text("corrección previa\n")
+        git("add", "src/a.py", cwd=self.wt)
+        (self.wt / "src/b.py").write_text("sin versionar\n")
+
+        def sesion(*a, **k):
+            (self.wt / "otro.py").write_text("prohibido\n")
+            (self.wt / "nuevo.py").write_text("y\n")
+            return self.respuesta, {}
+        self.C.invocar_agente.side_effect = sesion
+        self.assertEqual(self.lanzar(), "nivel_3")
+        self.assertEqual(git("status", "--porcelain", cwd=self.wt).splitlines(), ["M  src/a.py", "?? src/b.py"])
+        self.assertEqual((self.wt / "src/a.py").read_text(), "corrección previa\n")
+
+    def test_recorte_conserva_el_error_del_extracto(self):
+        log = "ensayos\tComprobar\tcoordinador.py supera el tope de 7902\n" + "".join(
+            f"ensayos\tPost\tlimpieza {i} " + "z" * 200 + "\n" for i in range(60))
+        ev = DS.extracto_ci(log)
+        self.assertIn("supera el tope", ev)
+        self.sin = {"claude", "codex", "local-plus"}
+        DS.nivel_2(self.p, self.C, None, self.fila, self.diag, "CI en rojo", ev)
+        self.sin = {"claude", "local-plus"}
+        DS.reintentar_esperas(self.p, self.C, None)
+        self.assertIn("supera el tope de 7902", self.C.invocar_agente.call_args.args[3])
+        self.assertLessEqual(len(DS.recortar(ev)), 6000)
 
     def test_lo_preparado_o_confirmado_fuera_de_permiso_tambien_se_deshace(self):
         def git(*a, cwd, comprobar=True):

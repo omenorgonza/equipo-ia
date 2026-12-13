@@ -63,6 +63,38 @@ def extracto_ci(texto: str, por_job: int = 40) -> str:
     return "\n".join(partes)
 
 
+def recortar(texto: str, tope: int = 6000) -> str:
+    """Final del texto hasta `tope` caracteres, con sus líneas de error delante si el corte las deja fuera."""
+    if len(texto or "") <= tope:
+        return texto or ""
+    errores = "\n".join(x for x in texto.splitlines() if _RE_ERROR.search(x))[-(tope // 3):]
+    cola = texto[-(tope - len(errores) - 3):]
+    return f"{errores}\n…\n{cola}" if errores and errores not in cola else texto[-tope:]
+
+
+def foto(p, wt: Path) -> tuple[str, str, set]:
+    """Estado previo a la sesión: commit, cambios sin confirmar (índice incluido) y archivos no versionados."""
+    head = p.git.run("rev-parse", "HEAD", cwd=wt, comprobar=False).strip() or "HEAD"
+    wip = p.git.run("stash", "create", cwd=wt, comprobar=False).strip()  # no toca la pila de stash
+    return head, wip, set(_otros(p, wt))
+
+
+def _otros(p, wt: Path) -> list[str]:
+    salida = p.git.run("ls-files", "--others", "--exclude-standard", cwd=wt, comprobar=False)
+    return [x for x in salida.splitlines() if x.strip()]
+
+
+def deshacer(p, wt: Path, previa: tuple[str, str, set]) -> None:
+    """Vuelve al estado de `foto`: quita commits, índice, cambios y archivos nuevos de la sesión."""
+    head, wip, otros = previa
+    p.git.run("reset", "-q", "--hard", head, cwd=wt, comprobar=False)
+    if wip:
+        p.git.run("stash", "apply", "-q", "--index", wip, cwd=wt, comprobar=False)
+    nuevos = [x for x in _otros(p, wt) if x not in otros]
+    if nuevos:
+        p.git.run("clean", "-fdq", "--", *nuevos, cwd=wt, comprobar=False)
+
+
 def leer(estado: Path) -> dict:
     try:
         d = json.loads((Path(estado) / REGISTRO).read_text(encoding="utf-8"))
@@ -109,7 +141,7 @@ def prompt(p, C, f, diag: dict, causa: str, evidencia: str, datos: dict) -> str:
     return string.Template(PLANTILLA.read_text(encoding="utf-8")).safe_substitute(
         numero=f["issue"], titulo=C.publicable(datos.get("titulo") or ""), caso=diag.get("caso") or "otro",
         causa=C.publicable(causa), explicacion=C.publicable(diag.get("explicacion") or ""),
-        evidencia=C.publicable(evidencia or "")[-6000:], objetivo=C.publicable(datos.get("objetivo") or ""),
+        evidencia=recortar(C.publicable(evidencia or "")), objetivo=C.publicable(datos.get("objetivo") or ""),
         archivos="\n".join(f"- {a}" for a in datos.get("archivos") or []) or "- (ninguno)", opciones=opciones)
 
 
@@ -136,14 +168,14 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
     if motor is None:
         if porque == "esperar":
             anotar(estado, n, espera={"firma": firma, "causa": causa, "caso": diag.get("caso"),
-                                      "evidencia": (evidencia or "")[-6000:]})  # para el reintento
+                                      "evidencia": recortar(evidencia or "")})  # para el reintento
             log(f"#{n}: desatascador: ningún motor con cuota; espero a que vuelva alguno")
             return "esperar"
         return nivel_3(p, C, n, firma, "no hay ningún agente desatascador activo (claude, codex ni local-plus)")
     anotar(estado, n, firmas=[*(previo.get("firmas") or []), firma], sesiones=(previo.get("sesiones") or 0) + 1,
            espera=None)
     log(f"#{n}: desatascador: sesión con '{motor}' (nivel 2)")
-    antes = p.git.run("rev-parse", "HEAD", cwd=wt, comprobar=False).strip() or "HEAD"  # por si hace commits
+    previa = foto(p, wt)  # por si hace commits o hay que deshacer la sesión
     try:
         r, _ = C.invocar_agente(dict(p.cfg, timeout_agente_s=min(p.cfg.get("timeout_agente_s") or lim["timeout_s"],
                                                                   lim["timeout_s"])),
@@ -154,25 +186,30 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
     que, explicacion = resultado(r.stdout or "")
     if r.returncode != 0 or getattr(r, "timeout", False):
         que = None
-    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos, antes)
+    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos, previa)
 
 
-def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict, antes: str = "HEAD") -> str:
+def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict, previa=None) -> str:
     """Comprueba los permisos de lo que hizo la sesión y reanuda la tarea (o pasa al nivel 3)."""
-    n = f["issue"]
-    cambiados = [c for c in p.cambios(wt, antes) if "__pycache__/" not in c]  # restos de compilar al comprobar
+    previa = previa or ("HEAD", "", set())
+    n, antes = f["issue"], previa[0]
+    todos = p.cambios(wt, antes)
+    basura = [c for c in todos if "__pycache__/" in c]  # restos de compilar al comprobar: nunca se confirman
+    cambiados = [c for c in todos if c not in basura]
     fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])]
     if fuera or (cambiados and que != "arreglado"):
-        p.git.run("reset", "-q", "--hard", antes, cwd=wt, comprobar=False)  # índice, árbol y commits suyos
-        p.git.run("clean", "-fdq", cwd=wt, comprobar=False)
+        deshacer(p, wt, previa)
         motivo = (f"`{motor}` tocó archivos fuera de los permitidos ({', '.join(fuera[:5])}); deshecho" if fuera
                   else f"`{motor}` cambió archivos sin dar el fallo por arreglado; deshecho")
         return nivel_3(p, C, n, firma, motivo)
     acc = None
     if que == "arreglado" and cambiados:
-        p.git.run("add", "-A", cwd=wt)
+        p.git.run("reset", "-q", "--soft", antes, cwd=wt, comprobar=False)  # sus commits vuelven al índice
+        if basura:
+            p.git.run("reset", "-q", antes, "--", *basura, cwd=wt, comprobar=False)
+        p.git.run("add", "-A", "--", *cambiados, cwd=wt)
         p.git.run("commit", "-m", f"Issue #{n}: desatascador ({motor})\n\nAgente-IA: {motor}", cwd=wt,
-                  comprobar=False)  # nada que confirmar si el commit lo hizo él
+                  comprobar=False)
         acc = {"desde": "ci" if diag.get("caso") == "ci-rojo" else None, "aceptar": False}
     elif que == "demostrado" and any((o.get("accion") or {}).get("tipo") == "aceptar" for o in diag["opciones"]):
         acc = {"desde": None, "aceptar": True}
