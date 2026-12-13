@@ -1,8 +1,9 @@
 """Pruebas de iateam/ci.py (#259)."""
 import json
 import unittest
+from pathlib import Path
 
-from iateam import ci as CI
+from iateam import ci as CI, niveles as NV
 
 
 class GhFalso:
@@ -47,6 +48,49 @@ class TestCiCancelada(unittest.TestCase):
             def run(self, *a):
                 raise RuntimeError("red")
         self.assertFalse(CI.de_ejecucion_cancelada(GhRoto(), "o/r", check(15)))
+
+
+def ejec(run_id, conclusion="", status="COMPLETED", nombre="ensayos"):
+    return {"name": nombre, "status": status, "conclusion": conclusion, "startedAt": f"2026-12-14T00:00:{run_id % 60:02d}Z",
+            "detailsUrl": f"https://github.com/o/r/actions/runs/{run_id}/job/9"}
+
+
+class TestEstadoRollup(unittest.TestCase):
+    """#259: la ejecución cancelada por `ensayo:completo` no deja la tarea en «CI en rojo»."""
+    REQ = {"ensayos", "unitarias"}
+
+    def estado(self, rollup, cancelada=lambda c: False):
+        return NV.estado_ci(NV.checks_vigentes(rollup, self.REQ, cancelada), self.REQ)
+
+    def test_cancelada_en_rojo_y_nueva_en_curso_es_pendiente(self):
+        rollup = [ejec(100, "FAILURE"), ejec(100, "CANCELLED", nombre="unitarias"),
+                  ejec(101, "", "IN_PROGRESS"), ejec(101, "SUCCESS", nombre="unitarias")]
+        self.assertEqual(self.estado(rollup), "pendiente")
+        self.assertEqual(self.estado(list(reversed(rollup))), "pendiente")  # no depende del orden
+
+    def test_cancelada_en_rojo_y_nueva_en_verde_es_verde(self):
+        rollup = [ejec(101, "SUCCESS"), ejec(101, "SUCCESS", nombre="unitarias"), ejec(100, "FAILURE")]
+        self.assertEqual(self.estado(rollup), "verde")
+
+    def test_cancelada_detectada_por_la_api_no_cuenta(self):
+        rollup = [ejec(101, "SUCCESS"), ejec(101, "SUCCESS", nombre="unitarias"), ejec(102, "FAILURE")]
+        self.assertEqual(self.estado(rollup, lambda c: "/runs/102/" in c["detailsUrl"]), "verde")
+
+    def test_unica_ejecucion_roja_de_verdad_es_rojo(self):
+        rollup = [ejec(100, "FAILURE"), ejec(100, "SUCCESS", nombre="unitarias")]
+        self.assertEqual(self.estado(rollup), "rojo")
+
+    def test_falta_un_requerido_es_pendiente(self):
+        self.assertEqual(self.estado([ejec(100, "SUCCESS")]), "pendiente")
+
+
+class TestWorkflow(unittest.TestCase):
+    def test_ensayos_con_not_cancelled_y_falla_si_falla_un_grupo(self):
+        wf = (Path(__file__).resolve().parent.parent / ".github/workflows/ci-equipo.yml").read_text(encoding="utf-8")
+        job = wf.split("\n  ensayos:\n", 1)[1]
+        self.assertIn("if: ${{ !cancelled() }}", job.split("steps:", 1)[0])
+        self.assertNotIn("always()", job.split("steps:", 1)[0])
+        self.assertRegex(job, r'elif \[ "\$RES_GRUPOS" != success \]; then\n.*exit 1')
 
 
 if __name__ == "__main__":
