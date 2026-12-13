@@ -22,7 +22,7 @@ Los grupos actuales (`bash pruebas-dobles/ensayo_completo.sh --lista` los enseñ
 
 | Grupo | Archivo | Secciones |
 |---|---|---|
-| 1 | `01-conflictos-y-specs.sh` | 4 ter, 4 quater, 4 quater bis: conflictos con la base, commits ajenos y tareas de specs |
+| 1 | `01-conflictos-y-specs.sh` | 4 ter, 4 quater, 4 quater bis, bis², ter: conflictos con la base, commits ajenos, tareas de specs, CI cancelada por `ensayo:completo` (#259) y cola |
 | 2 | `02-revision.sh` | 4 quinquies, 4 quinquies bis: revisión entre agentes y criterio de revisión |
 | 3 | `03-revision-converge.sh` | 4 quinquies ter: revisión que converge y revisión antes de la PR |
 | 4 | `04-fallos-junior.sh` | 4 septies: fallos del junior, reintentos, escalado y cuotas |

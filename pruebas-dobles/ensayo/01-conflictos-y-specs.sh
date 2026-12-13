@@ -1,5 +1,5 @@
 # Grupo 1 del ensayo: CI como juez con conflictos, commits ajenos, tareas de specs y tareas ya terminadas en la cola
-# (secciones 4 ter a 4 quater ter).
+# (secciones 4 ter a 4 quater ter, con la CI cancelada por `ensayo:completo` de la #259).
 
 echo "== 4 ter. PR con conflictos con la base: bloqueo inmediato → reintento desde la base actualizada → verde"
 N1=$(nueva_tarea_ci docs/conflicto.md)
@@ -338,6 +338,70 @@ t.write_bytes(b"- [ ] T016.1 Crear el hogar\n"); g("add", "-A"); g("commit", "-q
 base2 = g("rev-parse", "HEAD").decode().strip()
 assert P.marcar_specs(12, wt, datos, base2, base2, P.entrada_specs(wt, datos))["resultado"] == "no-encontrada"
 assert g("show", ":specs/001-hogar/tasks.md") == b"- [ ] T016.1 Crear el hogar\n"
+PY
+
+echo "== 4 quater bis². #259: «ensayo:completo» lanza dos ejecuciones; la cancelada no deja la tarea «CI en rojo»"
+# Como en GitHub: la PR abre una ejecución (100) y la etiqueta otra (101); la concurrencia cancela la 100, cuyo juez
+# final sale FAILURE. Un envoltorio del GitHub simulado lo reproduce (fake_gh no implementa etiquetas ni runs/<id>).
+cat > "$S.gh-259.py" <<'PY'
+import json, os, subprocess, sys
+a, st = sys.argv[1:], os.environ["FAKE_GH_STATE"]
+def ejec(run, conclusion, status="COMPLETED"):
+    return {"name": "pruebas", "status": status, "conclusion": conclusion, "startedAt": f"2026-12-14T10:00:0{run % 10}Z",
+            "detailsUrl": f"https://github.com/oscar/demo-app/actions/runs/{run}/job/1"}
+s = json.load(open(st))
+p = next((p for p in s["prs"] if p.get("e259")), None)
+if a[:3] == ["api", "-X", "POST"] and a[3].endswith("/labels") and a[-1] == "labels[]=ensayo:completo":
+    p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["number"] == int(a[3].split("/")[-2]))
+    p["e259"] = {"vistas": 0, "en_curso": 0}  # la cancelada, detrás en el rollup: la última no es la que cuenta
+    p["checks"] = [ejec(101, "", "IN_PROGRESS"), ejec(100, "FAILURE")]
+    json.dump(s, open(st, "w")); print("[]"); sys.exit(0)
+if p and a[:1] == ["api"] and "/actions/runs/10" in a[-1]:
+    fin = a[-1].endswith("/100") or p["checks"][0]["status"] == "COMPLETED"
+    print(json.dumps({"status": "completed" if fin else "in_progress",
+                      "conclusion": ("cancelled" if a[-1].endswith("/100") else "success") if fin else None}))
+    sys.exit(0)
+if p and a[:2] == ["pr", "view"] and a[2] == str(p["number"]) and "headRefOid,statusCheckRollup" in a:
+    p["e259"]["vistas"] += 1
+    if p["e259"]["vistas"] >= 3:  # la 101 termina en verde a la tercera consulta
+        p["checks"][0] = ejec(101, "SUCCESS")
+    else:
+        p["e259"]["en_curso"] += 1
+    json.dump(s, open(st, "w"))
+sys.exit(subprocess.call([sys.executable, os.environ["ENSAYO_FAKE_GH"]] + a))
+PY
+export ENSAYO_FAKE_GH="$PWD/pruebas-dobles/fake_gh.py"
+N259=$(python3 equipo.py demo tablero nueva "Tarea docs/cancelada.md" --agente local --prioridad P0 \
+  --objetivo "Crea el archivo docs/cancelada.md con un título." --archivo docs/cancelada.md \
+  --criterio "existe docs/cancelada.md" --prueba ci --todo | num_de)
+[ -n "$N259" ] && ok "#259: tarea suelta creada (#$N259)" || mal "#259: no se creó la tarea"
+cp proyectos/demo/config.json "$S.demo-259.bak"
+python3 - "$S.gh-259.py" <<'PY'
+import json, os, sys
+r = "proyectos/demo/config.json"; c = json.load(open(r)); c["gh_bin"] = ["python3", sys.argv[1]]
+json.dump(c, open(r, "w"), indent=2)
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+s["ci_259"] = s["ci"].pop("oscar/demo-app", None)  # sin CI global: cuentan los checks de la PR
+json.dump(s, open(st, "w"))
+PY
+python3 equipo.py demo una-vez > "$S.c259.log" 2>&1 || true
+cp "$S.demo-259.bak" proyectos/demo/config.json  # deja el GitHub simulado como estaba
+python3 -c "
+import json, os; st = os.environ['FAKE_GH_STATE']; s = json.load(open(st))
+s['ci']['oscar/demo-app'] = s.pop('ci_259'); json.dump(s, open(st, 'w'))"
+N259="$N259" LOG259="$S.c259.log" python3 - <<'PY' && ok "#259: con «ensayo:completo», la ejecución cancelada en rojo deja la CI pendiente hasta que la nueva sale en verde" \
+  || { cat "$S.c259.log"; mal "#259: la ejecución cancelada bloqueó la tarea"; }
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"])); n = os.environ["N259"]
+p = next(p for p in s["prs"] if p["repo"] == "oscar/demo-app" and p["head"].endswith(f"/issue-{n}"))
+assert p.get("e259"), "la PR no recibió «ensayo:completo»"
+assert p["e259"]["en_curso"] >= 2 and p["e259"]["vistas"] >= 3, p["e259"]  # esperó con la cancelada ya en rojo
+log = open(os.environ["LOG259"], encoding="utf-8").read()
+assert f"#{n}: CI en verde" in log and "CI en rojo" not in log, log[-2000:]
+assert f"PR #{p['number']} con «ensayo:completo»" in log, log[-2000:]
+tab = next(t for t in s["projects"].values() if t["title"] == os.environ["TITULO_TABLERO_DEMO"])
+it = next(it for it in tab["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")
+assert "CI en rojo" not in (it["fields"].get("Bloqueo") or ""), it["fields"]
 PY
 
 echo "== 4 quater ter. Cola (#229): no se reprocesa una tarea ya integrada o con la issue cerrada; cerrojos de git"
