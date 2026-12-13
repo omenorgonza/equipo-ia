@@ -59,10 +59,11 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.proc.cola.desbloquear.assert_called_once_with(1)
         self.assertIn("Aplicada la opción 1 (A). Reintentar con el agente", self.proc.gh.comentar.call_args.args[1])
 
-        self.assertEqual(self.pausar()["estado"], "bloqueada")
+        with patch.object(C.DS, "nivel_2") as nivel_2:  # #242: el nivel 2 tiene sus propias pruebas
+            self.assertEqual(self.pausar()["estado"], "bloqueada")
+        nivel_2.assert_called_once()
         self.proc.cola.desbloquear.assert_called_once_with(1)
-        aviso = self.proc.gh.comentar.call_args.args[1]
-        self.assertIn(A.AVISO_NIVEL_2, aviso)
+        aviso = next(c.args[1] for c in self.proc.gh.comentar.call_args_list if A.AVISO_NIVEL_2 in c.args[1])
         self.assertIn("2.º intento · mismo fallo", aviso)
         movil = json.loads((self.ruta / C.D.MOVIL).read_text())
         self.assertEqual(movil["opciones"]["issue-1"]["desbloqueo_nivel"], 2)
