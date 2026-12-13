@@ -30,8 +30,9 @@ def responder(texto: str) -> None:
 falso = re.search(r"\[SINTAXIS_FALSO:([\w./-]+)\]", prompt)
 if "=== DESATASCADOR" not in prompt:
     if "=== REVISIÓN ENTRE AGENTES" in prompt and falso:
+        # cita el criterio 1 de la tarea: desde la ronda 3 lo que no cita un criterio se rebaja y no se agotarían
         h = {"gravedad": "bloqueante", "archivo": f"{falso.group(1)} (línea 1)", "clase": "criterio",
-             "criterio": f"existe {falso.group(1)}", "como_reproducir": f"python3 -m py_compile {falso.group(1)}",
+             "criterio": "1", "como_reproducir": f"python3 -m py_compile {falso.group(1)}",
              "detalle": f"SyntaxError: invalid syntax en {falso.group(1)}, línea 1"}
         if "ronda 1 de" not in prompt:
             h["relacion"] = "pendiente"
