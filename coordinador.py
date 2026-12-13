@@ -45,7 +45,7 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
-from iateam import orden_integracion  # noqa: E402
+from iateam import lecciones as L, orden_integracion  # noqa: E402
 import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
 from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
@@ -63,7 +63,7 @@ EQUIPO_JSON = LAB / "equipo.json"
 CLAVES_COMPARTIDAS = ("agentes", "ollama_url", "gh_bin", "git_bin", "max_trabajadores", "max_por_proveedor",
                       "timeout_agente_s", "timeout_pruebas_s", "espera_reintento_s", "intervalo_consulta_s",
                       "contexto_minimo_local", "pruebas_comunes", "revision", "escalar_fallos",
-                      "fallos_para_escalar", "cadena_escalado", "actualizacion")
+                      "fallos_para_escalar", "cadena_escalado", "actualizacion", "lecciones")
 # Escalado automático al senior: el panel cambia estas claves del config.json y `vigilar` las relee en cada ciclo.
 CLAVES_ESCALADO = ("escalar_fallos", "fallos_para_escalar", "cadena_escalado")
 # El equipo se actualiza solo (#161): el panel cambia el modo en equipo.json y `vigilar` lo relee en cada ciclo.
@@ -2056,41 +2056,12 @@ CAUSAS_DE_CALIDAD = ("sin modificar", "fuera de alcance", "Pruebas fallidas")
 
 
 def lecciones_de(agente: str) -> list[str]:
-    p = LECCIONES / f"{agente}.md"
-    if not p.exists():
-        return []
-    return [l[2:].strip() for l in p.read_text(encoding="utf-8").splitlines() if l.startswith("- ")]
-
-
-def generar_skill(agente: str) -> Path:
-    """Skill de OpenCode con las lecciones (además se inyectan en cada prompt)."""
-    d = LAB / ".opencode" / "skills" / f"equipo-lecciones-{agente}"
-    d.mkdir(parents=True, exist_ok=True)
-    texto = ("---\nname: equipo-lecciones-" + agente + "\n"
-             "description: Lecciones aprendidas por el equipo en tareas anteriores. Úsala al empezar cualquier tarea.\n"
-             "---\n\n# Lecciones del equipo\n\nAntes de dar la tarea por terminada, repasa cada punto:\n\n"
-             + "\n".join(f"- {l}" for l in lecciones_de(agente)) + "\n")
-    (d / "SKILL.md").write_text(texto, encoding="utf-8")
-    return d / "SKILL.md"
-
-
-_lecciones_lock = threading.Lock()
+    return L.leer(LAB, agente)
 
 
 def anadir_leccion(agente: str, texto: str, issue: int | None = None) -> bool:
-    """Añade la lección (una línea) a lecciones/<agente>.md y regenera su skill. False si ya existía."""
-    texto = " ".join(texto.split())
-    with _lecciones_lock:
-        LECCIONES.mkdir(parents=True, exist_ok=True)
-        p = LECCIONES / f"{agente}.md"
-        if not p.exists():
-            p.write_text(f"# Lecciones del agente {agente}\n\nSe inyectan en cada prompt y en la skill de OpenCode.\n\n",
-                         encoding="utf-8")
-        nueva = texto not in [re.sub(r"\s*\(aprendida en #\d+\)$", "", l) for l in lecciones_de(agente)]
-        if nueva:
-            with open(p, "a", encoding="utf-8") as fh:
-                fh.write(f"- {texto}" + (f" (aprendida en #{issue})" if issue else "") + "\n")
-        generar_skill(agente)
+    nueva = L.promover(LAB, agente, texto, issue)
+    L.generar_skill(LAB, agente, L.MAX_INYECTADAS)
     return nueva
 
 
@@ -2409,10 +2380,11 @@ Criterios de aceptación:
 {lecciones}"""
 
 
-def construir_prompt(numero: int, titulo: str, datos: dict, agente: str = "") -> str:
-    lecc = lecciones_de(agente) if agente else []
+def construir_prompt(numero: int, titulo: str, datos: dict, agente: str = "",
+                     max_inyectadas: int = L.MAX_INYECTADAS) -> str:
+    lecc = L.inyectar(lecciones_de(agente), max_inyectadas) if agente else ""
     bloque = ("\nLecciones que el equipo aprendió en tareas anteriores (cúmplelas):\n"
-              + "\n".join(f"- {l}" for l in lecc) + "\n") if lecc else ""
+              + lecc) if lecc else ""
     return PLANTILLA_PROMPT.format(lecciones=bloque, numero=numero, titulo=titulo, objetivo=datos["objetivo"] or "(vacío)",
                                   archivos="\n".join(f"- {a}" for a in datos["archivos"]),
                                   criterios=datos["criterios"] or "(vacío)")
@@ -2592,7 +2564,7 @@ class VigiaFuera:
     def __init__(self, cfg: dict, cwd: Path, etiqueta: str):
         self.cfg, self.cwd, self.etiqueta = cfg, Path(cwd), etiqueta
         # (PD no entra entero: sin multiproyecto es el propio lab)
-        self.excluir = [self.cwd, carpeta_worktrees(cfg), WORKTREES, LECCIONES, ESTADO, PD / "config.json",
+        self.excluir = [self.cwd, carpeta_worktrees(cfg), WORKTREES, LECCIONES, L.carpeta(LAB), ESTADO, PD / "config.json",
                         PD / cfg.get("clon_local", "repo"), LAB / "proyectos", LAB / ".opencode",
                         LAB / "config.json", LAB / "equipo.json", LAB / "opencode.json"]
         self.repos: dict[Path, dict] = {}
@@ -3470,11 +3442,12 @@ def historial_revision(rev: dict, minimas: int, limite: int = 8000) -> str:
 
 def prompt_revisor(numero: int, titulo: str, datos: dict, autor: str, n: int, total: int, tipo: str, diff: str,
                    pruebas: str, rev: dict, minimas: int, criterio: str = "normal",
-                   estandares: tuple[dict[str, str], set[str]] | None = None) -> str:
+                   estandares: tuple[dict[str, str], set[str]] | None = None,
+                   max_inyectadas: int = L.MAX_INYECTADAS) -> str:
     """Contexto limpio: issue, diff, pruebas, lecciones del autor y hallazgos anteriores. Nada de la conversación.
     Con `estandares` (reglas por ID y las de `bloquea:`, #97), también las reglas del proyecto y cómo citarlas."""
     m = secrets.token_hex(4)  # el contenido no puede cerrar su propio bloque
-    lecc = "\n".join(f"- {l}" for l in lecciones_de(autor)) or "(ninguna)"
+    lecc = L.inyectar(lecciones_de(autor), max_inyectadas).rstrip() or "(ninguna)"
     cortado = ""
     if len(diff) > MAX_DIFF_REVISION:
         diff, cortado = diff[:MAX_DIFF_REVISION], "\n(El diff está recortado: lee el resto en los archivos del worktree.)"
@@ -5102,7 +5075,7 @@ class Procesador:
                 conflicto = self.partir_de_base_actualizada(con, numero, wt, base, commit, conflicto)
                 commit = conflicto["nueva_base"]
             log(f"#{numero}: invocando agente '{agente}'")
-            prompt = construir_prompt(numero, titulo, datos, agente)
+            prompt = construir_prompt(numero, titulo, datos, agente, L.tope(self.cfg))
             if conflicto:
                 prompt += (f"\nEn el intento anterior la PR tenía conflictos con `{conflicto['base']}`, que ha avanzado. "
                            f"El worktree parte ahora de `{conflicto['base']}` actualizada (sin tus cambios anteriores): "
@@ -6175,7 +6148,7 @@ class Procesador:
         rev["criterio"] = criterio
         estandares = estandares_revision(wt)
         prompt = prompt_revisor(numero, titulo, datos, autor, n, total, tipo, redactar(diff), pruebas, rev, minimas,
-                                criterio, estandares)
+                                criterio, estandares, L.tope(self.cfg))
         intento, usados = 0, {revisor}
         while intento < 2:
             sin_cuota = CUOTAS.motor_sin_cuota(ESTADO, revisor, reloj())
@@ -6386,7 +6359,7 @@ class Procesador:
         rev.setdefault("correccion_desde", self._head(wt))
         self._guardar_revision(con, numero, rev, meta)
         log(f"#{numero}: '{agente}' corrige los hallazgos de la revisión {n}")
-        prompt = construir_prompt(numero, titulo, datos, agente) + \
+        prompt = construir_prompt(numero, titulo, datos, agente, L.tope(self.cfg)) + \
             prompt_correccion(rev, meta, agente, self.cfg["revision"]["rondas_minimas"])
         with self.turno(numero, agente), self._log_si_fuera(numero, f"correccion-{n}-{agente}"):
             r, evid = invocar_agente(self.cfg, agente, wt, prompt, PROMPTS / f"issue-{numero}-correccion-{n}.md",
@@ -6462,15 +6435,14 @@ class Procesador:
         self._guardar_revision(con, numero, rev, meta)
 
     def _aprender(self, numero: int, ronda: dict, meta: dict) -> None:
-        """Un hallazgo bloqueante anterior está corregido si la ronda nueva ya no marca ese archivo: pasa a lección de
-        quien lo escribió. Los bloqueantes nuevos quedan pendientes."""
+        """Archiva los bloqueantes corregidos como candidatas."""
         abiertos = {h["archivo"] for h in bloqueantes(ronda)}
         siguen = []
         for p in meta.get("lecciones", []):
             if p["archivo"] in abiertos:
                 siguen.append(p)
-            elif anadir_leccion(p["autor"], p["texto"], numero):
-                log(f"#{numero}: lección nueva para {p['autor']}: {p['texto'][:100]}")
+            elif L.registrar(LAB, p["autor"], p["texto"], self.repo, numero):
+                log(f"#{numero}: candidata de lección para {p['autor']}: {p['texto'][:100]}")
         siguen += [{"autor": ronda["autor"], "archivo": h["archivo"],
                     "texto": _corto(publicable(f"{h['archivo']}: {h['detalle']}"), 300)}
                    for h in bloqueantes(ronda) if h.get("origen") != "pruebas"]
@@ -7364,6 +7336,7 @@ def version(cmd: list[str]) -> str:
 
 def cmd_diagnostico(_a) -> None:
     cfg = cargar_config() if (PD / "config.json").exists() else None
+    L.diagnostico(LAB, cfg)
     print(f"Entorno: {sys.platform} ({'Windows nativo' if IS_WIN else 'POSIX/WSL'}) — Python {sys.version.split()[0]} en {sys.executable}")
     gh_bin = (cfg or {}).get("gh_bin", ["gh"])
     herramientas = {"git": ["git", "--version"], "gh": gh_bin + ["--version"], "claude": ["claude", "--version"],
@@ -7841,16 +7814,6 @@ def _cmd_agente(a, cfg: dict, t: T.Tablero, recuerdo: Path) -> None:
     print(f"#{a.issue}: agente cambiado a {a.agente} (etiqueta, campo Agente de la issue y del tablero).")
 
 
-def cmd_leccion(a) -> None:
-    """Convierte un fallo en una lección para que el agente no lo repita."""
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", a.agente):
-        sys.exit(f"Nombre de agente no válido: {a.agente!r} (minúsculas, cifras, - y _)")
-    if not anadir_leccion(a.agente, a.texto, a.issue):
-        print("Esa lección ya existe.")
-    skill = generar_skill(a.agente)
-    print(f"Lecciones de {a.agente}: {len(lecciones_de(a.agente))}. Skill actualizada: {skill}")
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = p.add_subparsers(dest="cmd", required=True)
@@ -7873,10 +7836,9 @@ def main() -> None:
     sp.add_parser("orden-integracion", help="Muestra el orden de las PR en Review").set_defaults(
         f=orden_integracion.comando(cargar_config, GH))
     x = sp.add_parser("leccion")
-    x.add_argument("agente", help="Nombre del agente (claude, local, codex, local-plus…)")
-    x.add_argument("texto")
-    x.add_argument("--issue", type=int)
-    x.set_defaults(f=cmd_leccion)
+    interpretar = L.argumentos(x)
+    x.set_defaults(f=lambda a: L.comando(
+        LAB, interpretar(a), cargar_config() if (PD / "config.json").exists() else None))
     x = sp.add_parser("agente", help="Cambiar el agente de una tarjeta (Backlog, Planning o To Do) o, sin argumentos, "
                                      "sincronizar el campo Agente del tablero con las etiquetas")
     x.add_argument("issue", type=int, nargs="?")

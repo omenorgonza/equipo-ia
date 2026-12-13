@@ -614,7 +614,7 @@ PY
 NA161=$(python3 equipo.py demo tablero nueva "Espera a la actualización del equipo" --agente local \
   --objetivo "Crea docs/act-161.md." --archivo "docs/act-161.md" --criterio "existe docs/act-161.md" --prueba ci --todo | num_de)
 [ -n "$NA161" ] || mal "no se creó la tarjeta de la prueba de actualización (#161)"
-NA161="${NA161:-0}" python3 - "$S.actualizar" "$ORIG" <<'PY' && ok "el equipo se actualiza solo (#161): pausar no coge To Do (tampoco tras un «Actualizar ahora» rechazado), «Actualizar ahora» del panel → vigilar actualiza y se reinicia, el panel y el coordinador relanzados arrancan de verdad y la cola vuelve a coger la tarjeta, el navegador se reconecta con fetch real, automática espera a lo que hay en curso o en Doing en cualquier proyecto (aunque su coordinador esté parado), cambios locales (salvo lecciones/) lo impiden, humo fallido vuelve atrás" || mal "actualización automática del equipo (#161)"
+NA161="${NA161:-0}" python3 - "$S.actualizar" "$ORIG" <<'PY' && ok "el equipo se actualiza solo (#161): pausar no coge To Do (tampoco tras un «Actualizar ahora» rechazado), «Actualizar ahora» del panel → vigilar actualiza y se reinicia, el panel y el coordinador relanzados arrancan de verdad y la cola vuelve a coger la tarjeta, el navegador se reconecta con fetch real, automática espera a lo que hay en curso o en Doing en cualquier proyecto (aunque su coordinador esté parado), el código con cambios locales frena la actualización, las lecciones migradas permiten actualizar, humo fallido vuelve atrás" || mal "actualización automática del equipo (#161)"
 import copy, json, os, re, select, shutil, socket, sqlite3, subprocess, sys, time, urllib.request
 from pathlib import Path
 os.environ["EQUIPO_IA_PROYECTO"] = "demo"
@@ -906,8 +906,8 @@ try:
     assert registro()[-1]["estado"] == "hecha" and "coordinador demo" in registro()[-1]["quien"], registro()[-1]
     C.CODIGO_ARRANQUE = r2
 
-    # cambios locales en coordinador.py: no actualiza y avisa con la lista; solo en lecciones/: actualiza
-    r3 = integrar("docs/nuevo.md", "tres\n", "docs 3")
+    leccion = next((lab / "lecciones").glob("*.md"))
+    r3 = integrar(leccion.relative_to(lab), "- Regla general incorporada en remoto.\n", "lecciones 3")
     (lab / "coordinador.py").write_text((lab / "coordinador.py").read_text() + "# cambio local\n")
     assert C.revisar_actualizacion(cfg) is None and head() == r2
     assert registro()[-1]["estado"] == "cambios-locales" and registro()[-1]["cambios"] == ["coordinador.py"], registro()[-1]
@@ -916,11 +916,13 @@ try:
     av = [a for a in D.leer_avisos(C.ESTADO) if a["id"] == "actualizacion"]
     assert av and "coordinador.py" in av[0]["texto"], D.leer_avisos(C.ESTADO)
     g("checkout", "--", "coordinador.py", cwd=lab)
-    (lab / "lecciones").mkdir(exist_ok=True)
-    leccion = next((lab / "lecciones").glob("*.md"))
-    leccion.write_text(leccion.read_text() + "- lección nueva sin confirmar\n")
+    leccion.write_text(leccion.read_text() + "- Regla general del laboratorio.\n- ejemplo.py: Hallazgo local.\n")
+    copias, movidas = C.L.limpiar(lab, leccion.stem)
+    assert movidas == 1 and "Hallazgo local" in copias[0].read_text()
+    assert not g("status", "--porcelain", "--", "lecciones", cwd=lab)
     assert C.revisar_actualizacion(cfg) == "reiniciar" and head() == r3
-    assert "lección nueva sin confirmar" in leccion.read_text()           # la lección local sigue ahí
+    assert "Regla general incorporada en remoto." in leccion.read_text()
+    assert "Regla general del laboratorio." in C.L.leer(lab, leccion.stem)
     C.CODIGO_ARRANQUE = r3
 
     # la comprobación de humo falla tras el pull: vuelve al commit anterior, avisa y no lo reintenta solo
@@ -929,7 +931,7 @@ try:
     assert C.revisar_actualizacion(cfg) is None and head() == r3
     assert registro()[-1]["estado"] == "humo" and "vuelto a" in registro()[-1]["texto"], registro()[-1]
     assert C.leer_estado_actualizacion()["fallido"] == r4 and "def roto" not in (lab / "coordinador.py").read_text()
-    assert "lección nueva sin confirmar" in leccion.read_text()
+    assert "Regla general del laboratorio." in C.L.leer(lab, leccion.stem)
     assert C.revisar_actualizacion(cfg) is None and len(registro()) == n + 1   # el mismo commit no se reintenta
     assert not C.PAUSA_ACTUALIZACION                                             # y el equipo sigue trabajando
 

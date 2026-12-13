@@ -17,6 +17,7 @@ for x in ("existe docs/rev-ok.md", "Hecho por el equipo", "CI del proyecto en ve
 PY
 
 N=$(nueva_rev rev-corrige local corrige ci)
+export LECCIONES_ANTES=$(python3 -c 'from pathlib import Path; p = Path("lecciones/local.md"); print(p.read_bytes().hex() if p.exists() else "ausente")')
 python3 equipo.py demo una-vez > "$S.rev-corrige.log" 2>&1 || true
 comprobar_rev "$N" "bloqueante en la ronda 1 → corrige el autor, CI otra vez y ronda 2 aprobada" <<'PY' || cat "$S.rev-corrige.log"
 from revlib import *
@@ -28,11 +29,15 @@ assert "Falta la explicación (corrige, ronda 1)" in p and "=== TAREA" in p, p
 assert "Corregido" in open(f"proyectos/demo/worktrees/issue-{n}/docs/rev-corrige.md", encoding="utf-8").read()
 PY
 grep -c "CI en verde" "$S.rev-corrige.log" | grep -qx 2 && ok "la CI se repite tras la corrección" || mal "la CI no se repitió"
-comprobar_rev "$N" "el hallazgo corregido pasa a lecciones/local.md y a su skill" <<'PY' || true
+comprobar_rev "$N" "el hallazgo corregido se archiva como candidata y la lección queda intacta" <<'PY' || true
 from revlib import *
 t = "docs/rev-corrige.md: Falta la explicación (corrige, ronda 1)"
-assert t in lecciones("local"), lecciones("local")
-assert t in open(".opencode/skills/equipo-lecciones-local/SKILL.md", encoding="utf-8").read()
+from pathlib import Path
+p = Path("lecciones/local.md")
+assert (p.read_bytes().hex() if p.exists() else "ausente") == os.environ["LECCIONES_ANTES"]
+assert t in candidatas("local"), candidatas("local")
+assert not Path("estado/lecciones/local.md").exists()
+assert not Path(".opencode/skills/equipo-lecciones-local/SKILL.md").exists()
 PY
 
 N=$(nueva_rev rev-escala local escala ci)
@@ -46,7 +51,7 @@ assert any("pasa a `claude`" in c and "tras la revisión 2" in c and "Revisión 
 p = open(f"proyectos/demo/estado/prompts/issue-{n}-correccion-2.md", encoding="utf-8").read()
 assert "ha escalado a ti" in p and "Revisión 1/2" in p and "Falta la explicación (escala, ronda 2)" in p, p
 assert "Escalada de `local` a `claude`" in pr["body"], pr["body"]
-assert "(escala, ronda 1)" in lecciones("local") and "(escala, ronda" not in lecciones("claude")
+assert "(escala, ronda 1)" in candidatas("local") and "(escala, ronda" not in candidatas("claude")
 PY
 comprobar_rev "$N" "el senior delega una subtarea al junior (issue hija sin autorizar)" <<'PY' || true
 from revlib import *
@@ -69,7 +74,7 @@ from revlib import *
 b = campos.get("Bloqueo") or ""
 assert campos["Estado"] == "To Do" and "3 rondas agotadas" in b and "Falta la explicación (agota, ronda 3)" in b, campos
 assert f"reanudar {n} --desde agente" in b and len(com) == 3 and pr["draft"], (b, com)
-assert "(agota" not in lecciones("claude"), "lección de un hallazgo sin corregir"
+assert "(agota" not in candidatas("claude"), "candidata de un hallazgo sin corregir"
 # #58: el coordinador publica en la issue el diagnóstico con su árbol de soluciones al agotar las rondas
 d = [c for c in issue["comments"] if "**Diagnóstico: Rondas de revisión agotadas**" in c]
 assert len(d) == 1 and "· @oscar" in d[0], issue["comments"]
@@ -413,7 +418,7 @@ assert "cuentan como menores" in pr["body"] and "Criterio de revisión: normal" 
 p = prompt_revision(1)
 assert "SOLO si es un fallo real" in p and "como_reproducir" in p and "Un bloqueante sin `como_reproducir` cuenta como menor" in p, p
 assert "relacion" in prompt_revision(2)
-assert "(sinrepro" not in lecciones("local"), "lección de un hallazgo rebajado"
+assert "(sinrepro" not in candidatas("local"), "candidata de un hallazgo rebajado"
 PY
 comprobar_rev "$N" "PR aprobada con menores: una sola tarjeta de flecos en Planning con la lista, enlazada desde la PR" <<'PY' || true
 from revlib import *

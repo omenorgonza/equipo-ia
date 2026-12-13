@@ -149,6 +149,10 @@
     "modo": "avisar",
     "humo": []
   },
+  "lecciones": {
+    "_max_inyectadas": "Máximo de lecciones generales recientes por prompt de autor o revisión. 0 las desactiva.",
+    "max_inyectadas": 10
+  },
   "revision": {
     "rondas_minimas": 2,
     "rondas_maximas": 3,
