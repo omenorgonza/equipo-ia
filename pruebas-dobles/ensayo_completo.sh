@@ -146,6 +146,26 @@ assert "A. Instrucciones técnicas" in tecnico
 PY
 }
 
+ensayar_traductor_sin_credenciales() {
+  echo "== El traductor simulado falla si hereda ANTHROPIC_API_KEY"
+  # #162: el grupo 8 da por hecho que el doble rechaza la clave en la rama del traductor; aquí se comprueba.
+  python3 - <<'PY' && ok "traductor simulado: con ANTHROPIC_API_KEY sale con «FUGA DE CREDENCIALES» y sin frase" \
+    || mal "traductor simulado: no detecta ANTHROPIC_API_KEY"
+import os, subprocess, sys
+from pathlib import Path
+
+fake = str(Path("pruebas-dobles/fake_agente.py").resolve())
+orden = [sys.executable, fake, "run", "--standalone", "--model", "ollama/x", "Explica en español qué pasó"]
+limpio = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "OPENAI_", "FAKE_TRADUCTOR_"))}
+frase = "Frase del traductor de prueba."
+bien = subprocess.run(orden, env={**limpio, "FAKE_TRADUCTOR_FRASE": frase}, capture_output=True, text=True)
+assert bien.returncode == 0 and bien.stdout.strip() == frase, bien
+fuga = subprocess.run(orden, env={**limpio, "FAKE_TRADUCTOR_FRASE": frase, "ANTHROPIC_API_KEY": "sk-ant-x"},
+                      capture_output=True, text=True)
+assert fuga.returncode == 3 and frase not in fuga.stdout and "FUGA DE CREDENCIALES" in fuga.stderr, fuga
+PY
+}
+
 # --interno <n> <sim>: lo que ejecuta cada grupo (no se usa a mano). Montaje, ayudas y el archivo del grupo se cargan
 # con `.` en este mismo proceso, con las mismas opciones (set -euo pipefail), funciones ok/mal y contador FALLOS.
 # Ojo: las secciones usan N, NR, R… para sus issues; las variables del lanzador llevan el prefijo ENSAYO_.
@@ -171,7 +191,7 @@ if [ "${1:-}" = --interno ]; then
   # shellcheck disable=SC1090
   . "$ENSAYO_ARCHIVO"
   if [ "$ENSAYO_GRUPO" = 2 ]; then ensayar_aceptar_revision_panel; fi
-  if [ "$ENSAYO_GRUPO" = 8 ]; then ensayar_aviso_sencillo; fi
+  if [ "$ENSAYO_GRUPO" = 8 ]; then ensayar_aviso_sencillo; ensayar_traductor_sin_credenciales; fi
   if [ "$ENSAYO_GRUPO" = 10 ]; then ensayar_nombre_pr_instalacion; fi
   if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO del grupo $ENSAYO_GRUPO: $FALLOS fallo(s)"; exit 1; fi
   echo "RESULTADO del grupo $ENSAYO_GRUPO: todo en verde"
@@ -253,7 +273,10 @@ case "${1:-}" in
       echo "Grupo $n ($(basename "$f")):"
       sed -n 's/^ *echo "== \(.*\)"$/    \1/p' "$f"
       if [ "$n" = 2 ]; then echo "    Aceptar desde el panel una revisión con las rondas agotadas"; fi
-      if [ "$n" = 8 ]; then echo "    Aviso sencillo con configuración explícita"; fi
+      if [ "$n" = 8 ]; then
+        echo "    Aviso sencillo con configuración explícita"
+        echo "    El traductor simulado falla si hereda ANTHROPIC_API_KEY"
+      fi
       if [ "$n" = 10 ]; then echo "    Nombre del equipo en la PR de instalación"; fi
     done
     exit 0 ;;
