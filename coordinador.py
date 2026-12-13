@@ -55,7 +55,7 @@ from iateam.sistema import (  # noqa: E402,F401
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
-from iateam import autonomo as A, niveles as NV  # noqa: E402  — #240: gestión automática; #224: `ensayo:completo`
+from iateam import autonomo as A, ci as CI, niveles as NV  # noqa: E402  — #240; #224; #259: CI cancelada
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -5648,7 +5648,7 @@ class Procesador:
             if valido:
                 for c in datos.get("statusCheckRollup") or []:
                     nombre = c.get("name") or c.get("context")
-                    if nombre in requeridos:
+                    if nombre in requeridos and not CI.de_ejecucion_cancelada(self.gh, self.repo, c):
                         estado = (c.get("conclusion") or c.get("state") or "").upper()
                         terminado = (c.get("status") or "COMPLETED").upper() == "COMPLETED" and estado not in ("", "PENDING", "EXPECTED")
                         checks[nombre] = (terminado, estado, c.get("detailsUrl") or c.get("targetUrl") or "")
