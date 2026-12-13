@@ -529,6 +529,7 @@ function pintar() {
         `<div class="cuota"><b>${esc(s.motor)}</b> ${htmlSinCuota([s], false)}</div>`).join("")}</div>` : ""}
       <div class="cols">${COLS.map(c => `<div class="col ${c === "Testing / Review" && p.columnas[c] ? "hot" : ""}">
         <b>${p.columnas[c] || 0}</b><span>${CORTO[c] || c}</span></div>`).join("")}</div>
+      ${p.orden_integracion ? `<div class="estado">${esc(p.orden_integracion)}</div>` : ""}
       <div class="repos">${p.repos.map(r => {
         const al = (r.alertas || {}).total, ci = (r.ci || {}).conclusion;
         return `<div class="repo"><span class="dot ${ci || ""}" title="CI ${esc(ci || "sin datos")}"></span>
@@ -547,6 +548,7 @@ function pintar() {
           <a href="${esc(t.pr || t.url)}" target="_blank" rel="noopener">#${t.numero} ${esc(t.titulo)}</a>
           <span class="pr">${esc((t.prioridad || "").slice(0,2))}</span> ${htmlAgente(p, t)}
           ${t.e === "To Do" ? htmlSinCuota((p.sin_cuota || []).filter(s => s.motor === t.agente), false) : ""}
+          ${t.orden_integracion ? `<span class="pill" title="Orden de integración">${t.orden_integracion}º</span>` : ""}
           ${htmlDistintivo(t)}${htmlSubtareas(t)}
           ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
             `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
