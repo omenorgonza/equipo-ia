@@ -5,8 +5,6 @@ Recoge issues preparadas por el Team Leader (Codex) en GitHub, invoca al
 desarrollador asignado (Claude Code, Codex u OpenCode + Ollama) en un git worktree
 propio y devuelve una PR con pruebas.
 
-Solo usa la biblioteca estándar de Python (3.9+).
-
 Operaciones principales:
   diagnostico          Comprueba entorno, versiones, GitHub y Ollama.
   una-vez              Procesa la cola una vez y termina.
@@ -47,8 +45,8 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
+from iateam import orden_integracion  # noqa: E402
 import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
-# R3 (#198): utilidades de base en iateam/sistema.py; se reexportan aquí (C.ejecutar, C.log, C.env_con_pwd…).
 from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
     entorno_limpio, env_con_pwd, expandir, fusionar, log, matar_arbol, pid_vivo, redactar, reloj, resolver_bin,
@@ -7872,6 +7870,8 @@ def main() -> None:
     sp.add_parser("vigilar").set_defaults(f=cmd_vigilar)
     sp.add_parser("parar").set_defaults(f=cmd_parar)
     sp.add_parser("estado").set_defaults(f=cmd_estado)
+    sp.add_parser("orden-integracion", help="Muestra el orden de las PR en Review").set_defaults(
+        f=orden_integracion.comando(cargar_config, GH))
     x = sp.add_parser("leccion")
     x.add_argument("agente", help="Nombre del agente (claude, local, codex, local-plus…)")
     x.add_argument("texto")

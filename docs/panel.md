@@ -238,3 +238,15 @@ API: `GET /api/estado` (cada proyecto) y `GET /api/motores` (cada nodo y el tota
 con `proyecto`, `motor`, `servicio`, `papel` (`autor` / `revisor`), `desde` y `renueva` (epoch), `desde_hora` y
 `renueva_hora` (HH:MM, o «dd/mm HH:MM» si no es hoy), `hora_conocida`, `reintento_pendiente` (ya pasó la hora pero
 falta confirmar la cuota), `intentos` y `texto` (el aviso ya redactado).
+
+## Orden de integración
+
+En la tarjeta de cada proyecto, la línea **Orden de integración** resume la secuencia
+de PR en Testing / Review. Las tarjetas llevan el mismo número (1º, 2º, …).
+`python3 equipo.py <proyecto> orden-integracion` imprime esa línea en la terminal.
+
+Las dependencias pendientes y el orden de las subtareas van primero. Cuando dos PR
+tocan los mismos archivos, el panel indica el solape y da preferencia a la issue más
+antigua. Para las demás, desempata por prioridad y antigüedad. Las PR con conflictos
+quedan al final con una nota para resolverlos. Las PR con CI roja o pendiente y los
+borradores quedan fuera del orden.

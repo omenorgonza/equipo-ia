@@ -737,7 +737,6 @@ VIVAS = (T.TODO, T.DOING, T.REVIEW)                 # una dependencia en otro si
 
 
 def dependencias_pendientes(it: dict, indice: dict, forzar=False) -> list[dict]:
-    """Dependencias aún no listas de una tarjeta: sección «Dependencias» + relaciones «Blocked by» de GitHub."""
     repo, n = it["repo"], it["numero"]
     deps: dict[tuple[str, int], dict] = {}
     for d in T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"]:
@@ -779,14 +778,11 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
               "sin_cuota": motores_sin_cuota(nombre, cfg), "autonomo": C.A.normalizar(cfg.get(C.A.CLAVE))}
     try:
         prog = progreso_tareas(nombre, cfg)
-    except Exception:  # noqa: BLE001 — el panel nunca se cae por el progreso
+    except Exception:  # noqa: BLE001
         prog = {}
     repo_cola = (cfg.get("repo") or "").lower()
     vistos: set[int] = set()
-
     def items():
-        """Tarjetas y siguiente paso de la misma lectura. Con el equipo parado, el panel mantiene al día los campos
-        Agente y Siguiente del tablero (solo escribe lo que cambia); con el equipo en marcha lo hace el coordinador."""
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), E.gh_bin())
         parado = not E.coordinador_activo(nombre)
         its = None
@@ -799,14 +795,18 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                                           dir_estado / C.RECUERDO_AGENTES, repos, avisar=lambda _m: None)
             except Exception:  # noqa: BLE001 — sin sincronizar (o con el cerrojo ocupado), muestra la etiqueta
                 pass
-        if its is None:
-            its = t.items()
+        its = t.items() if its is None else its
         try:
             escribir = parado and T.CAMPO_SIGUIENTE in t.campos
             rec = t.siguiente(repos, escribir=escribir, items=its, solapes=T.respetar_solapes(cfg))
         except Exception as e:  # noqa: BLE001 — sin recomendación, el resto del panel sigue
             rec = {"error": str(e)[:300]}
-        return {"items": its, "siguiente": rec}
+        try:
+            orden = C.orden_integracion.consultar(its, E.gh_bin(), C.GH)
+            rec = C.orden_integracion.actualizar_recomendacion(rec, orden, its)
+        except Exception as e:  # noqa: BLE001 — conserva las tarjetas si falla la lectura del orden
+            orden = {"error": str(e)[:300]}
+        return {"items": its, "siguiente": rec, "orden_integracion": orden}
 
     def vistas():
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), E.gh_bin())
@@ -824,11 +824,9 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         salida["siguiente"] = siguiente_json(rec)
         prs = prs_registro(nombre)
         directorio_proyecto = E.PROYECTOS / nombre
-        # #58: con `diagnosticos.arreglar_solos` desactivado el coordinador no reanuda nada solo, aunque en el registro
-        # quede la hora que programó cuando estaba activo: el panel ya no recomienda esperar.
         reanudar = reanudaciones(nombre) if D.config(cfg)["arreglar_solos"] else {}
         intentos = D._leer(directorio_proyecto / "estado" / D.INTENTOS)
-        indice ={((x["repo"] or "").lower(), x["numero"]): x for x in its}
+        indice = {((x["repo"] or "").lower(), x["numero"]): x for x in its}
         etiqueta_de = {a: c["etiqueta"] for a, c in (cfg.get("agentes") or {}).items()
                        if isinstance(c, dict) and isinstance(c.get("etiqueta"), str)}
         grupos: dict[str, list] = {}
@@ -841,18 +839,14 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             tarjeta = {"numero": it["numero"], "titulo": it["titulo"], "url": it["url"], "prioridad": it["prioridad"],
                        "bloqueo": it["bloqueo"], "pr": prs.get(it["numero"]), "repo": it["repo"],
                        "siguiente": (rec.get("tarjetas") or {}).get((it["repo"].lower(), it["numero"]), ""),
-                       # 🟢 independiente / 🟡 en cola tras #N (solo To Do, con solapes.respetar)
                        "distintivo": (rec.get("distintivos") or {}).get((it["repo"].lower(), it["numero"])),
                        "agente": agente_tarjeta(it, etiqueta_de),
                        "agente_editable": bool(salida["agentes_tablero"]) and it["abierta"]
                        and it["estado"] in T.AGENTE_EDITABLE and cfg.get("fuente_cola") == "tablero"}
-            # #68: tarea dividida → «x/N subtareas»; subtarea → su madre
             sub = T.progreso_subtareas(it, its)
             if sub:
                 tarjeta["subtareas"] = {"total": sub["total"], "hechas": sub["hechas"],
                                         "hijas": [h["numero"] for h in sub["hijas"]]}
-                # #192: la madre abierta muestra «🧩 dividida x/N» en cualquier columna (Planning incluida),
-                # aunque la recomendación no se haya podido calcular
                 if it["abierta"] and not tarjeta["siguiente"]:
                     tarjeta["siguiente"] = T.texto_dividida(sub)
             madre = T.datos_cuerpo(it.get("cuerpo") or "")["madre"]
@@ -861,11 +855,9 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             pg = prog.get(it["numero"]) if (not repo_cola or (it["repo"] or "").lower() == repo_cola) else None
             if pg is not None:
                 vistos.add(it["numero"])
-                # To Do: la caché del tablero (60 s) aún no ha visto el paso a Doing. Fuera de Doing, no se muestra.
                 if e in (T.DOING, T.TODO):
-                    pg = {**pg, "titulo": it["titulo"], "url": it["url"]}
-                    tarjeta["progreso"] = pg
-                    salida["progreso"].append(pg)
+                    tarjeta["progreso"] = {**pg, "titulo": it["titulo"], "url": it["url"]}
+                    salida["progreso"].append(tarjeta["progreso"])
             grupos.setdefault(e, []).append(tarjeta)
             if e == T.TODO and it["abierta"]:
                 tarjeta["espera"] = dependencias_pendientes(it, indice, forzar)
@@ -917,8 +909,17 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 salida["atencion"].append({"nivel": "media", "tipo": "planning",
                                            "texto": f"Propuesta en Planning: #{it['numero']} {it['titulo'][:70]}",
                                            "url": it["url"]})
+        orden = lectura.get("orden_integracion")
+        if isinstance(orden, dict):
+            salida["orden_integracion"] = f"Orden de integración pendiente: {orden['error']}"
+        elif orden:
+            salida["orden_integracion"] = C.orden_integracion.linea(orden)
+            posiciones = {C.orden_integracion.clave(it): it["posicion"] for it in orden}
+            for tarjeta in grupos.get(T.REVIEW, []):
+                tarjeta["orden_integracion"] = posiciones.get(C.orden_integracion.clave(tarjeta))
         for g in grupos.values():
-            g.sort(key=lambda x: (T.rango_prioridad(x["prioridad"]), x["numero"]))
+            g.sort(key=lambda x: (x.get("orden_integracion") or float("inf"),
+                                  T.rango_prioridad(x["prioridad"]), x["numero"]))
         salida["tarjetas"] = grupos
         en_todo = [x["numero"] for x in grupos.get(T.TODO, []) if not x["bloqueo"]
                    and (not repo_cola or (x["repo"] or "").lower() == repo_cola)]
@@ -1185,7 +1186,6 @@ def _lineas(valor) -> list[str]:
 
 
 def pruebas_proyecto(cfg: dict) -> list[str]:
-    """Valores aceptados por `tablero.py nueva --prueba`: claves de pruebas y «ci» solo si hay ci.checks."""
     return list(cfg.get("pruebas") or {}) + (["ci"] if (cfg.get("ci") or {}).get("checks") else [])
 
 

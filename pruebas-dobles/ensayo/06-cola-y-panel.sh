@@ -3,6 +3,12 @@
 # estado que dejan las primeras: la agrupación de la vista (4 bis), las dependencias #ND/#NR/#NS (4 octies), la
 # cola con #QC/#QF y la tarjeta bloqueada #QD (4 decies). El panel usa el puerto 8791.
 
+if command -v node >/dev/null; then
+  python3 "$ORIG/pruebas-dobles/ensayo/orden_integracion.py" \
+    && ok "Orden de integración: tres tarjetas de Review, con la misma línea en el panel y la CLI" \
+    || mal "Orden de integración en el panel o en la CLI"
+fi
+
 echo "== 4 bis. Vista «Tablero»: columnas por Estado (sin aviso) o por otro campo (aviso con el arreglo)"
 python3 - <<'PY'
 import json, os
