@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -31,7 +32,7 @@ class DesbloqueoAutomatico(unittest.TestCase):
                                               DB_PATH=self.ruta / "registro.db", STOP_PATH=self.ruta / "DETENER"))
         recursos.enter_context(patch.object(C, "traductor_avisos", return_value=None))
         recursos.enter_context(patch.object(C.D, "notificar"))
-        self.ejecucion = recursos.enter_context(patch.object(C.D, "ejecucion_en_curso", return_value="primera"))
+        self.ejecucion = 1
         self.con = recursos.enter_context(contextlib.closing(C.db()))
         self.proc = object.__new__(C.Procesador)
         self.proc.repo, self.proc.cfg = R, {"agentes": AGENTES}
@@ -45,6 +46,10 @@ class DesbloqueoAutomatico(unittest.TestCase):
         (self.ruta / "config.json").write_text(json.dumps({"autonomo": {"activo": activo}}))
         self.assertTrue(C.reservar(self.con, R, 1, "local", "Prueba de CI", False))
         C.actualizar(self.con, R, 1, paso="ci")
+        (self.ruta / C.D.PROGRESO).write_text(json.dumps({
+            "pid": os.getpid(), "tareas": {"1": {"pid": os.getpid(), "inicio_tarea_ts": self.ejecucion}},
+        }), encoding="utf-8")
+        self.ejecucion += 1
         self.proc._bloquear(self.con, 1, C.Bloqueo("CI en rojo: pruebas=FAILURE (PR #3)", "Reintenta", evidencia))
         return C.obtener(self.con, R, 1)
 
@@ -54,7 +59,6 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.proc.cola.desbloquear.assert_called_once_with(1)
         self.assertIn("Aplicada la opción 1 (A). Reintentar con el agente", self.proc.gh.comentar.call_args.args[1])
 
-        self.ejecucion.return_value = "segunda"
         self.assertEqual(self.pausar()["estado"], "bloqueada")
         self.proc.cola.desbloquear.assert_called_once_with(1)
         aviso = self.proc.gh.comentar.call_args.args[1]
@@ -65,7 +69,6 @@ class DesbloqueoAutomatico(unittest.TestCase):
 
     def test_firma_distinta_puede_reintentarse(self):
         self.assertEqual(self.pausar()["estado"], "pendiente")
-        self.ejecucion.return_value = "segunda"
         self.assertEqual(self.pausar(evidencia="AssertionError: 7 != 9")["estado"], "pendiente")
         self.assertEqual(self.proc.cola.desbloquear.call_count, 2)
 
@@ -73,6 +76,13 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.assertEqual(self.pausar(activo=False)["estado"], "bloqueada")
         self.proc.cola.desbloquear.assert_not_called()
         self.proc.gh.comentar.assert_called_once()
+
+    def test_si_falla_el_tablero_conserva_la_pausa_y_el_paso(self):
+        self.proc.cola.desbloquear.side_effect = RuntimeError("Tablero no disponible")
+        fila = self.pausar()
+        self.assertEqual((fila["estado"], fila["paso"]), ("bloqueada", "ci"))
+        self.assertIn("CI en rojo", fila["causa"])
+        self.assertIn("Tablero no disponible", self.proc.gh.comentar.call_args.args[1])
 
     def test_senal_de_parada_conserva_la_pausa(self):
         C.STOP_PATH.touch()

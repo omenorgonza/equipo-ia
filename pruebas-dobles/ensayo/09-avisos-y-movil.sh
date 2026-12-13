@@ -578,6 +578,8 @@ assert registro_estado() == "bloqueada" and "CI en rojo" in (campos.get("Bloqueo
 d = diagnosticos()
 assert len(d) == 2 and "2.º intento · mismo fallo" in d[-1], d
 assert "Pendiente de desbloqueo de nivel 2" in d[-1], d[-1]
+with open("proyectos/demo/estado/movil.json", encoding="utf-8") as archivo:
+    assert json.load(archivo)["opciones"][f"issue-{n}"]["desbloqueo_nivel"] == 2
 invocacion = f"#{n}: invocando agente"
 assert invocacion in log_de("L2") and invocacion not in log_de("L3")
 assert sum(c.startswith("**⭐ Gestión automática**") for c in issue["comments"]) == 1, issue["comments"]

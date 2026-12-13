@@ -4548,7 +4548,7 @@ class Procesador:
         return D.diagnosticar(f["causa"] or "", f["issue"], f["causa"] or "", extra)["opciones"]
 
     def _orden_movil(self, con, f, orden: dict, opciones: list[dict], *, automatico: bool = False) -> tuple[str, bool]:
-        """Aplica una orden del dueño → (respuesta para la issue, ¿la tarea se ha reanudado?)."""
+        """Aplica una opción de pausa y devuelve la respuesta y si se reanudó la tarea."""
         n = f["issue"]
         activos = agentes_activos(self.cfg["agentes"])
         lista_agentes = ", ".join(f"`{a}`" for a in activos) or "ninguno"
@@ -4595,10 +4595,9 @@ class Procesador:
             return (f"{cab}\n\n✋ La opción {nombre_op} la tienes que hacer tú: {op['como']}\n\nCuando esté hecha, "
                     f"responde con otra opción o reanúdala desde el panel.", False)
         try:
+            desbloquear = self.cola.desbloquear if self.cola.nombre == "tablero" else None
             paso = reanudar_tarea(con, self.repo, n, desde=acc.get("desde") or None,
-                                 aceptar=acc.get("tipo") == "aceptar", automatico=automatico)
-            if self.cola.nombre == "tablero":
-                self.cola.desbloquear(n)
+                                 aceptar=acc.get("tipo") == "aceptar", automatico=automatico, desbloquear=desbloquear)
         except Exception as e:  # noqa: BLE001
             return (f"{cab}\n\n❌ No he podido aplicar la opción {nombre_op}: {publicable(_corto(str(e), 300))}", False)
         D.recordar(ESTADO, f"issue-{n}", None)  # si vuelve a pausarse, aunque sea por lo mismo, se avisa otra vez
@@ -7737,8 +7736,8 @@ def cmd_estado(_a) -> None:
 
 
 def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False,
-                   *, automatico: bool = False) -> str:
-    """Marca la tarea como pendiente y devuelve el último paso completado. Quien llama retira el bloqueo del tablero."""
+                   *, automatico: bool = False, desbloquear=None) -> str:
+    """Valida la reanudación, retira el bloqueo si se solicita y guarda el último paso completado."""
     f = obtener(con, repo, numero)
     if not f:
         raise ValueError(f"La issue #{numero} no está en el registro. Ponle la etiqueta ready para que se recoja.")
@@ -7766,7 +7765,11 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
             campos["tiempos"] = json.dumps(tiempos)
         if not f["pr_url"]:  # la PR aún no existe (antes_de_pr): no saltarse el push ni la PR
             campos["paso"] = min(f["paso"] or "reservada", "commit", key=PASOS.index)
+    if desbloquear and automatico:
+        desbloquear(numero)
     actualizar(con, repo, numero, **campos)
+    if desbloquear and not automatico:
+        desbloquear(numero)
     return campos.get("paso", f["paso"])
 
 
