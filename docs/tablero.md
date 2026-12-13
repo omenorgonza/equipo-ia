@@ -2,7 +2,7 @@
 
 [← Índice de la documentación](README.md)
 
-Cada proyecto tiene un GitHub Project privado («IA-Team · <proyecto>», o el [nombre del equipo](#nombre-del-tablero)
+Cada proyecto tiene un GitHub Project privado (`IA-Team · <proyecto>`, o el [nombre del equipo](#nombre-del-tablero)
 que hayas configurado) que hace de cola de trabajo.
 Comandos: `python3 equipo.py <proyecto> tablero ver|nueva|verificar|siguiente|rehacer|renombrar` (o
 `python3 tablero.py …` en una instalación de un solo proyecto).
@@ -171,7 +171,7 @@ El título del tablero es `<nombre_equipo> · <repo>`, por ejemplo «IA-Team · 
 configura en `equipo.json` (o en el `config.json` del proyecto); vacío o ausente vale «IA-Team» (ver
 [Nombre del equipo](guia-uso.md#nombre-del-equipo)).
 
-- **Nombre antiguo**: los tableros creados antes de #66 se llaman «Equipo IA · <repo>». Se siguen reconociendo:
+- **Nombre antiguo**: los tableros creados antes de #66 se llaman `Equipo IA · <repo>`. Se siguen reconociendo:
   `tablero crear` sin `--titulo` reutiliza el tablero con el título antiguo en vez de crear otro, y el resto de
   comandos trabajan con el número guardado en `config.json`, así que no hace falta renombrarlos.
 - **Renombrar**: para que el título refleje el nombre actual del equipo,

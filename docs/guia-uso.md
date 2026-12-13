@@ -483,7 +483,7 @@ servidor todavía, el despliegue es simulado. Más detalle en [Mantenimiento](ma
 
 El equipo se llama **IA-Team** (un guiño al Equipo A). El nombre sale de un solo sitio, la clave `nombre_equipo`,
 y se usa en el título del panel, en las notificaciones de Windows («IA-Team · #12 en pausa: …») y en el título del
-tablero («IA-Team · <repo>»).
+tablero (`IA-Team · <repo>`).
 
 ```json
 {
