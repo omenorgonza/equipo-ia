@@ -221,7 +221,7 @@ assert "escribió fuera de su worktree" in (f["causa"] or "") + tiempos, dict(f)
 PY
 
 # 2. Lecciones del coordinador durante la ejecución: no se restauran (lo demás del lab, sí)
-EQUIPO_IA_PROYECTO=demo python3 - <<'PY' && ok "vigía: las lecciones que escribe el coordinador en lecciones/ no se restauran; un archivo del lab sí" \
+EQUIPO_IA_PROYECTO=demo python3 - <<'PY' && ok "vigía: las lecciones que escribe el coordinador en estado/lecciones/ no se restauran; un archivo del lab sí" \
   || mal "vigía y lecciones"
 import sys
 from pathlib import Path
@@ -237,7 +237,7 @@ Path("README.md").write_bytes(readme + b"tocado\n"); Path("suelto-142.txt").writ
 tocadas, diff = v.revisar()
 assert sorted(t.split("/", 1)[1] for t in tocadas) == ["README.md", "suelto-142.txt"], tocadas
 assert Path("README.md").read_bytes() == readme and not Path("suelto-142.txt").exists()
-assert "Lección escrita durante la ejecución (#142)" in Path("lecciones/local.md").read_text(encoding="utf-8")
+assert "Lección escrita durante la ejecución (#142)" in Path("estado/lecciones/local.md").read_text(encoding="utf-8")
 assert (wt / "propio.txt").exists() and diff and diff.is_file()
 assert C.VigiaFuera(cfg, wt, "issue-0-ensayo").revisar() == ([], None)  # sin cambios: nada que hacer
 PY

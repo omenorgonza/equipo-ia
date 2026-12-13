@@ -45,8 +45,7 @@ sigue en borrador (proyectos con `--prueba ci`) hasta que la revisión la aprueb
   `reanudar N --aceptar-revision` acepta el código tal cual. Si las rondas se agotan **por segunda vez** en la misma
   tarea, el Bloqueo ya no ofrece «Reintentar con el agente», solo las tres opciones de
   [Revisión que converge](#revisión-que-converge-carreras-ronda-3-y-crecimiento-del-diff).
-- **Lecciones**: cada hallazgo bloqueante corregido (la ronda siguiente ya no marca ese archivo) se añade a
-  `lecciones/<autor>.md` y a su skill.
+- **Candidatas**: cada hallazgo bloqueante corregido deja una evidencia asociada al autor y a la issue.
 - La descripción de la PR lleva la sección «Revisión entre agentes» con rondas, revisores y resultado.
 
 ### Qué bloquea: solo fallos reales (`criterio`)
@@ -73,7 +72,7 @@ una vista del tablero que la API de Projects no expone). El coordinador lo compr
 - Las pruebas en rojo bloquean siempre.
 - La PR lo dice: el comentario de la ronda marca cada uno con «el revisor lo marcó bloqueante; cuenta como menor:
   _motivo_», y la sección «Revisión entre agentes» indica el criterio y cuántos se han rebajado. Los rebajados no
-  generan lecciones (el autor no tuvo que corregirlos).
+  generan candidatas (el autor no tuvo que corregirlos).
 
 `"criterio": "estricto"` acepta los bloqueantes del revisor sin exigir `como_reproducir` ni `relacion`, con las
 excepciones de compilación y estándares del proyecto. La tarjeta de flecos se activa con `"tarjeta_flecos": true`.
@@ -356,16 +355,29 @@ Ollama son proveedores distintos y sí pueden trabajar en paralelo.
 
 ## Lecciones y skills
 
-`lecciones/` es compartida por todos los proyectos: lo que aprende un agente sirve en todos. Cada agente tiene
-su archivo (`lecciones/<agente>.md`); sus reglas se inyectan en cada prompt del agente y generan la skill
-`.opencode/skills/equipo-lecciones-<agente>/SKILL.md`. Llegan por dos caminos:
+Una **lección** es una regla general revisada por una persona. Cada prompt de autor o revisión incluye
+las reglas más recientes del autor hasta `lecciones.max_inyectadas` (10 por defecto, 0 para omitirlas).
+`diagnostico` muestra el total de lecciones, el tamaño del bloque que se inyecta y el exceso sobre el tope.
+Al promover o limpiar se regenera la skill de OpenCode con el mismo límite de la configuración usada.
 
-- **Hallazgos de la revisión entre agentes** corregidos por el autor (automático, ver arriba).
-- **Fallos del agente local por calidad** (no escribe, se sale del alcance, pruebas rojas): se anota un borrador
-  en `estado/lecciones-pendientes.md`. Convierte el aprendizaje en regla:
+Una **candidata** conserva el texto de un hallazgo corregido y su issue en `estado/lecciones/candidatas.db`.
+Cuando el mismo detalle normalizado, sin la ruta inicial, aparece para un agente en tres issues distintas,
+figura como **propuesta**. Las candidatas y propuestas quedan fuera de los prompts y de las skills.
+Los fallos de calidad del agente local también dejan notas en `estado/lecciones-pendientes.md` del proyecto
+que pueden servir para redactar una regla.
 
-```powershell
-python coordinador.py leccion local "Antes de terminar, comprueba que el archivo pedido existe en la ruta exacta" --issue 12
+```bash
+python3 equipo.py <proyecto> leccion candidatas claude
+python3 equipo.py <proyecto> leccion promover claude "Comprueba la persistencia antes de confirmar un cambio" --issue 256
+python3 equipo.py <proyecto> leccion limpiar claude
 ```
 
-En la v4: `python3 equipo.py <proyecto> leccion local "…" --issue 12`.
+En una instalación de un solo proyecto, usa `python3 coordinador.py leccion …`. La forma
+`leccion AGENTE "REGLA"` sigue disponible para promoción manual.
+
+`limpiar` guarda una copia `.md.bak` con el contenido original en `estado/lecciones/`, archiva como
+candidatas las viñetas que empiezan por una ruta de archivo y conserva las reglas generales en
+`estado/lecciones/<agente>.md`. Si había una copia antigua en `lecciones/`, repone la versión del índice
+de Git o retira el archivo antiguo si Git no lo seguía. Las reglas locales son compartidas por los proyectos
+del laboratorio y se guardan en la carpeta ignorada `estado/`. Hasta tener un archivo local para un agente,
+se leen las lecciones versionadas de `lecciones/<agente>.md`.

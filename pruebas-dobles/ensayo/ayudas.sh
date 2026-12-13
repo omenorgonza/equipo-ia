@@ -32,9 +32,10 @@ pr = prs[0] if prs else {}
 com = pr.get("comments", [])
 tablero = [p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"]][0]
 campos = [it["fields"] for it in tablero["items"].values() if it.get("issue") == clave][0]
-def lecciones(agente):
-    p = f"lecciones/{agente}.md"
-    return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+def candidatas(agente):
+    from pathlib import Path
+    from iateam.lecciones import candidatas as leer_candidatas
+    return "\n".join(texto for texto, _, _ in leer_candidatas(Path.cwd(), agente))
 # Tarjetas de flecos de la tarea (#53) y sus campos en el tablero.
 flecos = [i for i in s["issues"].values() if i["repo"] == "oscar/demo-app" and i["title"].startswith(f"Flecos de #{n}:")]
 def campos_de(i):

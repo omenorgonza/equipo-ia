@@ -11,7 +11,7 @@ assert campos["Estado"] == "Testing / Review", campos
 assert len(com) == 2 and "aprobada" in com[0] and f"cuenta como menor: {C.REBAJA_CARRERA}" in com[0], com
 assert "entre la lectura y la escritura" in com[0] and "Cómo reproducirlo" in com[0], com[0]
 assert "CARRERAS" in prompt_revision(1)
-assert "(carrera" not in lecciones("local"), "lección de un hallazgo rebajado"
+assert "(carrera" not in candidatas("local"), "candidata de un hallazgo rebajado"
 PY
 
 N=$(nueva_rev rev-ronda3 claude ronda3 ci)
@@ -99,7 +99,7 @@ from revlib import *
 assert campos["Estado"] == "Testing / Review", campos
 assert len(com) == 2 and "1 bloqueante(s)" in com[0] and "cuenta como menor" not in com[0] and "aprobada" in com[1], com
 assert "como_reproducir" not in prompt_revision(1) and "deja sin\nprobar lo que la tarea exige" in prompt_revision(1)
-assert "(sinrepro, ronda 1)" in lecciones("local") and not flecos, flecos
+assert "(sinrepro, ronda 1)" in candidatas("local") and not flecos, flecos
 assert "Criterio de revisión: estricto" in pr["body"], pr["body"]
 PY
 criterio_demo - -
