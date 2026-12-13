@@ -57,3 +57,40 @@ def marcar_nivel(gh, parsear, numero: int, datos: dict, cuerpo: str, pr: int) ->
     log(f"#{numero}: PR #{pr} con «{ETIQUETA_COMPLETO}» ("
         + ("tarjeta suelta" if not datos.get("madre") else f"última subtarea de #{datos['madre']}") + ")")
     return True
+
+
+# --- La CI de la PR (#259) ---------------------------------------------------------------------------------------
+# Con `ensayo:completo` la PR lanza dos ejecuciones (`opened` y `labeled`) y la concurrencia cancela la primera: sus
+# checks siguen en el rollup. Por cada check requerido cuenta solo el de la ejecución más nueva no cancelada.
+VERDES = ("SUCCESS", "NEUTRAL", "SKIPPED")
+_RE_RUN = re.compile(r"/actions/runs/(\d+)")
+
+
+def _orden(c: dict) -> tuple:
+    """Más nueva = id de ejecución mayor (GitHub los da crecientes); a igual id, la que empezó después."""
+    m = _RE_RUN.search(c.get("detailsUrl") or c.get("targetUrl") or "")
+    return int(m.group(1)) if m else 0, c.get("startedAt") or c.get("createdAt") or ""
+
+
+def checks_vigentes(rollup: list | None, requeridos, cancelada=lambda c: False) -> dict:
+    """statusCheckRollup → {nombre: (terminado, estado, url)} de los checks requeridos vigentes."""
+    elegidos: dict[str, dict] = {}
+    for c in rollup or []:
+        nombre = c.get("name") or c.get("context")
+        if nombre in requeridos and not cancelada(c) and \
+                (nombre not in elegidos or _orden(c) >= _orden(elegidos[nombre])):
+            elegidos[nombre] = c
+    res = {}
+    for nombre, c in elegidos.items():
+        estado = (c.get("conclusion") or c.get("state") or "").upper()
+        terminado = (c.get("status") or "COMPLETED").upper() == "COMPLETED" and \
+            estado not in ("", "PENDING", "EXPECTED", "CANCELLED")
+        res[nombre] = (terminado, estado, c.get("detailsUrl") or c.get("targetUrl") or "")
+    return res
+
+
+def estado_ci(checks: dict, requeridos) -> str:
+    """«pendiente» (falta algún requerido o sigue en curso), «verde» o «rojo»."""
+    if not set(requeridos) <= set(checks) or not all(t for t, _, _ in checks.values()):
+        return "pendiente"
+    return "verde" if all(e in VERDES for _, e, _ in checks.values()) else "rojo"

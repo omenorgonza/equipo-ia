@@ -103,9 +103,11 @@ jobs:
           retention-days: 7
   # Juez final (el check «ensayos» de siempre). Completo: todos los grupos en verde y la suma de sus OK. Rápido: los
   # grupos lanzados en verde (sin mínimo de OK, porque solo corre una parte).
+  # #259: `!cancelled()` y no `always()`: corre (y falla) si falla un grupo, pero en una ejecución cancelada (la
+  # sustituye otra más nueva) se salta en vez de salir en rojo.
   ensayos:
     needs: [seleccion, grupos]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

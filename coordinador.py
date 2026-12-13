@@ -5617,19 +5617,15 @@ class Procesador:
             if valido and remoto != head and avisado != remoto:
                 avisado = remoto
                 log(f"#{numero}: la rama de la PR tiene commits nuevos ({remoto[:10]}); cuenta la CI de ese commit")
-            if valido:
-                for c in datos.get("statusCheckRollup") or []:
-                    nombre = c.get("name") or c.get("context")
-                    if nombre in requeridos and not CI.de_ejecucion_cancelada(self.gh, self.repo, c):
-                        estado = (c.get("conclusion") or c.get("state") or "").upper()
-                        terminado = (c.get("status") or "COMPLETED").upper() == "COMPLETED" and estado not in ("", "PENDING", "EXPECTED")
-                        checks[nombre] = (terminado, estado, c.get("detailsUrl") or c.get("targetUrl") or "")
+            if valido:  # #259: de cada check, solo la ejecución más nueva no cancelada
+                checks = NV.checks_vigentes(datos.get("statusCheckRollup"), requeridos,
+                                            lambda c: CI.de_ejecucion_cancelada(self.gh, self.repo, c))
             consultas += 1
             progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · "
                                + (", ".join(f"{n}={v[1] or 'en curso'}" for n, v in sorted(checks.items()))
                                   or "checks aún sin resultados"))
-            if requeridos <= set(checks) and all(t for t, _, _ in checks.values()):
-                rojos = {n: v for n, v in checks.items() if v[1] not in ("SUCCESS", "NEUTRAL", "SKIPPED")}
+            if NV.estado_ci(checks, requeridos) != "pendiente":
+                rojos = {n: v for n, v in checks.items() if v[1] not in NV.VERDES}
                 if not rojos:  # sigue en borrador hasta que la revisión entre agentes la apruebe
                     tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
                     tiempos.pop("ci_fallo", None)
