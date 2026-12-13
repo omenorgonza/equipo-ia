@@ -64,10 +64,16 @@ class Extractos(unittest.TestCase):
         log = ["ensayos\tComprobar\tcoordinador.py: 7961 líneas, supera el tope de 7902 por 59."]
         log += [f"ensayos\tPost\tlimpieza {i}" for i in range(60)]
         log += [f"ensayo (grupo 3)\tEnsayo\tlínea {i}" for i in range(100)]
-        texto = DS.extracto_ci("\n".join(log), "ensayos")
+        texto = DS.extracto_ci("\n".join(log))  # el check rojo puede llamarse distinto que el job final
         self.assertIn("supera el tope de 7902", texto)
         self.assertIn("línea 99", texto)
         self.assertNotIn("línea 10\n", texto)
+
+    def test_agotar_las_rondas_otra_vez_es_el_mismo_fallo(self):
+        import diagnosticos as D
+        r1, r2 = (D.diagnosticar(f"Revisión entre agentes: 3 rondas agotadas{v} con 1 hallazgo(s)", 5, "", cfg={})
+                  for v in ("", " por 2.ª vez"))
+        self.assertEqual(D.firma_fallo(r1), D.firma_fallo(r2))  # la recomendada no sirvió: pasa al nivel 2
 
     def test_resultado_de_la_salida(self):
         r = salida("Hecho.\nRESULTADO: demostrado\nEXPLICACIÓN: py_compile pasa sin errores")
@@ -134,9 +140,37 @@ class Niveles(unittest.TestCase):
     def test_cambios_fuera_de_los_permitidos_se_deshacen_y_nivel_3(self):
         self.cambiados = ["src/a.py", "coordinador.py"]
         self.assertEqual(self.lanzar(), "nivel_3")
-        self.p.git.run.assert_any_call("checkout", "--", ".", cwd=self.wt, comprobar=False)
+        self.p.git.run.assert_any_call("reset", "-q", "--hard", "HEAD", cwd=self.wt, comprobar=False)
         self.C.reanudar_tarea.assert_not_called()
         self.assertIn("fuera de los permitidos", self.comentarios()[-1])
+
+    def test_lo_preparado_o_confirmado_fuera_de_permiso_tambien_se_deshace(self):
+        def git(*a, cwd, comprobar=True):
+            return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=comprobar).stdout
+        git("init", "-q", cwd=self.wt)
+        for ruta in ("src/a.py", "otro.py"):
+            (self.wt / ruta).parent.mkdir(exist_ok=True)
+            (self.wt / ruta).write_text("x\n")
+        git("add", "-A", cwd=self.wt)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base", cwd=self.wt)
+        base = git("rev-parse", "HEAD", cwd=self.wt)
+
+        def sesion(*a, **k):  # el agente prepara un cambio prohibido y confirma otro
+            (self.wt / "otro.py").write_text("prohibido\n")
+            git("add", "otro.py", cwd=self.wt)
+            (self.wt / "nuevo.py").write_text("y\n")
+            git("add", "nuevo.py", cwd=self.wt)
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suyo", cwd=self.wt)
+            (self.wt / "otro.py").write_text("prohibido 2\n")
+            git("add", "otro.py", cwd=self.wt)
+            return self.respuesta, {}
+        self.p.git.run = git
+        self.p.cambios = lambda wt, c: [x for x in git("diff", "--name-only", c, cwd=wt).split() if x]
+        self.C.invocar_agente.side_effect = sesion
+        self.assertEqual(self.lanzar(), "nivel_3")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.wt), base)
+        self.assertEqual(git("status", "--porcelain", cwd=self.wt), "")
+        self.assertEqual((self.wt / "otro.py").read_text(), "x\n")
 
     def test_no_puede_avisa_de_error_no_controlado(self):
         self.cambiados = []
@@ -174,6 +208,15 @@ class Niveles(unittest.TestCase):
         self.sin = {"claude"}
         self.assertEqual(DS.reintentar_esperas(self.p, self.C, None), [7])
         self.assertEqual(self.C.invocar_agente.call_args.args[1], "codex")
+        self.assertIn("log", self.C.invocar_agente.call_args.args[3])  # la evidencia no se pierde en la espera
+
+    def test_la_espera_conserva_la_evidencia(self):
+        self.sin = {"claude", "codex", "local-plus"}
+        DS.nivel_2(self.p, self.C, None, self.fila, self.diag, "CI en rojo", "supera el tope de 7902")
+        self.assertEqual(DS.leer(self.C.ESTADO)["issue-7"]["espera"]["evidencia"], "supera el tope de 7902")
+        self.sin = set()
+        DS.reintentar_esperas(self.p, self.C, None)
+        self.assertIn("supera el tope de 7902", self.C.invocar_agente.call_args.args[3])
 
     def test_sin_agentes_pasa_al_nivel_3(self):
         self.p.cfg["agentes"] = {"local": {"proveedor": "ollama"}}

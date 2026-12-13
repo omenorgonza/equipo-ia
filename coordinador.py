@@ -5686,7 +5686,7 @@ class Procesador:
             m = re.search(r"/actions/runs/(\d+)", url)
             r = m and ejecutar(self.cfg["gh_bin"] + ["run", "view", m.group(1), "--repo", self.repo, "--log-failed"],
                                cwd=LAB, timeout=120)
-            texto = DS.extracto_ci(r.stdout or r.stderr, nombre) if r else ""  # #134: con el error del job final
+            texto = DS.extracto_ci(r.stdout or r.stderr) if r else ""  # #134: con el error del job final
             partes.append(f"== {nombre}: {estado} {url}\n{texto}")
         return "\n".join(partes)
 

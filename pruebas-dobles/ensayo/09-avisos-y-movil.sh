@@ -643,32 +643,18 @@ assert len(sesiones_desatascador()) == 1, sesiones_desatascador()
 n3 = [c for c in issue["comments"] if c.startswith(DS.CABECERA_N3)]
 assert len(n3) == 1 and "@oscar" in n3[0] and "no sé qué falla aquí" in n3[0], issue["comments"]
 PY
-# (b) revisor con un «SyntaxError» falso: rondas agotadas; el desatascador compila el archivo, lo demuestra y se
-# acepta la revisión. Sin gestión automática la pausa llega tal cual y el nivel 2 se lanza desde Python.
+# (b) revisor con un «SyntaxError» falso: rondas agotadas; el nivel 1 aplica la recomendada (otra vuelta con el
+# agente), se agotan otra vez (mismo fallo) y el coordinador escala solo al desatascador, que lo demuestra
 ci_demo success
-autonomo_242 false
 NSF=$(nueva_242 des-sint des_sint local "[SINTAXIS_FALSO:src/des_sint.py]")
-python3 equipo.py demo una-vez > "$S.des-sint1.log" 2>&1 || true
-NR="$NSF" python3 - > "$S.des-sint2.log" 2>&1 <<'PY' || cat "$S.des-sint1.log" "$S.des-sint2.log"
-import os, sys
-sys.argv = ["coordinador.py"]
-os.environ["EQUIPO_IA_PROYECTO"] = "demo"
-import coordinador as C
-import diagnosticos as D
-import iateam.desatascador as DS
-cfg = C.cargar_config(); n = int(os.environ["NR"])
-p, con = C.Procesador(cfg), C.db()
-f = C.obtener(con, cfg["repo"], n)
-assert f["estado"] == "bloqueada" and "rondas agotadas" in f["causa"], dict(f)
-diag = D.diagnosticar(f["causa"], n, "")
-diag["intento"] = {"firma": D.firma_fallo(diag)}
-print(DS.nivel_2(p, C, con, f, diag, f["causa"], ""))
-PY
-python3 equipo.py demo una-vez > "$S.des-sint3.log" 2>&1 || true
-L2="$S.des-sint2.log" comprobar_rev "$NSF" "nivel 2: el desatascador demuestra que el SyntaxError es falso y se acepta la revisión" <<'PY' || cat "$S".des-sint*.log
+for i in 1 2 3 4; do python3 equipo.py demo una-vez > "$S.des-sint$i.log" 2>&1 || true; done
+cat "$S".des-sint[1-4].log > "$S.des-sint.log"
+L2="$S.des-sint.log" comprobar_rev "$NSF" "nivel 2: tras fallar la recomendada, el desatascador demuestra que el SyntaxError es falso y se acepta la revisión" <<'PY' || cat "$S.des-sint.log"
 from revlib import *
 import iateam.desatascador as DS
-assert log_de("L2").strip().splitlines()[-1] == "demostrado", log_de("L2")
+assert "Gestión automática" in "\n".join(issue["comments"]), issue["comments"]   # nivel 1: otra vuelta
+assert "rondas agotadas por 2.ª vez" in log_de("L2"), log_de("L2")
+assert "desatascador: sesión con 'claude'" in log_de("L2") and "desatascador: demostrado" in log_de("L2")
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
 d = [c for c in issue["comments"] if c.startswith(DS.CABECERA)]
 assert len(d) == 1 and "acepta la revisión" in d[0] and "src/des_sint.py compila" in d[0], issue["comments"]

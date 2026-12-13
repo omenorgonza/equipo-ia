@@ -50,19 +50,16 @@ def elegir_motor(cfg: dict, sin_cuota, kb: float | None, max_kb) -> tuple[str | 
     return None, "esperar" if espera else "nadie"
 
 
-def extracto_ci(texto: str, final: str = "ensayos", por_job: int = 40) -> str:
-    """Extracto de `--log-failed`: el final de cada job y siempre las líneas de error del job final (#134)."""
+def extracto_ci(texto: str, por_job: int = 40) -> str:
+    """Extracto de `--log-failed`: el final de cada job y, antes, sus líneas de error (#134: el del job final)."""
     jobs: dict[str, list[str]] = {}
     for linea in (texto or "").splitlines():
         job = linea.split("\t", 1)[0] if "\t" in linea else ""
         jobs.setdefault(job, []).append(linea)
     partes = []
     for job, lineas in jobs.items():
-        cola = lineas[-por_job:]
-        if job == final or job.startswith(final + " "):
-            errores = [x for x in lineas[:-por_job] if _RE_ERROR.search(x)][-20:]
-            cola = errores + (["…"] if errores else []) + cola
-        partes.append("\n".join(cola))
+        errores = [x for x in lineas[:-por_job] if _RE_ERROR.search(x)][-20:]
+        partes.append("\n".join(errores + (["…"] if errores else []) + lineas[-por_job:]))
     return "\n".join(partes)
 
 
@@ -138,13 +135,15 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
                                  C.max_kb_agente)
     if motor is None:
         if porque == "esperar":
-            anotar(estado, n, espera={"firma": firma, "causa": causa, "caso": diag.get("caso")})
+            anotar(estado, n, espera={"firma": firma, "causa": causa, "caso": diag.get("caso"),
+                                      "evidencia": (evidencia or "")[-6000:]})  # para el reintento
             log(f"#{n}: desatascador: ningún motor con cuota; espero a que vuelva alguno")
             return "esperar"
         return nivel_3(p, C, n, firma, "no hay ningún agente desatascador activo (claude, codex ni local-plus)")
     anotar(estado, n, firmas=[*(previo.get("firmas") or []), firma], sesiones=(previo.get("sesiones") or 0) + 1,
            espera=None)
     log(f"#{n}: desatascador: sesión con '{motor}' (nivel 2)")
+    antes = p.git.run("rev-parse", "HEAD", cwd=wt, comprobar=False).strip() or "HEAD"  # por si hace commits
     try:
         r, _ = C.invocar_agente(dict(p.cfg, timeout_agente_s=min(p.cfg.get("timeout_agente_s") or lim["timeout_s"],
                                                                   lim["timeout_s"])),
@@ -155,16 +154,16 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
     que, explicacion = resultado(r.stdout or "")
     if r.returncode != 0 or getattr(r, "timeout", False):
         que = None
-    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos)
+    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos, antes)
 
 
-def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict) -> str:
+def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict, antes: str = "HEAD") -> str:
     """Comprueba los permisos de lo que hizo la sesión y reanuda la tarea (o pasa al nivel 3)."""
     n = f["issue"]
-    cambiados = [c for c in p.cambios(wt, "HEAD") if "__pycache__/" not in c]  # restos de compilar al comprobar
+    cambiados = [c for c in p.cambios(wt, antes) if "__pycache__/" not in c]  # restos de compilar al comprobar
     fuera = [c for c in cambiados if not any(fnmatch.fnmatchcase(c, pat) for pat in datos["archivos"])]
     if fuera or (cambiados and que != "arreglado"):
-        p.git.run("checkout", "--", ".", cwd=wt, comprobar=False)
+        p.git.run("reset", "-q", "--hard", antes, cwd=wt, comprobar=False)  # índice, árbol y commits suyos
         p.git.run("clean", "-fdq", cwd=wt, comprobar=False)
         motivo = (f"`{motor}` tocó archivos fuera de los permitidos ({', '.join(fuera[:5])}); deshecho" if fuera
                   else f"`{motor}` cambió archivos sin dar el fallo por arreglado; deshecho")
@@ -172,7 +171,8 @@ def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos:
     acc = None
     if que == "arreglado" and cambiados:
         p.git.run("add", "-A", cwd=wt)
-        p.git.run("commit", "-m", f"Issue #{n}: desatascador ({motor})\n\nAgente-IA: {motor}", cwd=wt)
+        p.git.run("commit", "-m", f"Issue #{n}: desatascador ({motor})\n\nAgente-IA: {motor}", cwd=wt,
+                  comprobar=False)  # nada que confirmar si el commit lo hizo él
         acc = {"desde": "ci" if diag.get("caso") == "ci-rojo" else None, "aceptar": False}
     elif que == "demostrado" and any((o.get("accion") or {}).get("tipo") == "aceptar" for o in diag["opciones"]):
         acc = {"desde": None, "aceptar": True}
@@ -227,9 +227,10 @@ def reintentar_esperas(p, C, con) -> list[int]:
             if esp and clave.startswith("issue-"):  # ya no está en esa pausa: la espera caduca
                 anotar(C.ESTADO, int(clave.split("-")[1]), espera=None)
             continue
-        diag = C.D.diagnosticar(esp.get("causa") or "", f["issue"], "")
+        ev = esp.get("evidencia") or ""
+        diag = C.D.diagnosticar(esp.get("causa") or "", f["issue"], ev)
         diag["intento"] = {"firma": esp.get("firma")}
         diag["opciones"] = C.D.leer_opciones(C.ESTADO, f["issue"]) or diag["opciones"]
-        if nivel_2(p, C, con, f, diag, esp.get("causa") or "", "") != "esperar":
+        if nivel_2(p, C, con, f, diag, esp.get("causa") or "", ev) != "esperar":
             hechas.append(f["issue"])
     return hechas

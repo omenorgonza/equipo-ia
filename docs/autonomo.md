@@ -49,7 +49,8 @@ agente», retira el bloqueo y deja la tarea pendiente para el próximo ciclo. La
 
 Si la ejecución siguiente vuelve a fallar con la misma firma, la tarea sigue en pausa. El aviso y el registro de
 opciones marcan el caso como pendiente de desbloqueo de nivel 2. El nivel 1 consulta el interruptor y la señal de
-parada antes de actuar. Con la gestión apagada se mantiene el flujo habitual de respuesta desde la issue o el panel.
+parada antes de actuar. Agotar las rondas de revisión «por 2.ª vez» tras la otra vuelta recomendada cuenta
+como el mismo fallo. Con la gestión apagada se mantiene el flujo habitual de respuesta desde la issue o el panel.
 
 ## Desatascador (nivel 2) y error no controlado (nivel 3)
 
@@ -66,14 +67,15 @@ archivos permitidos. Es lo que antes se hacía a mano (#134, #187, #201, #223). 
 
 Motor: `claude`; sin cuota, `codex`; sin ninguno de los dos, `local-plus` si le caben los archivos
 (`max_kb_archivos`). Si todos están sin cuota, espera y lo reintenta al empezar cada ciclo. Si no hay ninguno
-activo, pasa al nivel 3.
+activo, pasa al nivel 3. Mientras espera, guarda la evidencia del fallo para el reintento.
 
 Límites y permisos:
 
 - una sola sesión por firma de fallo: si vuelve el mismo fallo, no se lanza otra sesión;
 - como mucho `max_sesiones` por tarea;
 - cada sesión dura como mucho `timeout_s`;
-- lo que toque fuera de los archivos permitidos se deshace y pasa al nivel 3;
+- lo que toque fuera de los archivos permitidos se deshace (también lo preparado con `git add` o confirmado:
+  `git reset --hard` al commit previo a la sesión) y pasa al nivel 3;
 - antes de lanzar la sesión se mira «Parar ya».
 
 ```json
@@ -83,7 +85,8 @@ Límites y permisos:
 En el **nivel 3** se publica en la issue «🚨 Error no controlado», con mención a Óscar y el motivo, y se envía la
 notificación de Windows, una vez por firma. La tarea sigue en pausa con sus opciones.
 
-El extracto del log de la CI conserva el final de cada job y, siempre, las líneas de error del job final (#134).
+El extracto del log de la CI conserva el final de cada job y, delante, sus líneas de error anteriores; también las del
+job final aunque se llame distinto del check en rojo (#134).
 
 El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas están en `pruebas/test_autonomo.py`
 y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6. Las pausas y los
