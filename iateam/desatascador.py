@@ -204,9 +204,8 @@ def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos:
         return nivel_3(p, C, n, firma, motivo)
     acc = None
     if que == "arreglado" and cambiados:
-        p.git.run("reset", "-q", "--soft", antes, cwd=wt, comprobar=False)  # sus commits vuelven al índice
-        if basura:
-            p.git.run("reset", "-q", antes, "--", *basura, cwd=wt, comprobar=False)
+        # Índice = `antes`: solo entra lo comprobado (ni basura ni cambios prohibidos que dejara preparados)
+        p.git.run("reset", "-q", antes, cwd=wt, comprobar=False)
         p.git.run("add", "-A", "--", *cambiados, cwd=wt)
         p.git.run("commit", "-m", f"Issue #{n}: desatascador ({motor})\n\nAgente-IA: {motor}", cwd=wt,
                   comprobar=False)
