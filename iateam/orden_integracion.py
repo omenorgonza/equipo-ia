@@ -37,7 +37,17 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
             if k in abiertas:
                 anteriores.add(k)
 
-    precedencias = {k: requisitos.copy() for k, requisitos in deps.items()}
+    fases, alcanzables = [], set()
+    for conflicto in (False, True):
+        pendientes = {k for k in candidatas if prs[k]["conflicto"] == conflicto}
+        fase = set()
+        while listas := {k for k in pendientes if deps[k] <= alcanzables}:
+            fase.update(listas)
+            alcanzables.update(listas)
+            pendientes.difference_update(listas)
+        fases.append(fase)
+
+    precedencias = {k: deps[k].copy() for k in alcanzables}
 
     def llega(origen, destino):
         por_ver, vistos = [origen], set()
@@ -52,7 +62,7 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
 
     edad = lambda k: (candidatas[k].get("creada") or "", k)  # noqa: E731
     solapes = {}
-    for mayor, menor in combinations(sorted(candidatas, key=edad), 2):
+    for mayor, menor in combinations(sorted(alcanzables, key=edad), 2):
         if mayor[0] != menor[0]:
             continue
         comunes = T.archivos_compartidos(prs[mayor]["archivos"], prs[menor]["archivos"])
@@ -62,11 +72,11 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
                 precedencias[menor].add(mayor)
 
     orden, hechas = [], set()
-    for conflicto in (False, True):
-        fase = {k for k in candidatas if prs[k]["conflicto"] == conflicto}
-        while listas := [k for k in fase if deps[k] <= hechas]:
-            preferidas = [k for k in listas if precedencias[k] <= hechas]
-            k = min(preferidas or listas, key=lambda x: (T.rango_prioridad(candidatas[x].get("prioridad")), edad(x)))
+    for fase in fases:
+        while fase:
+            listas = (k for k in fase if precedencias[k] <= hechas)
+            k = min(listas, key=lambda x: (T.rango_prioridad(candidatas[x].get("prioridad")), edad(x)))
+            conflicto = prs[k]["conflicto"]
             notas = [
                 f"comparte {', '.join(comunes)} con #{anterior['numero']}"
                 for anterior in orden if (comunes := solapes.get(frozenset((clave(anterior), k))))

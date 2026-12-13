@@ -53,6 +53,11 @@ class TestOrdenIntegracion(unittest.TestCase):
         items = [tarjeta(1, prioridad="P3"), tarjeta(2, prioridad="P1"), tarjeta(3, prioridad="P1")]
         self.assertEqual(self.numeros(items, pr(1), pr(2), pr(3)), [2, 3, 1])
 
+    def test_solape_con_pr_bloqueada_no_desplaza_una_pr_lista(self):
+        items = [tarjeta(1, "### Dependencias\n#4"), tarjeta(2, prioridad="P0"), tarjeta(3), tarjeta(4)]
+        prs = [pr(1, archivos=["a.py"]), pr(2, archivos=["a.py"]), pr(3), pr(4, ci="rojo")]
+        self.assertEqual(self.numeros(items, *prs), [2, 3])
+
     def test_ciclo_de_dependencias_no_aparece_en_el_orden(self):
         items = [tarjeta(1, "### Dependencias\n#2"), tarjeta(2, "### Dependencias\n#1"), tarjeta(3)]
         self.assertEqual(self.numeros(items, pr(1), pr(2), pr(3)), [3])
