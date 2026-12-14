@@ -601,6 +601,26 @@ json.dump(c, open(ruta, "w"), indent=2)
 PY
 }
 autonomo_242 true
+cat > "$S.gh-prevencion.py" <<'PYGH'
+import os
+import runpy
+import sys
+
+doble, *args = sys.argv[1:]
+if os.environ.get("ENSAYO_CI_TAMANO") and args[:2] == ["run", "view"] and "--log-failed" in args:
+    print("tests\tTamaño\tsrc/des_tam.py: 31 líneas, supera el tope de 5 por 26.")
+else:
+    sys.argv = [doble, *args]
+    runpy.run_path(doble, run_name="__main__")
+PYGH
+GH_PREVENCION="$S.gh-prevencion.py" DOBLE_GH="$S/lab/pruebas-dobles/fake_gh.py" python3 - <<'PYGH'
+import json, os
+
+ruta = "proyectos/demo/config.json"
+cfg = json.load(open(ruta))
+cfg["gh_bin"] = ["python3", os.environ["GH_PREVENCION"], os.environ["DOBLE_GH"]]
+json.dump(cfg, open(ruta, "w"), indent=2)
+PYGH
 cat >> "$S.revlib/revlib.py" <<'PY'
 def sesiones_desatascador():  # sesiones del desatascador simulado en esta issue
     return [x for x in map(json.loads, open(os.environ["DESATASCADOR_LOG"], encoding="utf-8")) if x["issue"] == n]
@@ -618,7 +638,7 @@ nueva_242() {  # nueva_242 <nombre> <módulo .py> <agente> <marcas> → número 
 # el desatascador compacta, se confirma su cambio y la tarea vuelve a la CI, que pasa
 ci_demo failure
 NTAM=$(nueva_242 des-tam des_tam claude "[INFLA:src/des_tam.py] [DESATASCA:compactar=src/des_tam.py:5]")
-for i in 1 2 3 4; do python3 equipo.py demo una-vez > "$S.des-tam$i.log" 2>&1 || true; done
+for i in 1 2 3 4; do ENSAYO_CI_TAMANO=1 python3 equipo.py demo una-vez > "$S.des-tam$i.log" 2>&1 || true; done
 L2="$S.des-tam2.log" comprobar_rev "$NTAM" "nivel 2: el desatascador compacta el archivo de la CI roja de tamaño, vuelve a la CI y pasa" <<'PY' || cat "$S".des-tam*.log
 from revlib import *
 import iateam.desatascador as DS
@@ -630,6 +650,14 @@ assert "Pendiente de desbloqueo de nivel 2" in diagnosticos()[-1], diagnosticos(
 assert en_rama_de("claude", "src/des_tam.py") == "hola\n", en_rama_de("claude", "src/des_tam.py")
 assert "desatascador: sesión con 'claude'" in log_de("L2"), log_de("L2")
 assert not [c for c in issue["comments"] if c.startswith(DS.CABECERA_N3)], issue["comments"]
+prevenciones = [i for i in s["issues"].values() if i["repo"] == "oscar/demo-app"
+               and i["title"].startswith(f"Prevención de #{n}:")]
+assert len(prevenciones) == 1, prevenciones
+prevencion = prevenciones[0]
+assert "origen:auto" in prevencion["labels"] and campos_de(prevencion)[0]["Estado"] == "Planning", prevencion
+from pathlib import Path
+lecciones = Path("estado/lecciones/claude.md").read_text(encoding="utf-8")
+assert any("topes de tamaño" in linea and f"(aprendida en #{n})" in linea for linea in lecciones.splitlines()), lecciones
 PY
 # (c) el desatascador no lo consigue: aviso de «error no controlado» con mención, una sola vez y sin otra sesión
 ci_demo failure

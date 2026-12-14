@@ -68,6 +68,17 @@ class DesbloqueoAutomatico(unittest.TestCase):
         movil = json.loads((self.ruta / C.D.MOVIL).read_text())
         self.assertEqual(movil["opciones"]["issue-1"]["desbloqueo_nivel"], 2)
 
+    def test_un_desatasco_registra_la_prevencion_desde_el_bloqueo(self):
+        evidencia = "a.py: 801 líneas, supera el tope de 800"
+        self.pausar(evidencia=evidencia)
+        self.proc.gh.issue.return_value = {"labels": []}
+        self.proc.gh.run.return_value = '{"id":"N10"}'
+        self.proc.gh.crear_issue.return_value = 10
+        with patch.object(C.DS, "nivel_2", return_value="arreglado"), patch.object(C, "anadir_leccion") as leccion:
+            self.pausar(evidencia=evidencia)
+        self.proc.gh.crear_issue.assert_called_once()
+        self.assertEqual(leccion.call_args.args[::2], ("local", 1))
+
     def test_firma_distinta_puede_reintentarse(self):
         self.assertEqual(self.pausar()["estado"], "pendiente")
         self.assertEqual(self.pausar(evidencia="AssertionError: 7 != 9")["estado"], "pendiente")
@@ -98,6 +109,90 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.assertIsNone(A.opcion_pausa(diag))
         diag["opciones"][1]["accion"]["tipo"] = "aceptar"
         self.assertEqual(A.opcion_pausa(diag), 2)
+
+
+
+class Prevencion(unittest.TestCase):
+    def setUp(self):
+        self.ruta = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(C, LAB=self.ruta, ESTADO=self.ruta / "estado"))
+        C.ESTADO.mkdir()
+        self.p = Mock(repo=R, cfg={"agentes": AGENTES})
+        self.p.cola.nombre = "tablero"
+        self.p.gh.issue.return_value = {"labels": [{"name": "agent:claude"}]}
+        self.p.gh.crear_issue.return_value = 10
+        self.p.gh.run.return_value = '{"id":"N10"}'
+        self.p.cola.t.anadir.return_value = "I10"
+
+    def registrar(self, firma="abc", numero=1, resultado="arreglado", evidencia=""):
+        A.prevenir_atasco(self.p, C, {"issue": numero, "agente": "local"}, firma,
+                          "CI en rojo: pruebas=FAILURE", evidencia, resultado)
+
+    def test_crea_en_planning_y_la_misma_firma_solo_comenta(self):
+        self.registrar()
+        titulo, etiqueta, cuerpo = self.p.gh.crear_issue.call_args.args
+        self.assertIn("Prevención de #1", titulo)
+        self.assertEqual(etiqueta, "origen:auto")
+        self.assertIn("CI en rojo", cuerpo)
+        self.p.cola.t.mover.assert_called_once_with("I10", T.PLANNING)
+        self.registrar(numero=2, resultado="nivel_3")
+        self.p.gh.crear_issue.assert_called_once()
+        self.p.cola.t.mover.assert_called_once()
+        self.assertEqual(self.p.gh.comentar.call_args.args[0], 10)
+        self.assertIn("#2", self.p.gh.comentar.call_args.args[1])
+        self.assertFalse((C.ESTADO / "lecciones").exists())
+
+    def test_tope_diario_y_repeticiones(self):
+        for i in range(A.MAX_PREVENCIONES_DIA + 1):
+            self.registrar(firma=str(i), resultado="nivel_3")
+        self.assertEqual(self.p.gh.crear_issue.call_count, A.MAX_PREVENCIONES_DIA)
+        self.registrar(firma="0")
+        self.p.gh.comentar.assert_called_once()
+        ruta = C.ESTADO / "prevenciones.json"
+        fichas = json.loads(ruta.read_text())
+        for ficha in fichas.values():
+            ficha["fecha"] = "2000-01-01"
+        ruta.write_text(json.dumps(fichas))
+        self.registrar(firma="nueva")
+        self.assertEqual(self.p.gh.crear_issue.call_count, A.MAX_PREVENCIONES_DIA + 1)
+
+    def test_origen_auto_no_genera_prevencion_ni_leccion(self):
+        self.p.gh.issue.return_value = {"labels": [{"name": "origen:auto"}]}
+        self.registrar(evidencia="a.py: 801 líneas, supera el tope de 800")
+        self.p.gh.crear_issue.assert_not_called()
+        self.p.gh.comentar.assert_not_called()
+        self.assertFalse((C.ESTADO / "lecciones").exists())
+
+    def test_la_leccion_va_al_agente_de_la_tarea(self):
+        for n in (1, 2):
+            self.registrar(numero=n, evidencia="a.py: 801 líneas, supera el tope de 800")
+        leccion = C.ESTADO / "lecciones" / "local.md"
+        self.assertIn("topes de tamaño", leccion.read_text())
+        self.assertEqual(leccion.read_text().count("aprendida en #"), 1)
+        self.assertFalse(leccion.with_name("claude.md").exists())
+
+    def test_prepara_la_prevencion_al_reintentar_tras_esperar_cuota(self):
+        (self.ruta / "config.json").write_text('{"autonomo":{"activo":true}}')
+        self.enterContext(patch.multiple(C, PD=self.ruta, STOP_PATH=self.ruta / "DETENER"))
+        espera = {"firma": "abc", "causa": "CI en rojo", "evidencia": "supera el tope de 800"}
+        C.DS.anotar(C.ESTADO, 1, espera=espera)
+
+        def reintentar(*args):
+            C.DS.anotar(C.ESTADO, 1, espera=None, firmas=["abc"])
+            return [1]
+
+        with patch.object(C.DS, "reintentar_esperas", side_effect=reintentar), \
+                patch.object(C, "obtener", return_value={"issue": 1, "agente": "local"}):
+            A.reintentar_desatascos(self.p, C, None)
+        self.p.gh.crear_issue.assert_called_once()
+        self.assertTrue((C.ESTADO / "lecciones/local.md").is_file())
+
+    def test_reintenta_colocar_la_tarjeta_sin_duplicarla(self):
+        self.p.cola.t.mover.side_effect = [RuntimeError("Tablero no disponible"), None]
+        self.registrar()
+        self.registrar()
+        self.p.gh.crear_issue.assert_called_once()
+        self.assertEqual(self.p.cola.t.mover.call_count, 2)
 
 
 def card(n, estado=T.PLANNING, prioridad="P2 normal", deps=(), agente="local", autor="oscar", **extra):
