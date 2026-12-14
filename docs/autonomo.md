@@ -51,7 +51,10 @@ que cumple todo, en el mismo **orden de integración** que muestra el panel (dep
   orden no basta); la tarjeta sin Bloqueo, de un autor de `autores_autorizados` y no es una madre;
 - no toca `.github/workflows/`: esa PR **se queda en Review**, con un comentario en la issue (una sola vez, con
   mención a Óscar) y un aviso en el panel, para que la integre a mano. Esto se mira antes que lo demás, así que el
-  aviso sale aunque la PR tampoco cumpla otra condición (CI en rojo, conflictos…).
+  aviso sale aunque la PR tampoco cumpla otra condición (CI en rojo, conflictos…);
+- su revisión entre agentes **no se aceptó con hallazgos pendientes** (#293, caso #282): si se aceptó «tal cual»
+  (lo hiciera Óscar o el desatascador), se queda en Review con un comentario «Necesita a Óscar» (una sola vez) y un
+  aviso en el panel. La integra Óscar.
 
 Tras integrar, la tarjeta pasa a **Done** y, si se integró alguna, se pide la actualización del equipo (lo mismo que
 «Actualizar ahora»). En el primer hueco sin tareas en curso, el coordinador hace el pull y se reinicia, y el panel se
@@ -72,6 +75,10 @@ Con la gestión activa, al publicar un aviso de pausa el coordinador aplica su o
 que `/opcion N`, si puede completarla sin intervención. Por ejemplo, ante CI en rojo aplica «Reintentar con el
 agente», retira el bloqueo y deja la tarea pendiente para el próximo ciclo. La issue recoge la opción aplicada.
 
+El nivel 1 **nunca acepta el código** (#293): si la ⭐ es «Aceptar el código tal cual» (rondas agotadas o freno de
+crecimiento), no la aplica y marca el caso como pendiente de nivel 2. Aceptar sin aprobación es cosa de Óscar o
+de un desatascador que **demuestre** que el hallazgo es falso.
+
 Si la ejecución siguiente vuelve a fallar con la misma firma, la tarea sigue en pausa. El aviso y el registro de
 opciones marcan el caso como pendiente de desbloqueo de nivel 2. El nivel 1 consulta el interruptor y la señal de
 parada antes de actuar. Agotar las rondas de revisión «por 2.ª vez» tras la otra vuelta recomendada cuenta
@@ -86,9 +93,13 @@ archivos permitidos. Es lo que antes se hacía a mano (#134, #187, #201, #223). 
 
 - **arreglado**: se confirma su cambio y la tarea se reanuda; ante CI en rojo, desde la CI (p. ej. un módulo que
   supera su tope de líneas y se compacta).
-- **demostrado**: el fallo no es real (p. ej. un «SyntaxError» de un revisor sobre un archivo que compila). Sin
-  cambios, se acepta la revisión.
-- **no_puedo**, o cualquier otro final: nivel 3.
+- **demostrado**: el fallo no es real (p. ej. un «SyntaxError» de un revisor sobre un archivo que compila). Además
+  debe dar una línea `PRUEBA: <orden>` de una lista cerrada (`python3 -m py_compile <archivos>`,
+  `python3 -m unittest discover -s pruebas -q`, `php -l <archivo>`, `node --check <archivo>`, sobre archivos del
+  worktree). El coordinador la repite él mismo, sin secretos en el entorno. Si pasa y no hay cambios, se acepta la
+  revisión, pero la PR no se integra sola: la integra Óscar.
+- **no_puedo**, «demostrado» sin explicación o sin una `PRUEBA:` que pase al repetirla, o cualquier otro final:
+  nivel 3. Es la única vía por la que el desatascador acepta la revisión (#293).
 
 Motor: `claude`; sin cuota, `codex`; sin ninguno de los dos, `local-plus` si le caben los archivos
 (`max_kb_archivos`). Si todos están sin cuota, espera y lo reintenta al empezar cada ciclo. Si no hay ninguno
@@ -115,7 +126,8 @@ job final aunque se llame distinto del check en rojo (#134).
 
 El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas están en `pruebas/test_autonomo.py`
 y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6, y la integración y el reinicio del panel con
-`--sin-navegador`, en la 5g. Las pausas y los
+`--sin-navegador`, en la 5g. El caso #282 se prueba en la 5g bis con el flujo real: freno de crecimiento, nivel 2,
+«demostrado» sin prueba y aceptación de Óscar. Las pausas y los
 niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.
 
 ## Tarjetas de prevención

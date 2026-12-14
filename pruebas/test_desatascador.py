@@ -79,6 +79,15 @@ class Extractos(unittest.TestCase):
         r = salida("Hecho.\nRESULTADO: demostrado\nEXPLICACIÓN: py_compile pasa sin errores")
         self.assertEqual(DS.resultado(r.stdout), ("demostrado", "py_compile pasa sin errores"))
         self.assertEqual(DS.resultado("sin marca"), (None, ""))
+        self.assertEqual(DS.prueba(salida("PRUEBA: `php -l a.php`\nRESULTADO: demostrado").stdout), "php -l a.php")
+
+    def test_solo_valen_comprobaciones_de_la_lista(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.py").write_text("x = 1\n", encoding="utf-8")
+            self.assertEqual(DS.orden_prueba("python3 -m py_compile a.py", Path(d))[1:], ["-m", "py_compile", "a.py"])
+            for mala in ("", "true", "python3 -c 'print(1)'", "python3 -m py_compile no.py", "php -l /etc/passwd",
+                         "python3 -m py_compile a.py; rm -rf x", "bash -c 'exit 0'"):
+                self.assertIsNone(DS.orden_prueba(mala, Path(d)), mala)
 
 
 class Niveles(unittest.TestCase):
@@ -133,9 +142,30 @@ class Niveles(unittest.TestCase):
 
     def test_demostrado_acepta_la_revision_sin_cambios(self):
         self.cambiados = []
-        self.respuesta = salida("RESULTADO: demostrado\nEXPLICACIÓN: compila")
+        (self.wt / "src").mkdir()
+        (self.wt / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self.respuesta = salida("PRUEBA: `python3 -m py_compile src/a.py`\nRESULTADO: demostrado\nEXPLICACIÓN: compila")
         self.assertEqual(self.lanzar(), "demostrado")
         self.assertTrue(self.C.reanudar_tarea.call_args.kwargs["aceptar"])
+        self.assertIn("Prueba repetida por el coordinador: `python3 -m py_compile src/a.py`", self.comentarios()[-1])
+
+    def test_solo_acepta_con_demostrado(self):
+        """#293: «arreglado» sin cambios, «no_puedo», o «demostrado» sin una prueba que pase al repetirla: nivel 3."""
+        self.cambiados = []
+        (self.wt / "src").mkdir()
+        (self.wt / "src" / "mal.py").write_text("def (\n", encoding="utf-8")
+        for texto in ("RESULTADO: arreglado\nEXPLICACIÓN: ya está", "RESULTADO: no_puedo\nEXPLICACIÓN: x",
+                      "RESULTADO: demostrado", "Acepto el código tal cual",
+                      "RESULTADO: demostrado\nEXPLICACIÓN: ya está",
+                      "PRUEBA: echo ok\nRESULTADO: demostrado\nEXPLICACIÓN: ya está",
+                      "PRUEBA: python3 -m py_compile ../fuera.py\nRESULTADO: demostrado\nEXPLICACIÓN: compila",
+                      "PRUEBA: python3 -m py_compile src/mal.py\nRESULTADO: demostrado\nEXPLICACIÓN: compila"):
+            with self.subTest(texto=texto):
+                self.p.cfg["desatascador"]["max_sesiones"] = 99
+                self.diag["intento"]["firma"] = texto
+                self.respuesta = salida(texto)
+                self.assertEqual(self.lanzar(), "nivel_3")
+        self.C.reanudar_tarea.assert_not_called()
 
     def test_cambios_fuera_de_los_permitidos_se_deshacen_y_nivel_3(self):
         self.cambiados = ["src/a.py", "coordinador.py"]

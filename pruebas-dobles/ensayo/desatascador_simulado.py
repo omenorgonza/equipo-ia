@@ -63,7 +63,8 @@ if compactar and Path(compactar.group(1)).is_file():
 elif falso and Path(falso.group(1)).is_file():
     try:
         compile(Path(falso.group(1)).read_bytes(), falso.group(1), "exec")
-        responder(f"RESULTADO: demostrado\nEXPLICACIÓN: {falso.group(1)} compila sin errores")
+        responder(f"PRUEBA: python3 -m py_compile {falso.group(1)}\nRESULTADO: demostrado\n"
+                  f"EXPLICACIÓN: {falso.group(1)} compila sin errores")
     except SyntaxError as e:
         responder(f"RESULTADO: no_puedo\nEXPLICACIÓN: {e}")
 else:
