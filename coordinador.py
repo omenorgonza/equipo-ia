@@ -1349,8 +1349,9 @@ def _anotar_recuerdo(p: Path, cambios: dict[str, str]) -> None:
 
 @contextlib.contextmanager
 def cerrojo_agentes(dir_estado: Path, espera: float = 120.0):
-    """Bloquea los cambios de agente hasta mover a Doing. El sistema libera el bloqueo al morir el proceso.
-    El archivo se conserva para que todos bloqueen el mismo inodo. Su PID es informativo."""
+    """Bloquea los cambios de agente hasta mover a Doing; TimeoutError si no lo consigue en `espera` s.
+    Es flock/msvcrt, no la existencia del archivo: el sistema lo suelta si el proceso muere, y el archivo no se
+    borra nunca para que todos bloqueen el mismo inodo. El PID anotado es informativo."""
     p = dir_estado / CERROJO_AGENTES
     p.parent.mkdir(parents=True, exist_ok=True)
     fin = time.monotonic() + max(0.0, espera)
@@ -3959,7 +3960,8 @@ class Procesador:
             return None
 
     def al_integrar(self, con, prs: dict, resumen: dict) -> list[int]:
-        """Detecta integraciones, actualiza las demás PR y devuelve las issues integradas."""
+        """Detecta integraciones y pone al día las demás PR abiertas: sin conflictos, «Update branch» (la CI vuelve a
+        correr); con conflictos, Bloqueo y sugerencia de reintentar con el agente. Devuelve las issues integradas."""
         filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='revision' AND pr_numero IS NOT NULL",
                             (self.repo,)).fetchall()
         integradas = []
@@ -7094,7 +7096,8 @@ def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen
 def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
     proc = Procesador(cfg, detener_tras)
     cola = proc.cola
-    # Protege la sincronización de agentes hasta mover a Doing para evitar cambios desde el panel.
+    # Protege la sincronización de agentes hasta mover a Doing para evitar cambios desde el panel. Aun sin cerrojo,
+    # `aplicar_agente` revalida al escribir y `a_doing` comprueba la etiqueta: nunca se reasigna una tarea en Doing.
     cerrojo = contextlib.ExitStack()
     if cola.nombre == "tablero":
         try:
@@ -7672,7 +7675,9 @@ def cmd_vigilar(_a) -> None:
     gestionado = os.environ.get(SV.GESTIONADO) == "1"
     reiniciar = False
     with cerrojo_coordinador():
-        if not gestionado:
+        if gestionado:
+            SV.vigia_coordinador(ESTADO)
+        else:
             STOP_PATH.unlink(missing_ok=True)
         log(f"Vigilando {cfg['repo']} cada {cfg['intervalo_consulta_s']} s (python coordinador.py parar para detener)"
             f" · actualización: {cfg['actualizacion']['modo']}")
@@ -7698,8 +7703,7 @@ def cmd_vigilar(_a) -> None:
                 for _ in range(int(cfg["intervalo_consulta_s"])):
                     if STOP_PATH.exists() or _pedido_desde(espera_desde):  # «Actualizar ahora»: sin esperar el ciclo
                         break
-                    if _ % SV.PERIODO == 0:
-                        SV.latido_coordinador(ESTADO)
+                    SV.latido_coordinador(ESTADO)
                     time.sleep(1)
         except KeyboardInterrupt:
             log("Interrumpido por el usuario.")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -486,7 +486,7 @@ def preparar_resumen(con: sqlite3.Connection) -> None:
 
 def anotar_integrada(con, repo, issue, merged_at=None):
     dia = date.today()
-    if merged_at:
+    with suppress(AttributeError, ValueError):  # formato raro: cuenta el día en que se detecta
         dia = datetime.fromisoformat(merged_at.replace("Z", "+00:00")).astimezone().date()
     con.execute("INSERT OR IGNORE INTO actividad_diaria VALUES (?, 'Integrado', ?, ?)",
                 (dia.isoformat(), repo, issue))

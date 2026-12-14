@@ -17,7 +17,7 @@ from concurrent.futures import wait
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread, main_thread
 from uuid import uuid4
 
 from iateam import autonomo
@@ -54,6 +54,28 @@ def latir(ruta: Path) -> None:
 def latido_coordinador(estado: Path) -> None:
     if os.environ.get(GESTIONADO) == "1":
         latir(estado / "coordinador.latido")
+
+
+def _esperando_hijo(marco) -> bool:
+    while marco is not None:
+        if marco.f_code.co_filename == subprocess.__file__:
+            return True
+        marco = marco.f_back
+    return False
+
+
+def vigia_coordinador(estado: Path, hilo: Thread | None = None) -> None:
+    """Late solo mientras el hilo principal espera a un proceso hijo (agente, git, gh: todos con tiempo máximo).
+    Un cuelgue en el propio Python deja caducar el latido y el vigilante reinicia el coordinador."""
+    ident = (hilo or main_thread()).ident
+
+    def bucle():
+        while True:
+            time.sleep(PERIODO)
+            if _esperando_hijo(sys._current_frames().get(ident)):
+                latido_coordinador(estado)
+
+    Thread(target=bucle, daemon=True).start()
 
 
 def esperar_agentes(estado: Path, futuros) -> None:
@@ -96,7 +118,7 @@ class Servicio:
     proyecto: str = ""
     ocupado: Callable[[], bool] = lambda: False
     parada: Path | None = None
-    es_panel: bool = False
+    es_panel: bool = False  # sin sesión ni señal al grupo: los trabajos de `lanzar_trabajo` sobreviven al reinicio
     proceso: subprocess.Popen | None = field(default=None, init=False)
     arranque: float = field(default=0, init=False)
     identificador: str = field(default="", init=False)
