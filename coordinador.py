@@ -54,6 +54,7 @@ from iateam.sistema import (  # noqa: E402,F401
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
+from iateam import vigilante as SV  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -994,6 +995,7 @@ def db() -> sqlite3.Connection:
         intentos INTEGER DEFAULT 0, causa TEXT, recuperacion TEXT,
         pid INTEGER, creada TEXT, actualizada TEXT, tiempos TEXT DEFAULT '{}',
         PRIMARY KEY (repo, issue))""")
+    A.preparar_resumen(con)
     return con
 
 
@@ -4006,6 +4008,7 @@ class Procesador:
         # Hecho el trabajo, ya se puede recordar: si el ciclo se corta antes, la próxima vuelta lo repite (las PR ya
         # al día se saltan por `merge-base --is-ancestor` y las bloqueadas ya no están en revisión).
         for n, t in marcar:
+            A.anotar_integrada(con, self.repo, n)
             actualizar(con, self.repo, n, tiempos=json.dumps(t))
         return integradas
 
@@ -7118,6 +7121,7 @@ def integracion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
             cfg, cola, PD / "config.json", STOP_PATH, T,
             lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
             ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"), D.mencion(cfg),
+            al_integrar=lambda n: A.anotar_integrada(con, cfg["repo"], n),
             pendientes=lambda n: A.aceptada_con_pendientes(
                 json.loads((obtener(con, cfg["repo"], n) or {"tiempos": None})["tiempos"] or "{}")))
     V.limpiar_pausas(ESTADO, integradas)
@@ -7302,6 +7306,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         avisos_del_equipo(cfg, proc, con, {k: v for k, v in en_cola.items() if int(k) in vistos}, resumen)
     except Exception as e:  # noqa: BLE001 — los avisos nunca paran el ciclo
         log(f"Avisos del equipo: no pude calcularlos ({_corto(str(e), 200)})")
+    A.guardar_cola_diaria(con, cola, cfg["repo"], T)
     con.close()
     if respetar:  # solo las que siguen en To Do: una tarjeta que Óscar ha sacado de la cola no se recuerda
         guardar_cola_solapes({k: v for k, v in en_cola.items() if int(k) in vistos})
@@ -7663,9 +7668,12 @@ def cmd_vigilar(_a) -> None:
     # igual que `una-vez --detener-tras`. La variable pasa al proceso nuevo con el reinicio.
     detener = os.environ.get("EQUIPO_IA_ENSAYO_DETENER_TRAS") or None
     detener = detener if detener in PASOS[:-1] else None
-    STOP_PATH.unlink(missing_ok=True)
+    gestionado = os.environ.get(SV.GESTIONADO) == "1"
     reiniciar = False
-    with cerrojo_coordinador():
+    latido = SV.latido_coordinador(ESTADO) if gestionado else contextlib.nullcontext()
+    with cerrojo_coordinador(), latido:
+        if not gestionado:
+            STOP_PATH.unlink(missing_ok=True)
         log(f"Vigilando {cfg['repo']} cada {cfg['intervalo_consulta_s']} s (python coordinador.py parar para detener)"
             f" · actualización: {cfg['actualizacion']['modo']}")
         try:
@@ -7694,7 +7702,6 @@ def cmd_vigilar(_a) -> None:
             log("Interrumpido por el usuario.")
         reiniciar = reiniciar and not STOP_PATH.exists()  # «Parar» pedido justo ahora: se para, no se reinicia
         if not reiniciar:
-            STOP_PATH.unlink(missing_ok=True)
             log("Coordinador detenido.")
     if reiniciar:  # fuera del cerrojo: el proceso nuevo lo vuelve a coger
         reiniciar_coordinador()

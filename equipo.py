@@ -4,13 +4,12 @@
   python3 equipo.py proyectos                       Lista los proyectos y si su coordinador está en marcha
   python3 equipo.py panel [--puerto 8765]           Panel web local (http://127.0.0.1:8765)
   python3 equipo.py actualizar [modo avisar|pausar|automatica]
-                                                    Trae el código nuevo del equipo (o se lo pide a los coordinadores)
+  python3 equipo.py vigilante | autoarranque --activar/--desactivar
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion|orden-integracion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
   python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar]
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
   python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
-  python3 equipo.py <proyecto> estandares init --perfil PERFIL [--opcion CLAVE=VALOR …]
   python3 equipo.py importar <nombre> --repo owner/repo [--repo owner/otro] [--descripcion "…"]
   python3 equipo.py nuevo <nombre> --repo nombre-repo [--repo otro] --stack python|vacio [--descripcion "…"]
   python3 equipo.py migrar                          Convierte la instalación de un proyecto (v3) en proyectos/ensayo
@@ -968,9 +967,10 @@ def main() -> None:
             print(f"{p:22} {'● en marcha (PID ' + str(pid) + ')' if pid else '○ parado':24} "
                   f"{', '.join(c.get('repos') or [c.get('repo')])}  {(c.get('tablero') or {}).get('url', '')}")
         return
+    if a[0] in ("vigilante", "autoarranque"):
+        return C.SV.comando(sys.modules[__name__], a)
     if a[0] == "migrar":
-        migrar(a[1] if len(a) > 1 else "ensayo")
-        return
+        return migrar(a[1] if len(a) > 1 else "ensayo")
     if a[0] == "actualizar":
         if len(a) > 2 and a[1] == "modo":
             try:

@@ -1081,8 +1081,6 @@ def relanzar_panel(puerto: int) -> None:
     os.execv(sys.executable, cmd)
 
 
-# --------------------------------------------------------------------------- acciones
-
 def lanzar_trabajo(titulo: str, fn) -> str:
     tid = uuid.uuid4().hex[:8]
     t = {"titulo": titulo, "estado": "en curso", "lineas": [], "resultado": None}
@@ -1105,6 +1103,8 @@ def lanzar_trabajo(titulo: str, fn) -> str:
 
 
 def arrancar(nombre: str) -> dict:
+    if C.SV.pedir_arranque(E, nombre):
+        return {"ok": True, "mensaje": "Arranque pedido al vigilante"}
     if E.coordinador_activo(nombre):
         return {"ok": True, "mensaje": "Ya estaba en marcha"}
     logf = E.PROYECTOS / nombre / "estado" / "vigilar.log"
@@ -1452,7 +1452,7 @@ class Manejador(BaseHTTPRequestHandler):
 
 
 def servir(puerto: int = 8765, abrir: bool = True) -> None:
-    srv = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)
+    srv = C.SV.servidor_panel(ThreadingHTTPServer, Manejador, E.LAB / "estado", puerto)
     url = f"http://127.0.0.1:{puerto}"
     print(f"Panel de {nombre_equipo()} en {url}  (Ctrl+C para cerrarlo; los equipos arrancados siguen en marcha)")
     if abrir:

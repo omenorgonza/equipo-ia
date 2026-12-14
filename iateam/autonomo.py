@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 import re
 from datetime import date
 from pathlib import Path
@@ -254,7 +256,7 @@ def _avisar_a_mano(cola, it: dict, pr: dict, motivo_txt: str, cuenta: dict, menc
 
 
 def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuenta: Path, resumen: dict,
-             pedir_actualizacion, hoy: str, mencion: str = "", pendientes=lambda _n: False) -> list[int]:
+             pedir_actualizacion, hoy: str, mencion: str = "", pendientes=lambda _n: False, al_integrar=lambda _n: None) -> list[int]:
     """A4 (#244): integra las PR de Review que cumplen todo, en el orden de integración y hasta el tope diario;
     la tarjeta pasa a Done y, si se integró alguna, se pide la actualización del equipo. `ordenar(items)` es
     `orden_integracion.consultar`; `pendientes(n)`: su revisión se aceptó con hallazgos (#293)."""
@@ -292,6 +294,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
         except Exception as ex:  # noqa: BLE001 — se reintenta en la pasada siguiente
             log(f"#{it['numero']}: Gestión automática: no pude integrar la PR #{e['pr']} ({str(ex)[:160]})")
             continue
+        al_integrar(it["numero"])
         cuenta["n"] += 1
         integradas.append(it["numero"])
         log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
@@ -454,3 +457,70 @@ def guardar_panel(E, nombre: str, d: dict, cache: dict | None = None) -> tuple[d
     texto = (f"activa, hasta {nuevo['max_a_la_vez']} tarea(s) a la vez" if nuevo["activo"]
              else "apagada: no se mueve nada de Planning")
     return {"ok": True, **nuevo, "mensaje": f"Gestión automática de {nombre}: {texto}."}, 200
+
+
+def preparar_resumen(con: sqlite3.Connection) -> None:
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS actividad_diaria (
+            fecha TEXT, tipo TEXT, repo TEXT, issue INTEGER,
+            PRIMARY KEY (fecha, tipo, repo, issue)
+        );
+        CREATE TABLE IF NOT EXISTS cola_diaria (id INTEGER PRIMARY KEY, tarjetas TEXT);
+        CREATE TRIGGER IF NOT EXISTS resumen_desbloqueo AFTER UPDATE OF estado ON tareas
+        WHEN OLD.estado = 'bloqueada' AND NEW.estado = 'pendiente'
+        BEGIN
+            INSERT OR IGNORE INTO actividad_diaria
+            VALUES (substr(NEW.actualizada, 1, 10), 'Desbloqueado', NEW.repo, NEW.issue);
+        END;
+    """)
+
+
+def anotar_integrada(con, repo, issue):
+    con.execute("INSERT OR IGNORE INTO actividad_diaria VALUES (?, 'Integrado', ?, ?)",
+                (date.today().isoformat(), repo, issue))
+
+
+def guardar_cola_diaria(con, cola, repo, T):
+    if cola.nombre == "tablero":
+        tarjetas = [(i["repo"], i["numero"]) for i in cola.items if i["repo"].lower() == repo.lower()
+                    and i["abierta"] and i["estado"] in (T.TODO, T.DOING, T.REVIEW) and not T.es_madre(i)]
+        con.execute("INSERT OR REPLACE INTO cola_diaria VALUES (1, ?)", (json.dumps(tarjetas),))
+
+
+def resumen_diario(estados, dia: date) -> dict:
+    datos = {tipo: set() for tipo in ("Integrado", "Desbloqueado", "Pendiente")}
+    for estado in estados:
+        ruta = estado / "registro.db"
+        if not ruta.exists():
+            continue
+        with closing(sqlite3.connect(ruta.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+            tablas = {fila[0] for fila in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "actividad_diaria" in tablas:
+                for tipo, repo, issue in con.execute(
+                        "SELECT tipo, repo, issue FROM actividad_diaria WHERE fecha=?", (dia.isoformat(),)):
+                    datos[tipo].add((repo, issue))
+            if "cola_diaria" in tablas:
+                fila = con.execute("SELECT tarjetas FROM cola_diaria WHERE id=1").fetchone()
+                if fila:
+                    datos["Pendiente"].update(map(tuple, json.loads(fila[0])))
+            if "tareas" in tablas:
+                datos["Pendiente"].update(con.execute(
+                    "SELECT repo, issue FROM tareas WHERE estado IN ('bloqueada','pendiente','en_curso')"))
+    return {tipo: [f"{repo}#{n}" for repo, n in sorted(tareas)] for tipo, tareas in datos.items()}
+
+
+def publicar_resumen(estado: Path, estados, dia: date, notificar) -> Path:
+    carpeta = estado / "resumenes"
+    ruta = carpeta / f"{dia.isoformat()}.md"
+    if ruta.exists():
+        return ruta
+    datos = resumen_diario(estados, dia)
+    titulo = f"Resumen diario del equipo · {dia.isoformat()}"
+    texto = "\n".join(f"- {tipo}: {', '.join(tareas) or '—'}" for tipo, tareas in datos.items())
+    carpeta.mkdir(parents=True, exist_ok=True)
+    temporal = ruta.with_suffix(".tmp")
+    temporal.write_text(f"# {titulo}\n\n{texto}\n", encoding="utf-8")
+    temporal.replace(ruta)
+    if any(datos.values()):
+        notificar(titulo, " · ".join(f"{tipo}: {len(tareas)}" for tipo, tareas in datos.items()))
+    return ruta
