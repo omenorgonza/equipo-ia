@@ -3,12 +3,13 @@
 
   python3 equipo.py proyectos                       Lista los proyectos y si su coordinador está en marcha
   python3 equipo.py panel [--puerto 8765]           Panel web local (http://127.0.0.1:8765)
-  python3 equipo.py actualizar [modo avisar|pausar|automatica]
+  python3 equipo.py actualizar [modo avisar|pausar|automatica]  Actualiza el equipo o configura el modo de actualización
   python3 equipo.py vigilante | autoarranque --activar/--desactivar
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion|orden-integracion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
   python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar]
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
+  python3 equipo.py <proyecto> estandares init --perfil PERFIL [--opcion CLAVE=VALOR …]
   python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
   python3 equipo.py importar <nombre> --repo owner/repo [--repo owner/otro] [--descripcion "…"]
   python3 equipo.py nuevo <nombre> --repo nombre-repo [--repo otro] --stack python|vacio [--descripcion "…"]
@@ -154,8 +155,7 @@ def coordinadores_activos() -> list[str]:
 
 
 def actualizar_equipo(log=print) -> dict:
-    """«Actualizar ahora» (panel) o `equipo.py actualizar`. Con coordinadores en marcha se les pide: cada uno actualiza
-    y se reinicia en el primer hueco sin tareas en curso. Sin ninguno, el pull (con su red de seguridad) se hace ya."""
+    """Actualiza ahora o pide a los coordinadores que actualicen cuando queden libres."""
     activos = coordinadores_activos()
     if activos:
         C.pedir_actualizacion()

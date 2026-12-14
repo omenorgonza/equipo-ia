@@ -5,7 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
 
@@ -484,14 +484,18 @@ def preparar_resumen(con: sqlite3.Connection) -> None:
     """)
 
 
-def anotar_integrada(con, repo, issue):
+def anotar_integrada(con, repo, issue, merged_at=None):
+    dia = date.today()
+    if merged_at:
+        dia = datetime.fromisoformat(merged_at.replace("Z", "+00:00")).astimezone().date()
     con.execute("INSERT OR IGNORE INTO actividad_diaria VALUES (?, 'Integrado', ?, ?)",
-                (date.today().isoformat(), repo, issue))
+                (dia.isoformat(), repo, issue))
 
 
-def guardar_cola_diaria(con, cola, repo, T):
+def guardar_cola_diaria(con, cola, repos, T):
     if cola.nombre == "tablero":
-        tarjetas = [(i["repo"], i["numero"]) for i in cola.items if i["repo"].lower() == repo.lower()
+        permitidos = {r.lower() for r in repos}
+        tarjetas = [(i["repo"], i["numero"]) for i in cola.items if i["repo"].lower() in permitidos
                     and i["abierta"] and i["estado"] in (T.TODO, T.DOING, T.REVIEW) and not T.es_madre(i)]
         con.execute("INSERT OR REPLACE INTO cola_diaria VALUES (1, ?)", (json.dumps(tarjetas),))
 

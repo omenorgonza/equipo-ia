@@ -1059,6 +1059,8 @@ class GH:
         self.repo = cfg["repo"]
 
     def run(self, *args, comprobar=True, stdin_text=None) -> str:
+        if VIGILANDO and threading.current_thread() is threading.main_thread():
+            SV.latido_coordinador(ESTADO)
         r = ejecutar(self.cfg["gh_bin"] + list(args), cwd=LAB, timeout=120, stdin_text=stdin_text)
         if r.returncode != 0:
             texto = (r.stderr or "") + (r.stdout or "")
@@ -1347,16 +1349,8 @@ def _anotar_recuerdo(p: Path, cambios: dict[str, str]) -> None:
 
 @contextlib.contextmanager
 def cerrojo_agentes(dir_estado: Path, espera: float = 120.0):
-    """Cerrojo entre procesos (coordinador, `coordinador.py agente` del panel y la sincronización del panel): quien lo
-    tiene lee el tablero, valida el estado de la tarjeta y escribe sin que nadie mueva tarjetas a Doing ni cambie su
-    agente entre medias. El coordinador lo mantiene desde la sincronización hasta mover a Doing lo que elige.
-    Lanza TimeoutError si no lo consigue en `espera` segundos.
-
-    Es un bloqueo del sistema operativo sobre `estado/agentes-tablero.lock` (flock en Linux y macOS, msvcrt.locking
-    en Windows), no la mera existencia del archivo: si el proceso que lo tiene muere, el sistema lo suelta solo, así
-    que no hay cerrojos huérfanos que retirar ni la carrera de dos procesos retirando el mismo (uno borraría el
-    cerrojo recién cogido por el otro). Por lo mismo, el archivo no se borra nunca: borrarlo dejaría a dos procesos
-    con bloqueos sobre archivos distintos. Dentro solo se anota, a título informativo, el PID de quien lo tiene."""
+    """Bloquea los cambios de agente hasta mover a Doing. El sistema libera el bloqueo al morir el proceso.
+    El archivo se conserva para que todos bloqueen el mismo inodo. Su PID es informativo."""
     p = dir_estado / CERROJO_AGENTES
     p.parent.mkdir(parents=True, exist_ok=True)
     fin = time.monotonic() + max(0.0, espera)
@@ -1369,6 +1363,8 @@ def cerrojo_agentes(dir_estado: Path, espera: float = 120.0):
                 except (TypeError, ValueError):
                     pid = 0
                 raise TimeoutError(f"otro proceso está cambiando el agente de las tarjetas (PID {pid or '?'})")
+            if VIGILANDO and threading.current_thread() is threading.main_thread():
+                SV.latido_coordinador(ESTADO)
             time.sleep(0.2)
         try:
             try:  # informativo: quién lo tiene (un fallo aquí no suelta ni invalida el bloqueo)
@@ -3963,10 +3959,7 @@ class Procesador:
             return None
 
     def al_integrar(self, con, prs: dict, resumen: dict) -> list[int]:
-        """Detecta las PR del equipo que se han integrado desde la vuelta anterior y, en ese mismo ciclo, pone al día
-        las demás PR abiertas del equipo: sin conflictos, «Update branch» (la base entra en la rama y la CI vuelve a
-        correr); con conflictos, la tarjeta queda con Bloqueo y la sugerencia de reintentar con el agente.
-        Devuelve los números de issue integrados."""
+        """Detecta integraciones, actualiza las demás PR y devuelve las issues integradas."""
         filas = con.execute("SELECT * FROM tareas WHERE repo=? AND estado='revision' AND pr_numero IS NOT NULL",
                             (self.repo,)).fetchall()
         integradas = []
@@ -3992,6 +3985,7 @@ class Procesador:
             t["integrada"] = bool(pr.get("mergedAt")) or pr.get("state") == "MERGED"
             t["pr_cerrada"] = True
             if t["integrada"]:
+                A.anotar_integrada(con, self.repo, f["issue"], pr.get("mergedAt"))
                 integradas.append(f["issue"])
                 marcar.append((f["issue"], t))
                 log(f"#{f['issue']}: PR #{f['pr_numero']} integrada; pongo al día las demás PR abiertas del equipo")
@@ -4019,7 +4013,6 @@ class Procesador:
         # Hecho el trabajo, ya se puede recordar: si el ciclo se corta antes, la próxima vuelta lo repite (las PR ya
         # al día se saltan por `merge-base --is-ancestor` y las bloqueadas ya no están en revisión).
         for n, t in marcar:
-            A.anotar_integrada(con, self.repo, n)
             actualizar(con, self.repo, n, tiempos=json.dumps(t))
         return integradas
 
@@ -7101,12 +7094,7 @@ def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen
 def procesar_cola(cfg: dict, detener_tras: str | None = None) -> dict:
     proc = Procesador(cfg, detener_tras)
     cola = proc.cola
-    # Antes de leer la cola: un cambio de agente hecho en el tablero (campo Agente) ya cambia la etiqueta, así la
-    # tarea la coge el agente nuevo sin Bloqueo por desajuste entre el campo y la etiqueta. El cerrojo de agentes se
-    # mantiene desde esa sincronización hasta mover a Doing lo elegido: el panel no puede cambiar el agente de una
-    # tarjeta entre la lectura de la cola y su paso a Doing. Además, sin depender del cerrojo: `aplicar_agente` valida
-    # el estado releyendo la tarjeta al escribir (y deshace si pasó a Doing) y `a_doing` comprueba la etiqueta ya en
-    # Doing, así que un cambio iniciado en To Do nunca reasigna una tarea que ya está en Doing.
+    # Protege la sincronización de agentes hasta mover a Doing para evitar cambios desde el panel.
     cerrojo = contextlib.ExitStack()
     if cola.nombre == "tablero":
         try:
@@ -7318,7 +7306,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         avisos_del_equipo(cfg, proc, con, {k: v for k, v in en_cola.items() if int(k) in vistos}, resumen)
     except Exception as e:  # noqa: BLE001 — los avisos nunca paran el ciclo
         log(f"Avisos del equipo: no pude calcularlos ({_corto(str(e), 200)})")
-    A.guardar_cola_diaria(con, cola, cfg["repo"], T)
+    A.guardar_cola_diaria(con, cola, cfg.get("repos") or [cfg["repo"]], T)
     con.close()
     if respetar:  # solo las que siguen en To Do: una tarjeta que Óscar ha sacado de la cola no se recuerda
         guardar_cola_solapes({k: v for k, v in en_cola.items() if int(k) in vistos})
@@ -7329,6 +7317,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     if seleccion:
         with ThreadPoolExecutor(max_workers=len(seleccion)) as ex:
             futuros = {ex.submit(proc.procesar, i): i["number"] for i, _ in seleccion}
+            SV.esperar_agentes(ESTADO, futuros)
             for fut, n in futuros.items():
                 resumen.setdefault(fut.result(), []).append(n)
         motivo_tras_pasada(proc, esperan_turno, resumen)
@@ -7682,14 +7671,14 @@ def cmd_vigilar(_a) -> None:
     detener = detener if detener in PASOS[:-1] else None
     gestionado = os.environ.get(SV.GESTIONADO) == "1"
     reiniciar = False
-    latido = SV.latido_coordinador(ESTADO) if gestionado else contextlib.nullcontext()
-    with cerrojo_coordinador(), latido:
+    with cerrojo_coordinador():
         if not gestionado:
             STOP_PATH.unlink(missing_ok=True)
         log(f"Vigilando {cfg['repo']} cada {cfg['intervalo_consulta_s']} s (python coordinador.py parar para detener)"
             f" · actualización: {cfg['actualizacion']['modo']}")
         try:
             while not STOP_PATH.exists():
+                SV.latido_coordinador(ESTADO)
                 recargar_escalado(cfg)  # el panel puede activar, desactivar o ajustar el escalado en caliente
                 try:  # #161: aquí no hay tareas propias en curso (procesar_cola espera a que terminen)
                     if revisar_actualizacion(cfg) == "reiniciar":
@@ -7709,11 +7698,15 @@ def cmd_vigilar(_a) -> None:
                 for _ in range(int(cfg["intervalo_consulta_s"])):
                     if STOP_PATH.exists() or _pedido_desde(espera_desde):  # «Actualizar ahora»: sin esperar el ciclo
                         break
+                    if _ % SV.PERIODO == 0:
+                        SV.latido_coordinador(ESTADO)
                     time.sleep(1)
         except KeyboardInterrupt:
             log("Interrumpido por el usuario.")
         reiniciar = reiniciar and not STOP_PATH.exists()  # «Parar» pedido justo ahora: se para, no se reinicia
         if not reiniciar:
+            if not gestionado:
+                STOP_PATH.unlink(missing_ok=True)
             log("Coordinador detenido.")
     if reiniciar:  # fuera del cerrojo: el proceso nuevo lo vuelve a coger
         reiniciar_coordinador()
