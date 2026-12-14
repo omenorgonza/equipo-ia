@@ -2405,10 +2405,11 @@ def repos_que_contienen(ruta: Path, incluida: bool = True) -> list[Path]:
     """Primera carpeta con `.git` subiendo desde `ruta` (o su padre si `incluida` es False), por la ruta léxica y por
     la real (enlaces resueltos): OpenCode puede subir por cualquiera. La ruta puede no existir todavía."""
     p = Path(os.path.abspath(ruta))
-    if not incluida:
-        p = p.parent
+    bases = [p, Path(os.path.realpath(p))]
+    if not incluida:  # padre de la léxica y de la real (si `ruta` es un enlace, su destino está en otro sitio)
+        bases = [p.parent, Path(os.path.realpath(p.parent)), bases[1].parent]
     repos: list[Path] = []
-    for base in (p, Path(os.path.realpath(p))):
+    for base in bases:
         d = next((d for d in (base, *base.parents) if (d / ".git").exists()), None)
         if d is not None and not any(_misma_ruta_simple(d, r) for r in repos):
             repos.append(d)
@@ -2718,6 +2719,11 @@ class VigiaFuera:
                            cwd=str(top), capture_output=True, timeout=120)
         return (r.stdout, campos[0]) if r.returncode == 0 else None
 
+    def _con_enlaces(self, top: Path) -> bool:
+        """¿El checkout crea enlaces simbólicos reales (`core.symlinks`, por defecto sí)?"""
+        r = self._git(top, "config", "--type=bool", "core.symlinks")
+        return (r.stdout or "").strip() != "false"
+
     @staticmethod
     def _texto(datos: bytes | None) -> list[str]:
         if datos is None:
@@ -2792,7 +2798,8 @@ class VigiaFuera:
                     else:
                         en_head = self._en_head(top, rel)
                         antes, modo = en_head if en_head else (None, None)
-                        enlace = os.fsdecode(antes) if modo == "120000" else None
+                        # con core.symlinks=false Git lo deja como archivo regular con la ruta: se repone igual
+                        enlace = os.fsdecode(antes) if modo == "120000" and self._con_enlaces(top) else None
                         restaurable = True
                     nota = ""
                     try:
