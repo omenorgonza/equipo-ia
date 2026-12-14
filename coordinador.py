@@ -2401,16 +2401,23 @@ def construir_prompt(numero: int, titulo: str, datos: dict, agente: str = "",
 # trabaja un agente se vigilan los repositorios que contienen su carpeta (y el del lab); lo que escriba en ellos se
 # deshace, el diff se guarda y la ejecución falla con «escribió fuera de su worktree».
 
-def repo_que_contiene(ruta: Path, incluida: bool = True) -> Path | None:
-    """Primera carpeta, desde `ruta` (o desde su padre si `incluida` es False) hacia arriba, con una entrada `.git`
-    (carpeta o archivo de worktree). La ruta puede no existir todavía."""
+def repos_que_contienen(ruta: Path, incluida: bool = True) -> list[Path]:
+    """Primera carpeta con `.git` subiendo desde `ruta` (o su padre si `incluida` es False), por la ruta léxica y por
+    la real (enlaces resueltos): OpenCode puede subir por cualquiera. La ruta puede no existir todavía."""
     p = Path(os.path.abspath(ruta))
-    if not incluida:
-        p = p.parent
-    for d in (p, *p.parents):
-        if (d / ".git").exists():
-            return d
-    return None
+    bases = [p, Path(os.path.realpath(p))]
+    if not incluida:  # padre de la léxica y de la real (si `ruta` es un enlace, su destino está en otro sitio)
+        bases = [p.parent, Path(os.path.realpath(p.parent)), bases[1].parent]
+    repos: list[Path] = []
+    for base in bases:
+        d = next((d for d in (base, *base.parents) if (d / ".git").exists()), None)
+        if d is not None and not any(_misma_ruta_simple(d, r) for r in repos):
+            repos.append(d)
+    return repos
+
+
+def repo_que_contiene(ruta: Path, incluida: bool = True) -> Path | None:  # el primero de repos_que_contienen
+    return next(iter(repos_que_contienen(ruta, incluida)), None)
 
 
 def carpeta_worktrees(cfg: dict) -> Path:
@@ -2445,21 +2452,19 @@ def carpeta_worktrees(cfg: dict) -> Path:
 
 def worktrees_en_otro_repo(cfg: dict, clon: Path | None = None) -> list[tuple[Path, Path]]:
     """(worktree o carpeta de worktrees, repositorio que la contiene) para el aviso de `diagnostico`: la carpeta
-    configurada y los worktrees que el clon tiene registrados ahora mismo."""
-    avisos: list[tuple[Path, Path]] = []
+    configurada y los worktrees que el clon tiene registrados (bajo la carpeta, solo si los separa otro repo)."""
     carpeta = carpeta_worktrees(cfg)
-    if (r := repo_que_contiene(carpeta)) is not None:
-        avisos.append((carpeta, r))
+    de_carpeta = repos_que_contienen(carpeta)
+    avisos: list[tuple[Path, Path]] = [(carpeta, r) for r in de_carpeta]
     if clon is not None and (clon / ".git").exists():
         lw = ejecutar(cfg["git_bin"] + ["worktree", "list", "--porcelain"], cwd=clon, timeout=60)
         for linea in (lw.stdout or "").splitlines() if lw.returncode == 0 else []:
-            if not linea.startswith("worktree "):
-                continue
-            wt = Path(linea[len("worktree "):].strip())
-            if _misma_ruta_simple(wt, clon):
-                continue  # el propio clon: su `.git` es una carpeta
-            if (r := repo_que_contiene(wt, incluida=False)) is not None and not _dentro_de(wt, carpeta):
-                avisos.append((wt, r))
+            wt = Path(linea[len("worktree "):].strip()) if linea.startswith("worktree ") else None
+            if wt is None or _misma_ruta_simple(wt, clon):
+                continue  # otra línea, o el propio clon (su `.git` es una carpeta)
+            for r in repos_que_contienen(wt, incluida=False):
+                if not (_dentro_de(wt, carpeta) and any(_misma_ruta_simple(r, c) for c in de_carpeta)):
+                    avisos.append((wt, r))
     return avisos
 
 
@@ -2558,6 +2563,24 @@ def _huella(p: Path) -> str | None:
         return "?"
 
 
+def _reponer(p: Path, datos: bytes, modo: str | None, enlace: str | None) -> None:
+    """Crea `p` aparte (archivo o enlace a `enlace`) y lo renombra encima: no escribe sobre un posible enlace duro."""
+    viejo = modo is None and p.is_file() and not p.is_symlink()  # conserva sus permisos
+    permisos = p.stat().st_mode & 0o7777 if viejo else 0o755 if modo == "100755" else 0o644
+    tmp = p.with_name(f".{p.name}.vigia-{secrets.token_hex(4)}")
+    try:
+        if enlace is None:
+            tmp.write_bytes(datos)
+            os.chmod(tmp, permisos)  # sin la umask
+        else:
+            os.symlink(enlace, tmp)
+        os.replace(tmp, p)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 class VigiaFuera:
     """Foto de los repositorios que rodean la carpeta del agente (el del lab siempre) antes de lanzarlo; al terminar,
     lo que haya cambiado en ellos se guarda como diff y se deshace. Lo del coordinador (lecciones/, estado, worktrees,
@@ -2573,9 +2596,7 @@ class VigiaFuera:
         with _vigia_lock:
             self.desde = _vigia_seq[0]  # restauraciones posteriores a esta foto: de otro vigía, no del agente
         tops = []
-        for base in (repo_que_contiene(self.cwd, incluida=False), repo_que_contiene(LAB)):
-            if base is None:
-                continue
+        for base in (*repos_que_contienen(self.cwd, incluida=False), *repos_que_contienen(LAB)):
             r = ejecutar(cfg["git_bin"] + ["rev-parse", "--show-toplevel"], cwd=base, timeout=60)
             top = Path((r.stdout or "").strip()) if r.returncode == 0 and (r.stdout or "").strip() else None
             if top is not None and not any(_misma_ruta_simple(top, t) for t in tops) \
@@ -2621,9 +2642,7 @@ class VigiaFuera:
 
     def _head(self, top: Path) -> str | None:
         r = self._git(top, "rev-parse", "--verify", "-q", "HEAD")
-        if r.returncode != 0:
-            return None
-        return (r.stdout or "").strip() or None
+        return ((r.stdout or "").strip() or None) if r.returncode == 0 else None
 
     # --- índice: un `git add` del agente en el repo del lab no puede quedar preparado para el próximo commit
     def _preparados(self, top: Path) -> list[str] | None:
@@ -2682,13 +2701,9 @@ class VigiaFuera:
         d = Path(os.path.abspath(top))
         for parte in rel.parts[:-1]:
             d = d / parte
-            if d.is_symlink():
+            if d.is_symlink() or (d.exists() and not d.is_dir()):
                 return False
-            if d.exists() and not d.is_dir():
-                return False
-        if d.exists() and not _dentro_de(os.path.realpath(d), os.path.realpath(top)):
-            return False
-        return True
+        return not d.exists() or _dentro_de(os.path.realpath(d), os.path.realpath(top))
 
     def _en_head(self, top: Path, rel: str) -> tuple[bytes, str] | None:
         """(contenido, modo) de `rel` en HEAD, o None si no está versionado."""
@@ -2752,31 +2767,31 @@ class VigiaFuera:
                 if ahora is None:
                     log(f"vigía ({self.etiqueta}): no puedo releer el estado de {top}")
                     continue
-                # Solo lo que ahora tiene cambios: un archivo que vuelve a estar como en HEAD puede ser un commit, un
-                # pull o un `git stash` de Óscar, y eso no se toca.
-                # De fuera hacia dentro: un enlace o archivo nuevo que el agente puso en lugar de una carpeta se quita
-                # antes de restaurar lo que había debajo.
+                # Solo lo que tiene cambios (volver a HEAD puede ser un commit o `git stash` de Óscar), de fuera hacia
+                # dentro: un enlace o archivo puesto en lugar de una carpeta se quita antes de restaurar lo de debajo.
                 for rel in sorted(dict.fromkeys(ahora), key=lambda x: (len(Path(x).parts), x)):
                     p = top / rel
                     h = _huella(p)
                     clave = str(p)
-                    if rel in foto["huellas"] and foto["huellas"][rel] == h:
-                        continue
-                    if _vigia_ya_restaurado(clave, h, self.desde):
-                        continue  # lo dejó así otro vigía al restaurar
-                    if h == "carpeta":
-                        continue
+                    if h == "carpeta" or (rel in foto["huellas"] and foto["huellas"][rel] == h) \
+                            or _vigia_ya_restaurado(clave, h, self.desde):
+                        continue  # sin cambios, o lo dejó así otro vigía al restaurar
                     try:
                         despues = p.read_bytes() if p.is_file() and not p.is_symlink() \
                             and p.stat().st_size <= LIMITE_COPIA_VIGIA else None
                     except OSError:
                         despues = None
-                    if rel in foto["huellas"]:
-                        restaurable = rel in foto["copias"] or foto["huellas"][rel] is None
-                        antes, modo = foto["copias"].get(rel), None
+                    if rel in foto["huellas"]:  # `enlace`: destino si lo que había era un enlace simbólico
+                        hf = foto["huellas"][rel] or ""
+                        enlace = hf[len("enlace:"):] if hf.startswith("enlace:") else None
+                        restaurable = rel in foto["copias"] or not hf or enlace is not None
+                        antes, modo = foto["copias"].get(rel) if enlace is None else os.fsencode(enlace), None
                     else:
                         en_head = self._en_head(top, rel)
                         antes, modo = en_head if en_head else (None, None)
+                        # con core.symlinks=false Git lo deja como archivo regular con la ruta: se repone igual
+                        enlaces = (self._git(top, "config", "--type=bool", "core.symlinks").stdout or "").strip()
+                        enlace = os.fsdecode(antes) if modo == "120000" and enlaces != "false" else None
                         restaurable = True
                     nota = ""
                     try:
@@ -2788,12 +2803,8 @@ class VigiaFuera:
                             if p.is_symlink() or p.is_file():
                                 p.unlink()
                         else:
-                            if p.is_symlink():
-                                p.unlink()
                             p.parent.mkdir(parents=True, exist_ok=True)
-                            p.write_bytes(antes)
-                            if modo == "100755" and not IS_WIN:
-                                os.chmod(p, 0o755)
+                            _reponer(p, antes, modo, enlace)
                     except OSError as e:
                         nota = f" (NO restaurado: {e})"
                     _vigia_anotar(clave, _huella(p))
