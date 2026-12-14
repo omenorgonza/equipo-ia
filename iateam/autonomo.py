@@ -11,7 +11,10 @@ MAX_A_LA_VEZ = (1, 2, 3, 4, 5)
 DEFECTO = {"activo": False, "max_a_la_vez": 1}
 EPICAS = ("épica", "epica", "epic")
 CABECERA_PAUSA = "**⭐ Gestión automática**"
-AVISO_NIVEL_2 = "Pendiente de desbloqueo de nivel 2: se ha repetido el mismo fallo."
+INTEGRACIONES_DIA = "max_integraciones_dia"
+DEFECTO_INTEGRACIONES = 3
+RUTAS_A_MANO = (".github/workflows/",)
+AVISO_NIVEL_2 ="Pendiente de desbloqueo de nivel 2: se ha repetido el mismo fallo."
 
 
 def opcion_pausa(diag: dict) -> int | None:
@@ -153,9 +156,147 @@ def paso(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, sin_cuota, resumen: di
     return movidas
 
 
+def max_integraciones(ruta: Path) -> int:
+    """`autonomo.max_integraciones_dia` (0 a 50; por defecto 3). 0 apaga la integración automática."""
+    try:
+        v = (json.loads(Path(ruta).read_text(encoding="utf-8")).get(CLAVE) or {}).get(INTEGRACIONES_DIA)
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 50 else DEFECTO_INTEGRACIONES
+
+
+def toca_a_mano(archivos) -> list[str]:
+    """Archivos de la PR que solo integra Óscar (los workflows de GitHub)."""
+    return [a for a in archivos or [] if str(a).replace("\\", "/").startswith(RUTAS_A_MANO)]
+
+
+def motivo_integrar(it: dict, pr: dict | None, cfg: dict, por_clave: dict | None = None, T=None,
+                    dep_lista=lambda _n: False) -> str | None:
+    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo. Los workflows se miran primero."""
+    if pr and toca_a_mano(pr.get("archivos")):
+        return f"toca {', '.join(toca_a_mano(pr.get('archivos'))[:3])}"
+    ci_ok = ("verde",) if (cfg.get("ci") or {}).get("checks") else ("verde", "sin_ci")
+    if it.get("bloqueo"):
+        return "tiene Bloqueo"
+    if (it.get("autor") or "").lower() not in {a.lower() for a in cfg.get("autores_autorizados") or []}:
+        return "autor no autorizado"
+    if not pr or pr.get("borrador") or pr.get("conflicto") or pr.get("ci") not in ci_ok:
+        return "PR sin abrir, en borrador, con conflictos o sin CI en verde"
+    for d in (T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"] if T else []):
+        dep = (por_clave or {}).get((it["repo"].lower(), d))
+        if dep and dep["abierta"] and dep["estado"] not in (T.DONE, T.PRO):
+            return f"espera dependencia #{d} (en {dep['estado'] or 'sin estado'})"
+        if dep is None and not fuera_lista(dep_lista, d):
+            return f"espera dependencia #{d} (fuera del tablero y sin cerrar)"
+    return None
+
+
+def _cuenta(ruta: Path, hoy: str) -> dict:
+    """estado/integraciones.json: {"fecha", "n" (integradas ese día), "avisadas" (PR con aviso ya publicado)}."""
+    try:
+        d = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    n = d.get("n") if d.get("fecha") == hoy and isinstance(d.get("n"), int) else 0
+    return {"fecha": hoy, "n": n, "avisadas": list(d.get("avisadas") or [])[-200:]}
+
+
+def _guardar_cuenta(ruta: Path, d: dict) -> None:
+    try:
+        Path(ruta).parent.mkdir(parents=True, exist_ok=True)
+        Path(ruta).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        log(f"Gestión automática: no pude guardar {Path(ruta).name} ({e})")
+
+
+def _avisar_a_mano(cola, it: dict, pr: dict, motivo_txt: str, cuenta: dict, mencion: str) -> None:
+    """Comenta una vez en la issue por qué su PR se queda en Testing / Review."""
+    clave = f"{it['repo'].lower()}#{pr['pr']}"
+    if clave in cuenta["avisadas"]:
+        return
+    try:
+        cola.gh.comentar(it["numero"], f"{CABECERA_PAUSA}{(' · ' + mencion) if mencion else ''}\n\nLa PR #{pr['pr']} "
+                         f"{motivo_txt}: no la integro sola. Se queda en Testing / Review para que la integres a mano.")
+        cuenta["avisadas"].append(clave)
+    except Exception as e:  # noqa: BLE001 — se reintenta en la pasada siguiente
+        log(f"#{it['numero']}: Gestión automática: no pude avisar en la issue ({str(e)[:160]})")
+
+
+def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuenta: Path, resumen: dict,
+             pedir_actualizacion, hoy: str, mencion: str = "") -> list[int]:
+    """A4 (#244): integra las PR de Review que cumplen todo, en el orden de integración y hasta el tope diario;
+    la tarjeta pasa a Done y, si se integró alguna, se pide la actualización del equipo. `ordenar(items)` es
+    `orden_integracion.consultar`."""
+    tope = max_integraciones(ruta_cfg)
+    if not leer(ruta_cfg)["activo"] or cola.nombre != "tablero" or tope == 0:
+        return []
+    repo = cfg["repo"].lower()
+    review = {it["numero"]: it for it in cola.items if it["repo"].lower() == repo and it["abierta"]
+              and it["estado"] == T.REVIEW and not T.es_madre(it)}
+    if not review:
+        return []
+    prs = T.prs_abiertas(cfg["repo"], cfg["gh_bin"])
+    cuenta, integradas = _cuenta(ruta_cuenta, hoy), []
+    por_clave = {(it["repo"].lower(), it["numero"]): it for it in cola.items}
+    for e in ordenar(cola.items):
+        it = review.get(e["numero"]) if e["repo"].lower() == repo else None
+        if it is None:
+            continue
+        m = motivo_integrar(it, prs.get(e["numero"]), cfg, por_clave, T, cerrada_en_github(cola.gh))
+        if m and m.startswith("toca "):
+            resumen.setdefault("auto_a_mano", []).append(it["numero"])
+            _avisar_a_mano(cola, it, prs[e["numero"]], m, cuenta, mencion)
+        if m or e.get("conflicto"):
+            continue
+        if cuenta["n"] >= tope:
+            log(f"Gestión automática: tope de {tope} integraciones hoy; #{it['numero']} espera a mañana")
+            resumen.setdefault("auto_tope_integraciones", []).append(it["numero"])
+            continue
+        if Path(parar).exists() or not leer(ruta_cfg)["activo"]:
+            log("Gestión automática: parada; no integro más PR")
+            break
+        try:
+            cola.gh.run("pr", "merge", str(e["pr"]), "--repo", cfg["repo"], "--merge")
+        except Exception as ex:  # noqa: BLE001 — se reintenta en la pasada siguiente
+            log(f"#{it['numero']}: Gestión automática: no pude integrar la PR #{e['pr']} ({str(ex)[:160]})")
+            continue
+        cuenta["n"] += 1
+        integradas.append(it["numero"])
+        log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
+        try:
+            cola.t.mover(it["item_id"], T.DONE)
+            it["estado"] = T.DONE
+        except Exception as ex:  # noqa: BLE001 — tablero-pr.yml también la mueve al integrarse
+            log(f"#{it['numero']}: Gestión automática: no pude pasarla a Done ({str(ex)[:160]})")
+    _guardar_cuenta(ruta_cuenta, cuenta)
+    if integradas:
+        resumen.setdefault("auto_integradas", []).extend(integradas)
+        pedir_actualizacion()
+        log("Gestión automática: pido la actualización del equipo (coordinador y panel se reinician solos)")
+    return integradas
+
+
+def avisos_integracion(resumen: dict, huella) -> list[dict]:
+    """Avisos del panel: PR que se quedan en Review por tocar workflows o por el tope diario."""
+    salida = []
+    for clave, texto in (("auto_a_mano", "toca .github/workflows/: intégrala a mano"),
+                         ("auto_tope_integraciones", "espera: ya se alcanzó max_integraciones_dia")):
+        ns = sorted(set(resumen.get(clave) or []))
+        if ns:
+            lista = ", ".join(f"#{n}" for n in ns)
+            salida.append({"id": clave, "caso": "gestion-automatica", "nivel": "media", "opciones": [],
+                           "texto": f"Gestión automática: {lista} en Testing / Review {texto}",
+                           "huella": huella(clave, lista)})
+    return salida
+
+
 def guardar_panel(E, nombre: str, d: dict, cache: dict | None = None) -> tuple[dict, int]:
     """POST /api/proyecto/<n>/autonomo: {activo, max_a_la_vez} o {parar: true} («Parar ya»). `E` es equipo.py."""
-    actual = normalizar(E.cfg_proyecto(nombre).get(CLAVE))
+    crudo = E.cfg_proyecto(nombre).get(CLAVE)
+    actual = normalizar(crudo)
+    extra = {INTEGRACIONES_DIA: crudo[INTEGRACIONES_DIA]} if isinstance(crudo, dict) and INTEGRACIONES_DIA in crudo \
+        else {}
     if d.get("parar") is True:
         nuevo = {**actual, "activo": False}
     else:
@@ -166,7 +307,7 @@ def guardar_panel(E, nombre: str, d: dict, cache: dict | None = None) -> tuple[d
             return {"ok": False, "error": f"«max_a_la_vez» debe ser uno de {list(MAX_A_LA_VEZ)}"}, 400
         nuevo = {"activo": activo, "max_a_la_vez": n}
     try:
-        E.guardar_cfg_proyecto(nombre, {CLAVE: nuevo})
+        E.guardar_cfg_proyecto(nombre, {CLAVE: {**nuevo, **extra}})
     except (OSError, ValueError) as e:
         return {"ok": False, "error": f"No pude guardar config.json: {str(e)[:200]}"}, 500
     if cache is not None:

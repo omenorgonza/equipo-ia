@@ -559,7 +559,7 @@ assert sum(1 for x in json.load(open("proyectos/demo/estado/movil.json"))["atend
 PY
 
 echo "== Desbloqueo de nivel 1 (#241): reintento automático de CI y escalado del mismo fallo"
-config_demo autonomo '{"activo":true}'
+config_demo autonomo '{"activo":true,"max_integraciones_dia":0}'  # sin integrar (lo prueba la 5g del grupo 6)
 ci_demo failure
 NDAUTO=$(diag_tarea diag-auto-ci "")
 python3 equipo.py demo una-vez > "$S.auto-ci1.log" 2>&1 || true
@@ -596,7 +596,7 @@ autonomo_242() {  # autonomo_242 true|false: claude simulado y gestión automát
 import json, os
 ruta = "proyectos/demo/config.json"; c = json.load(open(ruta))
 c.setdefault("agentes", {}).setdefault("claude", {})["bin"] = ["python3", os.environ["DOBLE"]]
-c["autonomo"] = {"activo": os.environ["AUTO"] == "true", "max_a_la_vez": 1}
+c["autonomo"] = {"activo": os.environ["AUTO"] == "true", "max_a_la_vez": 1, "max_integraciones_dia": 0}
 json.dump(c, open(ruta, "w"), indent=2)
 PY
 }

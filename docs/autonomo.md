@@ -41,6 +41,31 @@ Lo que pasa a To Do lo recoge la cola en la pasada siguiente, con sus reglas de 
   mover cada tarjeta, así que no mueve ni una más, aunque esté a mitad de pasada.
 - Desmarcar la casilla hace lo mismo. «Parar equipo» (o `coordinador.py parar`) también corta los movimientos.
 
+## Integración automática de Testing / Review (A4, #244)
+
+Con la gestión activa, en cada ciclo el coordinador integra sola (`gh pr merge --merge`) cada PR de Testing / Review
+que cumple todo, en el mismo **orden de integración** que muestra el panel (dependencias y cadenas primero):
+
+- CI en verde (sin `ci.checks` en el config también vale una PR sin CI), sin borrador y sin conflictos;
+- sus dependencias ya integradas (en Done o PRO, o cerradas si no están en el tablero; se comprueba cada una, el
+  orden no basta); la tarjeta sin Bloqueo, de un autor de `autores_autorizados` y no es una madre;
+- no toca `.github/workflows/`: esa PR **se queda en Review**, con un comentario en la issue (una sola vez, con
+  mención a Óscar) y un aviso en el panel, para que la integre a mano. Esto se mira antes que lo demás, así que el
+  aviso sale aunque la PR tampoco cumpla otra condición (CI en rojo, conflictos…).
+
+Tras integrar, la tarjeta pasa a **Done** y, si se integró alguna, se pide la actualización del equipo (lo mismo que
+«Actualizar ahora»). En el primer hueco sin tareas en curso, el coordinador hace el pull y se reinicia, y el panel se
+relanza solo en el mismo puerto con `--sin-navegador`, sin abrir otra ventana del navegador: la página abierta se
+reconecta sola.
+
+```json
+"autonomo": {"activo": true, "max_a_la_vez": 1, "max_integraciones_dia": 3}
+```
+
+`max_integraciones_dia` (0 a 50, por defecto 3) es el tope de integraciones por proyecto y día natural; lo que pasa
+del tope espera en Review hasta el día siguiente, con un aviso en el panel. `0` apaga solo la integración. La
+cuenta se guarda en `estado/integraciones.json`. «Parar ya» corta también la integración antes de la PR siguiente.
+
 ## Desbloqueo automático de nivel 1
 
 Con la gestión activa, al publicar un aviso de pausa el coordinador aplica su opción ⭐ mediante la misma acción
@@ -89,5 +114,6 @@ El extracto del log de la CI conserva el final de cada job y, delante, sus líne
 job final aunque se llame distinto del check en rojo (#134).
 
 El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas están en `pruebas/test_autonomo.py`
-y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6. Las pausas y los
+y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6, y la integración y el reinicio del panel con
+`--sin-navegador`, en la 5g. Las pausas y los
 niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.

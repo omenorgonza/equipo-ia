@@ -4,8 +4,11 @@
 
 ```bash
 python3 equipo.py panel          # http://127.0.0.1:8765 (se abre en tu navegador de Windows)
-python3 equipo.py panel --puerto 8790 --no-abrir
+python3 equipo.py panel --puerto 8790 --sin-navegador   # --no-abrir también vale
 ```
+
+Cuando el código del equipo se actualiza (p. ej. tras una integración automática, #244), el panel se relanza solo en
+segundo plano en el mismo puerto y con `--sin-navegador`: no abre otra ventana y la página abierta se reconecta.
 
 Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arranque (cabecera `X-Token`).
 
@@ -67,8 +70,10 @@ mismos que admite `tablero.py nueva --agente`.
 ## Gestión automática
 
 La casilla «Gestión automática» y el selector «hasta N tarea(s) a la vez» guardan al momento la clave `autonomo`
-del `config.json`. Encendida, el equipo en marcha pasa tarjetas de Planning a To Do según hay hueco; «Parar ya» la
-apaga y no se mueve ni una tarjeta más. Reglas y límites en [Gestión automática](autonomo.md).
+del `config.json`. Encendida, el equipo en marcha pasa tarjetas de Planning a To Do según hay hueco e integra las PR de
+Testing / Review que cumplen todo (hasta `max_integraciones_dia`, que la casilla conserva); «Parar ya» la apaga y no
+se mueve ni se integra nada más. Las PR que se quedan en Review (tocan `.github/workflows/` o superan el tope) salen
+en «Requiere tu atención». Reglas y límites en [Gestión automática](autonomo.md).
 
 ## Agente de cada tarjeta
 

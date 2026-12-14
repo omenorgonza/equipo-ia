@@ -1073,7 +1073,7 @@ def vigia_codigo(srv, cada_s: float = 10.0) -> None:
 
 
 def relanzar_panel(puerto: int) -> None:
-    cmd = [sys.executable, str(E.LAB / "equipo.py"), "panel", "--puerto", str(puerto), "--no-abrir"]
+    cmd = [sys.executable, str(E.LAB / "equipo.py"), "panel", "--puerto", str(puerto), "--sin-navegador"]
     print("Código nuevo del equipo: relanzo el panel (el navegador se reconecta solo)…", flush=True)
     if os.name == "nt":
         subprocess.Popen(cmd, cwd=E.LAB)
