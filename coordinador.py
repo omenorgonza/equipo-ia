@@ -6515,8 +6515,7 @@ class Procesador:
         rev, meta = t.get("revision") or {}, t.get("revision_meta") or {}
         if (meta.get("flecos") or {}).get("issue") or not rev.get("completa_sha"):
             return (meta.get("flecos") or {}).get("issue")
-        menores = menores_del_ciclo(rev)
-        if not menores:
+        if not (menores := menores_del_ciclo(rev)):
             return None
         autor = (meta.get("escalada") or {}).get("de") or rev["rondas"][0]["autor"]
         ag = self.cfg["agentes"].get(autor) or {}
@@ -6524,8 +6523,7 @@ class Procesador:
                                       if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
 
         def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
-            """Cuerpo con TODOS los menores; solo se acortan los textos. largo_criterio 0 = un criterio que remite a
-            la lista (para no duplicarla cuando son muchos)."""
+            """Incluye todos los menores. Con largo_criterio cero, un único criterio remite a la lista."""
             lista = []
             for h in menores:
                 ruta = _corto(publicable(h["archivo"]), largo_ruta).replace("`", "'")
