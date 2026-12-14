@@ -13,10 +13,11 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import wait
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, main_thread
 from uuid import uuid4
 
 from iateam import autonomo
@@ -50,24 +51,39 @@ def latir(ruta: Path) -> None:
         print(f"No pude escribir el latido {ruta}: {exc}", flush=True)
 
 
-@contextlib.contextmanager
-def latido_coordinador(estado: Path):
-    """Mantiene el latido durante trabajos largos, también cuando el agente está ocupado."""
-    fin = Event()
-    ruta = estado / "coordinador.latido"
+def latido_coordinador(estado: Path) -> None:
+    if os.environ.get(GESTIONADO) == "1":
+        latir(estado / "coordinador.latido")
 
-    def latidos():
-        while not fin.wait(PERIODO):
-            latir(ruta)
 
-    latir(ruta)
-    hilo = Thread(target=latidos, daemon=True)
-    hilo.start()
-    try:
-        yield
-    finally:
-        fin.set()
-        hilo.join()
+def _esperando_hijo(marco) -> bool:
+    while marco is not None:
+        if marco.f_code.co_filename == subprocess.__file__:
+            return True
+        marco = marco.f_back
+    return False
+
+
+def vigia_coordinador(estado: Path, hilo: Thread | None = None) -> None:
+    """Late solo mientras el hilo principal espera a un proceso hijo (agente, git, gh: todos con tiempo máximo).
+    Un cuelgue en el propio Python deja caducar el latido y el vigilante reinicia el coordinador."""
+    ident = (hilo or main_thread()).ident
+
+    def bucle():
+        while True:
+            time.sleep(PERIODO)
+            if _esperando_hijo(sys._current_frames().get(ident)):
+                latido_coordinador(estado)
+
+    Thread(target=bucle, daemon=True).start()
+
+
+def esperar_agentes(estado: Path, futuros) -> None:
+    """El bucle sigue respondiendo mientras los agentes trabajan en paralelo."""
+    pendientes = set(futuros)
+    while pendientes:
+        latido_coordinador(estado)
+        _, pendientes = wait(pendientes, timeout=PERIODO)
 
 
 def limpiar_sesion(identificador: str) -> None:
@@ -102,6 +118,7 @@ class Servicio:
     proyecto: str = ""
     ocupado: Callable[[], bool] = lambda: False
     parada: Path | None = None
+    es_panel: bool = False  # sin sesión ni señal al grupo: los trabajos de `lanzar_trabajo` sobreviven al reinicio
     proceso: subprocess.Popen | None = field(default=None, init=False)
     arranque: float = field(default=0, init=False)
     identificador: str = field(default="", init=False)
@@ -122,7 +139,10 @@ class Servicio:
         self.latido.parent.mkdir(parents=True, exist_ok=True)
         self.latido.unlink(missing_ok=True)
         env = dict(os.environ, EQUIPO_IA_PROYECTO=self.proyecto, PYTHONUNBUFFERED="1", **{GESTIONADO: "1"})
-        self.identificador = env[SESION] = uuid4().hex
+        if self.es_panel:
+            env.pop(SESION, None)
+        else:
+            self.identificador = env[SESION] = uuid4().hex
         with self.log.open("a", encoding="utf-8") as salida:
             self.proceso = subprocess.Popen(self.cmd, cwd=lab, env=env, stdin=subprocess.DEVNULL,
                                             stdout=salida, stderr=subprocess.STDOUT, start_new_session=True)
@@ -131,16 +151,18 @@ class Servicio:
     def detener(self) -> None:
         if self.proceso is None:
             return
+        enviar = os.kill if self.es_panel else os.killpg
         if self.proceso.poll() is None:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proceso.pid, signal.SIGINT)
+                enviar(self.proceso.pid, signal.SIGINT)
         try:
             self.proceso.wait(timeout=PLAZO_PARADA)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proceso.pid, signal.SIGKILL)
+                enviar(self.proceso.pid, signal.SIGKILL)
             self.proceso.wait()
-        limpiar_sesion(self.identificador)
+        if self.identificador:
+            limpiar_sesion(self.identificador)
         self.proceso = None
 
 
@@ -195,7 +217,7 @@ def vigilar(E, puerto):
             print("Ya hay un vigilante en marcha.")
             return
         panel = Servicio([sys.executable, str(E.LAB / "equipo.py"), "panel", "--puerto", str(puerto),
-                          "--sin-navegador"], estado / f"panel-{puerto}.latido", estado / "panel.log")
+                          "--sin-navegador"], estado / f"panel-{puerto}.latido", estado / "panel.log", es_panel=True)
         servicios = {}
         fin = Event()
         anteriores = {s: signal.signal(s, lambda *_: fin.set()) for s in (signal.SIGINT, signal.SIGTERM)}
@@ -236,7 +258,9 @@ def autoarranque(lab: Path, activar: bool, puerto: int) -> None:
         args = (sys.executable, lab / "equipo.py", "vigilante", "--puerto", puerto)
         comando = " ".join(json.dumps(str(arg).replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
                            for arg in args)
+        ruta = json.dumps("PATH=" + os.environ.get("PATH", os.defpath).replace("%", "%%"), ensure_ascii=False)
         texto = ("[Unit]\nDescription=Vigilante de Equipo IA\n\n[Service]\n"
+                 f"WorkingDirectory={str(lab).replace('%', '%%')}\nEnvironment={ruta}\n"
                  f"ExecStart={comando}\nKillMode=mixed\nRestart=on-failure\nRestartSec=5\n"
                  "\n[Install]\nWantedBy=default.target\n")
         unidad.parent.mkdir(parents=True, exist_ok=True)
