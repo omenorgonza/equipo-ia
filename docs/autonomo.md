@@ -47,9 +47,11 @@ Con la gestión activa, en cada ciclo el coordinador integra sola (`gh pr merge 
 que cumple todo, en el mismo **orden de integración** que muestra el panel (dependencias y cadenas primero):
 
 - CI en verde (sin `ci.checks` en el config también vale una PR sin CI), sin borrador y sin conflictos;
-- sus dependencias ya integradas; la tarjeta sin Bloqueo, de un autor de `autores_autorizados` y no es una madre;
+- sus dependencias ya integradas (en Done o PRO, o cerradas si no están en el tablero; se comprueba cada una, el
+  orden no basta); la tarjeta sin Bloqueo, de un autor de `autores_autorizados` y no es una madre;
 - no toca `.github/workflows/`: esa PR **se queda en Review**, con un comentario en la issue (una sola vez, con
-  mención a Óscar) y un aviso en el panel, para que la integre a mano.
+  mención a Óscar) y un aviso en el panel, para que la integre a mano. Esto se mira antes que lo demás, así que el
+  aviso sale aunque la PR tampoco cumpla otra condición (CI en rojo, conflictos…).
 
 Tras integrar, la tarjeta pasa a **Done** y, si se integró alguna, se pide la actualización del equipo (lo mismo que
 «Actualizar ahora»). En el primer hueco sin tareas en curso, el coordinador hace el pull y se reinicia, y el panel se

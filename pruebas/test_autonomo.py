@@ -347,6 +347,19 @@ class Integrar(unittest.TestCase):
         avisos = A.avisos_integracion(resumen, C.D.huella)
         self.assertEqual([a["id"] for a in avisos], ["auto_a_mano"])
 
+    def test_workflow_avisa_aunque_falle_otro_filtro(self):
+        cola = ColaIntegrar([card(1, T.REVIEW)])
+        hechas, resumen = self.integrar(cola, {1: pr(1, ci="rojo", archivos=[".github/workflows/ci.yml"])})
+        self.assertEqual((hechas, resumen, len(cola.comentarios)), ([], {"auto_a_mano": [1]}, 1))
+
+    def test_no_integra_si_su_dependencia_sigue_pendiente(self):
+        cola = ColaIntegrar([card(1, T.REVIEW), card(2, T.REVIEW, deps=(1,)), card(3, T.REVIEW, deps=(9,))])
+        prs = {1: pr(1, archivos=[".github/workflows/ci.yml"]), 2: pr(2), 3: pr(3)}
+        self.assertEqual(self.integrar(cola, prs)[0], [])
+        cola = ColaIntegrar([card(1, T.REVIEW), card(2, T.REVIEW, deps=(1,)), card(3, T.REVIEW, deps=(9,))])
+        cola.cerradas = {9}
+        self.assertEqual(self.integrar(cola, {1: pr(1), 2: pr(2), 3: pr(3)})[0], [1, 2, 3])  # en la misma pasada
+
     def test_tope_diario(self):
         self.guardar({"activo": True, "max_integraciones_dia": 1})
         cola = ColaIntegrar([card(1, T.REVIEW), card(2, T.REVIEW)])

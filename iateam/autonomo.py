@@ -170,8 +170,11 @@ def toca_a_mano(archivos) -> list[str]:
     return [a for a in archivos or [] if str(a).replace("\\", "/").startswith(RUTAS_A_MANO)]
 
 
-def motivo_integrar(it: dict, pr: dict | None, cfg: dict) -> str | None:
-    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo."""
+def motivo_integrar(it: dict, pr: dict | None, cfg: dict, por_clave: dict | None = None, T=None,
+                    dep_lista=lambda _n: False) -> str | None:
+    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo. Los workflows se miran primero."""
+    if pr and toca_a_mano(pr.get("archivos")):
+        return f"toca {', '.join(toca_a_mano(pr.get('archivos'))[:3])}"
     ci_ok = ("verde",) if (cfg.get("ci") or {}).get("checks") else ("verde", "sin_ci")
     if it.get("bloqueo"):
         return "tiene Bloqueo"
@@ -179,8 +182,12 @@ def motivo_integrar(it: dict, pr: dict | None, cfg: dict) -> str | None:
         return "autor no autorizado"
     if not pr or pr.get("borrador") or pr.get("conflicto") or pr.get("ci") not in ci_ok:
         return "PR sin abrir, en borrador, con conflictos o sin CI en verde"
-    if toca_a_mano(pr.get("archivos")):
-        return f"toca {', '.join(toca_a_mano(pr.get('archivos'))[:3])}"
+    for d in (T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"] if T else []):
+        dep = (por_clave or {}).get((it["repo"].lower(), d))
+        if dep and dep["abierta"] and dep["estado"] not in (T.DONE, T.PRO):
+            return f"espera dependencia #{d} (en {dep['estado'] or 'sin estado'})"
+        if dep is None and not fuera_lista(dep_lista, d):
+            return f"espera dependencia #{d} (fuera del tablero y sin cerrar)"
     return None
 
 
@@ -231,15 +238,16 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
         return []
     prs = T.prs_abiertas(cfg["repo"], cfg["gh_bin"])
     cuenta, integradas = _cuenta(ruta_cuenta, hoy), []
+    por_clave = {(it["repo"].lower(), it["numero"]): it for it in cola.items}
     for e in ordenar(cola.items):
         it = review.get(e["numero"]) if e["repo"].lower() == repo else None
-        if it is None or e.get("conflicto"):
+        if it is None:
             continue
-        m = motivo_integrar(it, prs.get(e["numero"]), cfg)
+        m = motivo_integrar(it, prs.get(e["numero"]), cfg, por_clave, T, cerrada_en_github(cola.gh))
         if m and m.startswith("toca "):
             resumen.setdefault("auto_a_mano", []).append(it["numero"])
             _avisar_a_mano(cola, it, prs[e["numero"]], m, cuenta, mencion)
-        if m:
+        if m or e.get("conflicto"):
             continue
         if cuenta["n"] >= tope:
             log(f"Gestión automática: tope de {tope} integraciones hoy; #{it['numero']} espera a mañana")
@@ -254,8 +262,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
             log(f"#{it['numero']}: Gestión automática: no pude integrar la PR #{e['pr']} ({str(ex)[:160]})")
             continue
         cuenta["n"] += 1
-        integradas.append(it["numero"])
-        log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
+        integradas.append(it["numero"])        log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
         try:
             cola.t.mover(it["item_id"], T.DONE)
             it["estado"] = T.DONE

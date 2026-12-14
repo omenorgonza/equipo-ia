@@ -946,47 +946,74 @@ auto_estado "$(INT_APARTADAS="$INT_APARTADAS" IW="$IW" IC="$IC" python3 -c "impo
 d = json.loads(os.environ['INT_APARTADAS'] or '{}')
 d.update({os.environ[k]: 'Backlog' for k in ('IW', 'IC') if os.environ.get(k)}); print(json.dumps(d))")"
 config_demo restaurar
-# Reinicio del panel en segundo plano (#244): el relanzamiento usa --sin-navegador y vuelve al mismo puerto.
-python3 - <<'PY' && ok "panel relanzado con --sin-navegador: no abre el navegador y responde en el mismo puerto" \
+# Reinicio del panel en segundo plano (#244), de verdad: un panel arrancado con la orden normal (abre el navegador) en
+# un laboratorio copia; llega un commit nuevo y su vigía lo relanza solo: mismo proceso (exec), mismo puerto, otra
+# instancia y sin volver a abrir el navegador. Nada se intercepta.
+python3 - "$S.relanzar-panel" "$ORIG" <<'PY' \
+  && ok "panel relanzado solo tras actualizarse: --sin-navegador no abre el navegador y responde en el mismo puerto" \
   || mal "reinicio del panel con --sin-navegador"
-import os, socket, stat, subprocess, sys, tempfile, time, urllib.request
-import panel as P
-cmd = []
-P.os.execv = lambda exe, args: cmd.extend(args)
-P.relanzar_panel(0)
-assert "--sin-navegador" in cmd and "--no-abrir" not in cmd, cmd
-with tempfile.TemporaryDirectory() as d:
-    marca = os.path.join(d, "abierto")
-    for nombre in ("explorer.exe", "wslview", "xdg-open"):  # «navegadores» que dejan constancia si se abren
-        ruta = os.path.join(d, nombre)
-        open(ruta, "w").write(f"#!/bin/sh\necho \"$@\" >> {marca}\n")
-        os.chmod(ruta, os.stat(ruta).st_mode | stat.S_IEXEC)
-    env = {**os.environ, "PATH": d + os.pathsep + os.environ["PATH"]}
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0)); puerto = s.getsockname()[1]
+import json, os, socket, stat, subprocess, sys, time, urllib.request
+from pathlib import Path
+import equipo as E
+d, orig = Path(sys.argv[1]), Path(sys.argv[2]); d.mkdir(parents=True, exist_ok=True); lab = d / "lab"
+def g(*a):
+    subprocess.run(["git", "-C", str(lab), "-c", "user.name=ensayo", "-c", "user.email=ensayo@example.invalid", *a],
+                   check=True, capture_output=True)
+subprocess.run(["git", "init", "-q", "-b", "main", str(lab)], check=True)
+for rel in subprocess.run(["git", "ls-files"], cwd=orig, capture_output=True, text=True, check=True).stdout.splitlines():
+    if (orig / rel).is_file():
+        (lab / rel).parent.mkdir(parents=True, exist_ok=True); (lab / rel).write_bytes((orig / rel).read_bytes())
+g("add", "-A"); g("commit", "-qm", "base")
+(lab / "equipo.json").write_text(json.dumps({**E.equipo_cfg(), "actualizacion": {"modo": "automatica", "humo": []},
+                                             "diagnosticos": {"comprobar_codigo_min": 0}}), encoding="utf-8")
+marca = d / "abierto"
+for nombre in ("explorer.exe", "wslview", "xdg-open"):  # «navegadores» que dejan constancia si se abren
+    ruta = d / nombre
+    ruta.write_text(f"#!/bin/sh\necho \"$@\" >> {marca}\n"); ruta.chmod(ruta.stat().st_mode | stat.S_IEXEC)
+env = {k: v for k, v in os.environ.items() if k != "EQUIPO_IA_PROYECTO"}
+env.update(PATH=f"{d}{os.pathsep}{env['PATH']}", PYTHONUNBUFFERED="1")
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0)); puerto = s.getsockname()[1]
+log = d / "panel.log"
+leer_log = lambda: log.read_text(errors="replace")
 
-    def panel(args):
-        p = subprocess.Popen([sys.executable, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(120):
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/estado", timeout=30).read()
-                return p
-            except OSError:
-                time.sleep(0.25)
+def instancia():
+    for _ in range(360):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/estado", timeout=30) as r:
+                return json.load(r)["instancia"]
+        except OSError:
+            time.sleep(0.25)
+    raise AssertionError(f"el panel no respondió en {puerto}\n{leer_log()[-3000:]}")
+
+with log.open("w") as salida:
+    p = subprocess.Popen([sys.executable, "equipo.py", "panel", "--puerto", str(puerto)], cwd=lab, env=env,
+                         stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT, start_new_session=True)
+try:
+    antes = instancia()
+    for _ in range(40):  # control: el arranque normal sí abre el navegador
+        if marca.exists():
+            break
+        time.sleep(0.25)
+    assert marca.exists(), "el navegador simulado no se abrió en el arranque normal"
+    marca.unlink()
+    (lab / "docs").mkdir(exist_ok=True); (lab / "docs" / "relanzar.md").write_text("nuevo\n", encoding="utf-8")
+    g("add", "docs/relanzar.md"); g("commit", "-qm", "código nuevo")  # llega la actualización
+    fin = time.monotonic() + 150
+    while time.monotonic() < fin and "relanzo el panel" not in leer_log():
+        assert p.poll() is None, leer_log()[-3000:]
+        time.sleep(0.5)
+    assert "relanzo el panel" in leer_log(), f"el vigía no relanzó el panel\n{leer_log()[-3000:]}"
+    despues = instancia()
+    assert despues != antes and p.poll() is None, (antes, despues)  # mismo proceso y mismo puerto, código nuevo
+    time.sleep(1)
+    assert not marca.exists(), marca.read_text()
+finally:
+    p.terminate()
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
         p.kill()
-        raise AssertionError(f"el panel no respondió en {puerto}: {args}")
-    p = panel(["equipo.py", "panel", "--puerto", str(puerto)])  # control: sin la opción, sí se abre
-    p.terminate(); p.wait(10)
-    time.sleep(0.5)
-    assert os.path.exists(marca), "el navegador simulado no se abrió sin --sin-navegador"
-    os.remove(marca)
-    args = [a if a != "0" else str(puerto) for a in cmd[1:]]  # el mismo comando del relanzamiento, en este puerto
-    p = panel(args)
-    p.terminate(); p.wait(10)
-    p = panel(args)  # tras cerrarse, el relanzado vuelve a coger el mismo puerto
-    p.terminate(); p.wait(10)
-    time.sleep(0.5)
-    assert not os.path.exists(marca), open(marca).read()
 PY
 tarea() {  # tarea <proyecto> <json> → imprime «código cuerpo»
   curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -H "X-Token: $TOKEN" -d "$2" "$API/$1/tarea"
