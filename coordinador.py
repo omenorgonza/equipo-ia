@@ -5135,10 +5135,8 @@ class Procesador:
                                                   CAUSA_DESBORDE))
                     raise
             self._motor_disponible(numero, agente)
-            # #187: OpenCode puede cortarse así y salir con código 0, con o sin cambios a medias: lo que dejó no es
-            # una entrega (el reintento o el escalado limpian el worktree)
-            desborde = bloqueo_desborde(r)
-            if desborde:
+            # #187: OpenCode puede salir con código 0 tras un desborde y dejar cambios a medias.
+            if desborde := bloqueo_desborde(r):
                 desborde.evidencia = f"Log: {logp}"
                 raise desborde
             tiempos = self._tiempos(con, numero)
@@ -6122,8 +6120,7 @@ class Procesador:
         for ronda in reversed(rev["rondas"]):
             if ronda["autor"] != agente:
                 break
-            lineas = ronda.get("lineas") or 0
-            if lineas >= MIN_LINEAS_FRENO:
+            if (lineas := ronda.get("lineas") or 0) >= MIN_LINEAS_FRENO:
                 antes = lineas
         maximo = int(self.cfg["revision"].get("crecimiento_max", 50) or 0)
         if maximo <= 0 or antes < MIN_LINEAS_FRENO:
