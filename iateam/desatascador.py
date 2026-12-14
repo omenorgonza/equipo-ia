@@ -210,8 +210,9 @@ def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos:
         p.git.run("commit", "-m", f"Issue #{n}: desatascador ({motor})\n\nAgente-IA: {motor}", cwd=wt,
                   comprobar=False)
         acc = {"desde": "ci" if diag.get("caso") == "ci-rojo" else None, "aceptar": False}
-    elif que == "demostrado" and any((o.get("accion") or {}).get("tipo") == "aceptar" for o in diag["opciones"]):
-        acc = {"desde": None, "aceptar": True}
+    elif que == "demostrado" and explicacion.strip() and any(
+            (o.get("accion") or {}).get("tipo") == "aceptar" for o in diag["opciones"]):
+        acc = {"desde": None, "aceptar": True}  # #293: solo se acepta con la prueba de que el hallazgo es falso
     if acc is None:
         return nivel_3(p, C, n, firma, f"`{motor}` no ha podido desatascarla"
                        + (f": {C.publicable(explicacion)}" if explicacion else ""))

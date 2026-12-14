@@ -955,10 +955,51 @@ I4=$(int_pasada)
   && [ "$(int_campos "$IC")" = "Testing / Review OPEN" ] && grep -q "tope de 2 integraciones hoy" "$S.int-pasada.log" \
   && ok "integración automática: con max_integraciones_dia = 2 integra #$IB y #$IC espera a mañana" \
   || { cat "$S.int-pasada.log"; mal "integración automática: tope diario ($I3 / $I4; #$IC $(int_campos "$IC"))"; }
+echo "== 5g bis. Caso #282 (#293): freno de crecimiento → «Aceptar el código tal cual» → no se integra sola"
+# IC sale de Review y el cupo de hoy vuelve a 0 (conservando los avisos ya dados): solo queda en juego la nueva
+IX=$(int_review x P0 docs/int-x.md || true)
+IC="$IC" IX="$IX" EQUIPO_IA_PROYECTO=demo python3 - <<'PY' > "$S.int-282.log" 2>&1 \
+  && ok "caso #282: la gestión automática no aplica «Aceptar» (nivel 2) y la revisión queda aceptada con hallazgos" \
+  || { cat "$S.int-282.log"; mal "caso #282: preparación"; }
+import contextlib, json, os, sys
+sys.argv = ["coordinador.py"]
+import coordinador as C
+from iateam import autonomo as A
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os.environ['IC']}")["fields"]["Estado"] = "Backlog"
+json.dump(s, open(st, "w"), indent=1)
+ruta = C.ESTADO / "integraciones.json"
+json.dump({**(json.load(open(ruta)) if ruta.exists() else {}), "n": 0}, open(ruta, "w"))
+n = int(os.environ["IX"])
+causa = "Revisión entre agentes: la corrección hace crecer el diff de 300 a 600 líneas (+100 %); sin más rondas."
+diag = C.D.diagnosticar(causa, n, "", cfg={})
+diag["intento"] = {"firma": "f282"}
+rec = next(o for o in diag["opciones"] if o.get("recomendada"))
+assert rec["titulo"] == "Aceptar el código tal cual" and rec["accion"]["tipo"] == "aceptar", rec
+assert A.opcion_pausa(diag) is None and A.pide_nivel_2(diag), diag   # A2 ya no la aplica: nivel 2
+# Aun así alguien la acepta (Óscar o el desatascador con «demostrado»): queda aceptada con hallazgos pendientes
+with contextlib.closing(C.db()) as con:
+    assert C.reservar(con, "oscar/demo-app", n, "local", "Integración x", False)
+    rev = {"aceptada": True, "aceptada_por": "la gestión automática", "completa_sha": "abc"}
+    C.actualizar(con, "oscar/demo-app", n, estado="revision", paso="review", pid=0,
+                 tiempos=json.dumps({"revision": rev}))
+    con.commit()
+PY
+I5=$(int_pasada)
+[ -z "$I5" ] && [ "$(int_campos "$IX")" = "Testing / Review OPEN" ] && IX="$IX" python3 - <<'PY' \
+  && ok "caso #282: la PR aceptada con hallazgos pendientes se queda en Testing / Review con «Necesita a Óscar»" \
+  || { cat "$S.int-pasada.log"; mal "caso #282: integración ($I5; $(int_campos "$IX"))"; }
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+c = [c for c in s["issues"][f"oscar/demo-app#{os.environ['IX']}"]["comments"]
+     if c.startswith("**⭐ Gestión automática** · Necesita a Óscar") and "hallazgos bloqueantes pendientes" in c]
+assert len(c) == 1, c
+PY
 rm -f estado/actualizar-ahora
-auto_estado "$(INT_APARTADAS="$INT_APARTADAS" IW="$IW" IC="$IC" python3 -c "import json,os
+auto_estado "$(INT_APARTADAS="$INT_APARTADAS" IW="$IW" IC="$IC" IX="$IX" python3 -c "import json,os
 d = json.loads(os.environ['INT_APARTADAS'] or '{}')
-d.update({os.environ[k]: 'Backlog' for k in ('IW', 'IC') if os.environ.get(k)}); print(json.dumps(d))")"
+d.update({os.environ[k]: 'Backlog' for k in ('IW', 'IC', 'IX') if os.environ.get(k)}); print(json.dumps(d))")"
 config_demo restaurar
 # Reinicio del panel en segundo plano (#244), de verdad: un panel arrancado con la orden normal (abre el navegador) en
 # un laboratorio copia; llega un commit nuevo y su vigía lo relanza solo: mismo proceso (exec), mismo puerto, otra

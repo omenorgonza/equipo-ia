@@ -21,17 +21,36 @@ INTEGRACIONES_DIA = "max_integraciones_dia"
 DEFECTO_INTEGRACIONES = 3
 RUTAS_A_MANO = (".github/workflows/",)
 AVISO_NIVEL_2 ="Pendiente de desbloqueo de nivel 2: se ha repetido el mismo fallo."
+AVISO_ACEPTAR = "Pendiente de desbloqueo de nivel 2: aceptar el código con hallazgos pendientes no lo decido solo."
+NECESITA_OSCAR = "Necesita a Óscar"
+
+
+def _recomendada(diag: dict) -> str | None:
+    """Tipo de acción de la opción recomendada."""
+    rec = next((o for o in diag.get("opciones") or [] if o.get("recomendada")), None)
+    return (rec.get("accion") or {}).get("tipo") if rec else None
 
 
 def opcion_pausa(diag: dict) -> int | None:
-    """Número de la opción recomendada si el nivel 1 puede aplicarla."""
+    """Número de la opción recomendada si el nivel 1 puede aplicarla (#293: nunca «aceptar»)."""
     intento = diag.get("intento") or {}
-    if not intento.get("firma") or intento.get("mismo"):
+    if not intento.get("firma") or intento.get("mismo") or _recomendada(diag) != "reanudar":
         return None
-    for n, opcion in enumerate(diag["opciones"], 1):
-        if opcion.get("recomendada"):
-            return n if (opcion.get("accion") or {}).get("tipo") in ("reanudar", "aceptar") else None
-    return None
+    return next(n for n, o in enumerate(diag["opciones"], 1) if o.get("recomendada"))
+
+
+def pide_nivel_2(diag: dict) -> bool:
+    """El nivel 1 no basta: mismo fallo repetido o la recomendada es aceptar el código (#293)."""
+    return bool((diag.get("intento") or {}).get("mismo")) or _recomendada(diag) == "aceptar"
+
+
+def texto_nivel_2(diag: dict) -> str:
+    return AVISO_NIVEL_2 if (diag.get("intento") or {}).get("mismo") else AVISO_ACEPTAR
+
+
+def aceptada_con_pendientes(tiempos: dict) -> bool:
+    """Revisión aceptada sin aprobación de los revisores (hallazgos pendientes): la integra Óscar."""
+    return bool((tiempos.get("revision") or {}).get("aceptada"))
 
 
 def desbloqueo_activo(ruta_cfg: Path, parar: Path) -> bool:
@@ -179,8 +198,10 @@ def toca_a_mano(archivos) -> list[str]:
 
 
 def motivo_integrar(it: dict, pr: dict | None, cfg: dict, por_clave: dict | None = None, T=None,
-                    dep_lista=lambda _n: False) -> str | None:
-    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo. Los workflows se miran primero."""
+                    dep_lista=lambda _n: False, pendientes: bool = False) -> str | None:
+    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo. Lo que pide a Óscar va primero."""
+    if pr and pendientes:
+        return "se aceptó con hallazgos bloqueantes pendientes"
     if pr and toca_a_mano(pr.get("archivos")):
         return f"toca {', '.join(toca_a_mano(pr.get('archivos'))[:3])}"
     ci_ok = ("verde",) if (cfg.get("ci") or {}).get("checks") else ("verde", "sin_ci")
@@ -224,7 +245,8 @@ def _avisar_a_mano(cola, it: dict, pr: dict, motivo_txt: str, cuenta: dict, menc
     if clave in cuenta["avisadas"]:
         return
     try:
-        cola.gh.comentar(it["numero"], f"{CABECERA_PAUSA}{(' · ' + mencion) if mencion else ''}\n\nLa PR #{pr['pr']} "
+        cola.gh.comentar(it["numero"], f"{CABECERA_PAUSA} · {NECESITA_OSCAR}{(' · ' + mencion) if mencion else ''}"
+                         f"\n\nLa PR #{pr['pr']} "
                          f"{motivo_txt}: no la integro sola. Se queda en Testing / Review para que la integres a mano.")
         cuenta["avisadas"].append(clave)
     except Exception as e:  # noqa: BLE001 — se reintenta en la pasada siguiente
@@ -232,10 +254,10 @@ def _avisar_a_mano(cola, it: dict, pr: dict, motivo_txt: str, cuenta: dict, menc
 
 
 def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuenta: Path, resumen: dict,
-             pedir_actualizacion, hoy: str, mencion: str = "") -> list[int]:
+             pedir_actualizacion, hoy: str, mencion: str = "", pendientes=lambda _n: False) -> list[int]:
     """A4 (#244): integra las PR de Review que cumplen todo, en el orden de integración y hasta el tope diario;
     la tarjeta pasa a Done y, si se integró alguna, se pide la actualización del equipo. `ordenar(items)` es
-    `orden_integracion.consultar`."""
+    `orden_integracion.consultar`; `pendientes(n)`: su revisión se aceptó con hallazgos (#293)."""
     tope = max_integraciones(ruta_cfg)
     if not leer(ruta_cfg)["activo"] or cola.nombre != "tablero" or tope == 0:
         return []
@@ -251,9 +273,10 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
         it = review.get(e["numero"]) if e["repo"].lower() == repo else None
         if it is None:
             continue
-        m = motivo_integrar(it, prs.get(e["numero"]), cfg, por_clave, T, cerrada_en_github(cola.gh))
-        if m and m.startswith("toca "):
-            resumen.setdefault("auto_a_mano", []).append(it["numero"])
+        pend = bool(prs.get(e["numero"])) and pendientes(it["numero"])
+        m = motivo_integrar(it, prs.get(e["numero"]), cfg, por_clave, T, cerrada_en_github(cola.gh), pend)
+        if m and (pend or m.startswith("toca ")):
+            resumen.setdefault("auto_pendientes" if pend else "auto_a_mano", []).append(it["numero"])
             _avisar_a_mano(cola, it, prs[e["numero"]], m, cuenta, mencion)
         if m or e.get("conflicto"):
             continue
@@ -286,9 +309,10 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
 
 
 def avisos_integracion(resumen: dict, huella) -> list[dict]:
-    """Avisos del panel: PR que se quedan en Review por tocar workflows o por el tope diario."""
+    """Avisos del panel: PR que se quedan en Review por hallazgos aceptados, workflows o el tope diario."""
     salida = []
-    for clave, texto in (("auto_a_mano", "toca .github/workflows/: intégrala a mano"),
+    for clave, texto in (("auto_pendientes", f"se aceptó con hallazgos pendientes: {NECESITA_OSCAR}"),
+                         ("auto_a_mano", "toca .github/workflows/: intégrala a mano"),
                          ("auto_tope_integraciones", "espera: ya se alcanzó max_integraciones_dia")):
         ns = sorted(set(resumen.get(clave) or []))
         if ns:

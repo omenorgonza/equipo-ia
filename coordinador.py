@@ -4182,8 +4182,8 @@ class Procesador:
                              traductor=traductor_avisos() or False)   # False: plantilla, sin volver a buscarlo
         except Exception as e:  # noqa: BLE001 — sin esto, guardar_opciones lo prepara como siempre
             log(f"#{numero}: no pude preparar el aviso ({_corto(str(e), 160)})")
-        if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and diag.get("intento", {}).get("mismo"):
-            diag["desbloqueo_nivel"] = 2
+        if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and A.pide_nivel_2(diag):
+            diag["desbloqueo_nivel"] = 2  # #293: también si la recomendada es aceptar el código tal cual
         try:  # #59: `/opcion N` en la issue elige entre estas mismas opciones
             D.guardar_opciones(ESTADO, numero, diag)
         except OSError as e:
@@ -4244,7 +4244,7 @@ class Procesador:
             "### ¿Se ha perdido algo?", "", sin_html(diag.get("perdido") or ""), "",
             *tabla, "",
             "### Si no haces nada", "", sin_html(diag.get("si_no_haces_nada") or ""), "",
-            *([A.AVISO_NIVEL_2, ""] if diag.get("desbloqueo_nivel") == 2 else []),
+            *([A.texto_nivel_2(diag), ""] if diag.get("desbloqueo_nivel") == 2 else []),
             sin_html(D.ayuda_movil(opciones)), "",
             "<details>", f"<summary>{AVISO_PAUSA.strip('*')} — detalles técnicos</summary>", "",
             *(sin_html(x) for x in tecnico), "", "</details>", ""])
@@ -7113,11 +7113,13 @@ def gestion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
 
 def integracion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
     """#244: integra las PR de Review que cumplen todo y pide la actualización (reglas en iateam/autonomo.py)."""
-    integradas = A.integrar(
-        cfg, cola, PD / "config.json", STOP_PATH, T,
-        lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
-        ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"), D.mencion(cfg),
-    )
+    with contextlib.closing(db()) as con:  # #293: las aceptadas con hallazgos pendientes las integra Óscar
+        integradas = A.integrar(
+            cfg, cola, PD / "config.json", STOP_PATH, T,
+            lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
+            ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"), D.mencion(cfg),
+            pendientes=lambda n: A.aceptada_con_pendientes(
+                json.loads((obtener(con, cfg["repo"], n) or {"tiempos": None})["tiempos"] or "{}")))
     V.limpiar_pausas(ESTADO, integradas)
     return integradas
 

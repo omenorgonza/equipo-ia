@@ -137,6 +137,18 @@ class Niveles(unittest.TestCase):
         self.assertEqual(self.lanzar(), "demostrado")
         self.assertTrue(self.C.reanudar_tarea.call_args.kwargs["aceptar"])
 
+    def test_solo_acepta_con_demostrado(self):
+        """#293: «arreglado» sin cambios, «no_puedo» o «demostrado» sin prueba no aceptan la revisión."""
+        self.cambiados = []
+        for texto in ("RESULTADO: arreglado\nEXPLICACIÓN: ya está", "RESULTADO: no_puedo\nEXPLICACIÓN: x",
+                      "RESULTADO: demostrado", "Acepto el código tal cual"):
+            with self.subTest(texto=texto):
+                self.p.cfg["desatascador"]["max_sesiones"] = 99
+                self.diag["intento"]["firma"] = texto
+                self.respuesta = salida(texto)
+                self.assertEqual(self.lanzar(), "nivel_3")
+        self.C.reanudar_tarea.assert_not_called()
+
     def test_cambios_fuera_de_los_permitidos_se_deshacen_y_nivel_3(self):
         self.cambiados = ["src/a.py", "coordinador.py"]
         self.assertEqual(self.lanzar(), "nivel_3")
