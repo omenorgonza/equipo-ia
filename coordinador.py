@@ -4210,7 +4210,10 @@ class Procesador:
                                                  diag["opciones"], automatico=True)
                 self.gh.comentar(numero, respuesta)
             elif f and diag.get("desbloqueo_nivel") == 2:  # #242: desatascador (nivel 2) o aviso (nivel 3)
-                DS.nivel_2(self, sys.modules[__name__], con, obtener(con, self.repo, numero), diag, b.causa, texto_ev)
+                modulo = sys.modules[__name__]
+                resultado = DS.nivel_2(self, modulo, con, obtener(con, self.repo, numero), diag, b.causa, texto_ev)
+                A.prevenir_atasco(self, modulo, f, (diag.get("intento") or {}).get("firma") or D.firma_fallo(diag),
+                                  b.causa, texto_ev, resultado)
         except Exception as e:
             log(f"#{numero}: no se pudo actualizar GitHub al bloquear: {e}")
 
@@ -7123,7 +7126,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     con = db()
     resumen: dict[str, list[int]] = {}
     proc.arreglos_automaticos(con, resumen)  # #58: casos seguros (merge limpio, index.lock viejo, cuota renovada)
-    DS.reintentar_esperas(proc, sys.modules[__name__], con)  # #242: desatascador que esperaba cuota
+    A.reintentar_desatascos(proc, sys.modules[__name__], con)
     # #59: `/opcion N` o `/agente X` del dueño en la issue (antes de leer la cola: lo reanudado se recoge ya)
     proc.ordenes_movil(con, resumen)
     candidatos: list[dict] = []

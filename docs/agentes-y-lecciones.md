@@ -381,3 +381,10 @@ candidatas las viñetas que empiezan por una ruta de archivo y conserva las regl
 de Git o retira el archivo antiguo si Git no lo seguía. Las reglas locales son compartidas por los proyectos
 del laboratorio y se guardan en la carpeta ignorada `estado/`. Hasta tener un archivo local para un agente,
 se leen las lecciones versionadas de `lecciones/<agente>.md`.
+
+### Lecciones automáticas tras un atasco
+
+Tras un desbloqueo de nivel 2 o 3, el coordinador puede guardar una regla para el agente que llevaba la tarea.
+Por ejemplo, una CI que identifica un exceso de líneas produce una lección para comprobar los topes antes de
+entregar cambios. Las lecciones se deduplican y se guardan en `estado/lecciones/<agente>.md`, igual que las
+promovidas manualmente.

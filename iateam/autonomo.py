@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import date
 from pathlib import Path
+from threading import Lock
 
-from iateam.sistema import log
+from iateam.sistema import _paginas_json, log
 
 CLAVE = "autonomo"
 MAX_A_LA_VEZ = (1, 2, 3, 4, 5)
 DEFECTO = {"activo": False, "max_a_la_vez": 1}
 EPICAS = ("épica", "epica", "epic")
+ORIGEN_AUTO = "origen:auto"
+MAX_PREVENCIONES_DIA = 3
+_lock_prevencion = Lock()
 CABECERA_PAUSA = "**⭐ Gestión automática**"
 INTEGRACIONES_DIA = "max_integraciones_dia"
 DEFECTO_INTEGRACIONES = 3
@@ -83,6 +89,8 @@ def motivo(it: dict, por_clave: dict, T, agentes: dict, autorizados, sin_cuota,
         return "tarea madre dividida: la hacen sus subtareas"
     if es_epica(it):
         return "épica: se reparte en tarjetas propias"
+    if ORIGEN_AUTO in (it.get("etiquetas") or []):
+        return "prevención automática pendiente de concretar"
     if it.get("bloqueo"):
         return "tiene Bloqueo"
     if (it.get("autor") or "").lower() not in {a.lower() for a in autorizados or []}:
@@ -289,6 +297,113 @@ def avisos_integracion(resumen: dict, huella) -> list[dict]:
                            "texto": f"Gestión automática: {lista} en Testing / Review {texto}",
                            "huella": huella(clave, lista)})
     return salida
+
+
+
+def _regla_prevencion(causa: str, evidencia: str) -> str:
+    if "fuera de alcance" in causa:
+        return "Revisa el diff antes de entregarlo y limita los cambios a los archivos permitidos."
+    if "sin modificar" in causa:
+        return "Comprueba que el diff incluye los cambios pedidos antes de dar la tarea por terminada."
+    if causa.startswith("Pruebas fallidas"):
+        return "Ejecuta el comando de prueba de la tarea y corrige los fallos antes de entregar el cambio."
+    if causa.startswith("CI en rojo") and re.search(r"supera el tope de \d+", evidencia, re.I):
+        return "Comprueba los topes de tamaño de los archivos modificados antes de entregar el cambio."
+    return ""
+
+
+def _tarjeta_prevencion(p, C, registro: Path, firma: str, numero: int, causa: str, resultado: str) -> None:
+    try:
+        fichas = json.loads(registro.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        fichas = {}
+    hoy = date.today().isoformat()
+    clave = f"{p.repo.lower()}:{firma}"
+    marca = f"<!-- prevencion:{firma} -->"
+    ficha = fichas.get(clave)
+
+    def guardar():
+        tmp = registro.with_suffix(".tmp")
+        tmp.write_text(json.dumps(fichas, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(registro)
+
+    repetida = ficha is not None
+    if ficha is None:
+        if sum(x["fecha"] == hoy for x in fichas.values()) >= MAX_PREVENCIONES_DIA:
+            return
+        ficha = fichas[clave] = {"fecha": hoy}
+        guardar()
+    gh = p.gh
+    if "issue" not in ficha:
+        existente = None
+        if repetida:
+            issues = _paginas_json(gh.run("api", f"repos/{p.repo}/issues?state=all&per_page=100", "--paginate"))
+            existente = next((i["number"] for i in issues if "pull_request" not in i
+                              and (i.get("body") or "").startswith(marca)), None)
+        if existente is None:
+            if ficha["fecha"] != hoy:
+                if sum(x["fecha"] == hoy for x in fichas.values()) >= MAX_PREVENCIONES_DIA:
+                    return
+                ficha["fecha"] = hoy
+                guardar()
+            gh.run("label", "create", ORIGEN_AUTO, "--repo", p.repo, "--color", "d4c5f9", "--force")
+            causa = C.publicable(causa)
+            cuerpo = (f"{marca}\n\n### Objetivo\n\nEvitar que se repita el atasco de #{numero}.\n\n"
+                      f"- Causa: {causa}\n- Resultado del desbloqueo: {resultado}\n\n"
+                      "### Criterios de aceptación\n\nIdentificar la causa raíz y comprobar la medida preventiva.")
+            titulo = f"Prevención de #{numero}: {' '.join(causa.split())}"[:120]
+            existente = gh.crear_issue(titulo, ORIGEN_AUTO, cuerpo)
+        ficha["issue"] = existente
+        guardar()
+    n = ficha["issue"]
+    if not ficha.get("planning"):
+        nodo = json.loads(gh.run("issue", "view", str(n), "--repo", p.repo, "--json", "id"))["id"]
+        p.cola.t.mover(p.cola.t.anadir(nodo), C.T.PLANNING)
+        ficha["planning"] = True
+        guardar()
+    elif repetida:
+        gh.comentar(n, f"El mismo atasco se ha repetido en #{numero} (desbloqueo: {resultado}).")
+
+
+def prevenir_atasco(p, C, f, firma: str, causa: str, evidencia: str, resultado: str) -> None:
+    """Registra un atasco escalado y, cuando hay una regla verificable, enseña al agente de la tarea."""
+    if resultado not in ("arreglado", "demostrado", "nivel_3", "reanudado"):
+        return
+    numero, agente = f["issue"], f["agente"]
+    try:
+        with _lock_prevencion:
+            etiquetas = {e["name"] for e in p.gh.issue(numero).get("labels", [])}
+            if ORIGEN_AUTO in etiquetas:
+                return
+            regla = _regla_prevencion(causa, evidencia) if resultado != "demostrado" else ""
+            if regla and agente in p.cfg.get("agentes", {}) and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", agente):
+                try:
+                    C.anadir_leccion(agente, regla, numero)
+                except (OSError, ValueError) as e:
+                    log(f"#{numero}: no pude guardar la lección preventiva ({str(e)[:160]})")
+            if p.cola.nombre == "tablero":
+                _tarjeta_prevencion(p, C, C.ESTADO / "prevenciones.json", firma, numero, causa, resultado)
+    except Exception as e:  # noqa: BLE001 — la prevención no interrumpe el desbloqueo
+        log(f"#{numero}: no pude registrar la prevención ({str(e)[:160]})")
+
+
+def reintentar_desatascos(p, C, con) -> None:
+    """Conserva el contexto anterior al reintento, que puede reanudar y cambiar la tarea."""
+    if not desbloqueo_activo(C.PD / "config.json", C.STOP_PATH):
+        return
+    esperas = C.DS.leer(C.ESTADO)
+    for numero in C.DS.reintentar_esperas(p, C, con):
+        clave = f"issue-{numero}"
+        esp = esperas[clave]["espera"]
+        actual = C.DS.leer(C.ESTADO)[clave]
+        if actual == esperas[clave] and C.STOP_PATH.exists():
+            continue
+        f = C.obtener(con, p.repo, numero)
+        if actual.get("espera"):
+            C.DS.anotar(C.ESTADO, numero, espera=None)
+        if f:
+            resultado = "nivel_3" if actual.get("aviso_n3") == esp["firma"] else "reanudado"
+            prevenir_atasco(p, C, f, esp["firma"], esp["causa"], esp["evidencia"], resultado)
 
 
 def guardar_panel(E, nombre: str, d: dict, cache: dict | None = None) -> tuple[dict, int]:

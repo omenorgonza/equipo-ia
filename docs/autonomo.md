@@ -117,3 +117,13 @@ El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas
 y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6, y la integración y el reinicio del panel con
 `--sin-navegador`, en la 5g. Las pausas y los
 niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.
+
+## Tarjetas de prevención
+
+Al actuar el desatascador (nivel 2) o al escalar a error no controlado (nivel 3), se registra el atasco.
+La primera vez que aparece una firma, se crea una issue en Planning con la etiqueta `origen:auto` y una
+referencia a la tarea original. Si la firma se repite, se añade un comentario a esa misma issue.
+
+El límite es de tres tarjetas nuevas por proyecto y día natural. Las repeticiones se pueden comentar aunque
+se haya alcanzado el límite. Las tarjetas `origen:auto` quedan en Planning hasta que alguien concrete el
+trabajo y las mueva a To Do. Si una de ellas vuelve a atascarse, no genera otra tarjeta ni una lección.
