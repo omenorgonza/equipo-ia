@@ -110,6 +110,13 @@ def autorrevision(autor: str, revisor: str | None) -> bool:
     return autor == EVALUADO and revisor == autor
 
 
+def aceptable(autor: str, rev: dict) -> bool:
+    """La gestión automática no acepta trabajo de local-plus que ningún otro agente haya revisado."""
+    if autor != EVALUADO or rev.get("aceptar") != "autonomo":
+        return True
+    return any(r.get("revisor") not in (None, autor) for r in rev.get("rondas") or [])
+
+
 def exigir_revisor(autor: str, revisor: str) -> str:
     """El revisor de la ronda; para local-plus sin otro revisor, Bloqueo: nunca se integra sin revisar."""
     if autorrevision(autor, revisor):

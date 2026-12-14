@@ -5995,7 +5995,7 @@ class Procesador:
         if publicada:
             self._publicar_rondas(con, numero, rev, meta)
         quitar_estandares(self.cfg, wt)  # la sección de AGENTS.md no cuenta como corrección pendiente
-        if rev.get("aceptar") and not rev.get("repetir") and not self._sucio(wt):
+        if rev.get("aceptar") and not rev.get("repetir") and not self._sucio(wt) and E.aceptable(agente, rev):
             automatico = rev.pop("aceptar") == "autonomo"
             rev.update(completa_sha=self._head(wt), cuando=ahora(), aceptada=True, agotada=False, correccion=None)
             if automatico:

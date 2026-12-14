@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from iateam.errores import Bloqueo
-from iateam.evaluacion import agente_para, agente_sugerido, nota, reparto, reparto_alto
+from iateam.evaluacion import aceptable, agente_para, agente_sugerido, nota, reparto, reparto_alto
 
 RAIZ = Path(__file__).resolve().parents[1]
 if str(RAIZ) not in sys.path:
@@ -155,52 +155,90 @@ class TestRevisionObligatoria(unittest.TestCase):
         self.assertEqual(self.procesador(cfg)._reserva_revisor("claude", {"claude"}, "local-plus"), (None, ""))
 
 
-class TestFlujoRevisionLocalPlus(unittest.TestCase):
-    """Procesador.revisar con _ronda real; solo se simulan git, el registro y la llamada al agente."""
+class TestFlujoPrincipalLocalPlus(unittest.TestCase):
+    """Procesador._procesar real (registro SQLite, revisar y _ronda reales) desde una entrega de local-plus ya
+    confirmada; solo se simulan git, GitHub y la llamada a los agentes."""
+    R = "oscar/x"
     APROBADA = '```json\n{"veredicto": "aprobada", "hallazgos": [], "riesgos": []}\n```'
+    DATOS = {"objetivo": "o", "archivos": ["x"], "criterios": "c", "prueba": "unittest", "dependencias": [],
+             "specs": ""}
     # La configuración intenta quitar la revisión: cero rondas y local-plus como revisor, senior y reserva de sí misma.
     SIN_REVISION = {"rondas_minimas": 0, "revisores": {"local-plus": "local-plus"}, "senior": "local-plus",
                     "reservas": {"local-plus": "local-plus"}}
 
-    def revisar(self, activos):
-        cfg = cfg_reparto(activos=activos, **self.SIN_REVISION)
+    def setUp(self):
+        recursos = self.enterContext(contextlib.ExitStack())
+        self.ruta = Path(recursos.enter_context(tempfile.TemporaryDirectory()))
+        recursos.enter_context(mock.patch.multiple(C, ESTADO=self.ruta, DB_PATH=self.ruta / "registro.db"))
+        self.con = recursos.enter_context(contextlib.closing(C.db()))
+        self.llamados = []
+
+        def invocar(_cfg, nombre, *_a, **_k):
+            self.llamados.append(nombre)
+            return subprocess.CompletedProcess(["agente"], 0, "ok", ""), []
+        for nombre, valor in {"invocar_agente": invocar, "texto_de_agente": mock.Mock(return_value=self.APROBADA),
+                              "CUOTAS": mock.Mock(motor_sin_cuota=mock.Mock(return_value=False)),
+                              "validar_issue": mock.Mock(return_value=("local-plus", dict(self.DATOS)))}.items():
+            recursos.enter_context(mock.patch.object(C, nombre, valor))
+        for nombre in ("cocina_registrar", "quitar_estandares", "log", "progreso_iniciar"):
+            recursos.enter_context(mock.patch.object(C, nombre))
+        recursos.enter_context(mock.patch.object(C.NV, "marcar_nivel"))
+
+    def procesador(self, activos, antes_de_pr):
+        self.con.execute("DELETE FROM tareas")
+        self.llamados.clear()
+        cfg = cfg_reparto(activos=activos, antes_de_pr=antes_de_pr, **self.SIN_REVISION)
         cfg["timeout_agente_s"] = 60
         p = C.Procesador.__new__(C.Procesador)
-        p.cfg, p.git, registro, llamados = cfg, mock.Mock(), {}, []
+        p.cfg, p.repo, p.git, p.gh, p.cola = cfg, self.R, mock.Mock(), mock.Mock(), mock.Mock()
         p.git.run.return_value = "diff --git a/x b/x"
-        for nombre, valor in {"_tiempos": registro, "_head": "abc", "_sucio": False, "_base_del_diff": "base",
-                              "_foto": ("abc", "rama", ""), "_log_archivo": "log", "_toca_intensiva": False}.items():
+        p.gh.crear_o_actualizar_pr.return_value = {"url": "https://pr/3", "number": 3}
+        for nombre, valor in {"_head": "abc", "_sucio": False, "_base_del_diff": "base", "_foto": ("abc", "rama", ""),
+                              "_log_archivo": "log", "_toca_intensiva": False, "_bateria": [], "cuerpo_pr": "cuerpo",
+                              "_estado_escalada_fallos": None}.items():
             setattr(p, nombre, mock.Mock(return_value=valor))
-        for nombre in ("_guardar_revision", "_publicar_rondas", "_paso", "_motor_disponible", "_aprender"):
+        for nombre in ("reconciliar", "_paso", "_marcar", "_motor_disponible", "_aprender", "_publicar_rondas",
+                       "_subir", "traer_rama_remota", "tarjeta_flecos", "publicar_seccion_revision", "pr_lista"):
             setattr(p, nombre, mock.Mock())
         p.turno = mock.Mock(return_value=contextlib.nullcontext())
         p._criterio = lambda wt, rev, criterio, tipo, sha, hallazgos, *a, **k: hallazgos
+        # Entrega ya confirmada; sin revisión previa, también publicada (paso "pr").
+        C.reservar(self.con, self.R, 1, "local-plus", "t", False)
+        C.actualizar(self.con, self.R, 1, paso="commit" if antes_de_pr else "pr", rama="rama",
+                     worktree=str(self.ruta), rama_base="main", commit_base="base", pr_url="https://pr/3", pr_numero=3)
+        return p
 
-        def invocar(_cfg, nombre, *_a, **_k):
-            llamados.append(nombre)
-            return subprocess.CompletedProcess(["agente"], 0, "ok", ""), []
-        cuotas = mock.Mock(motor_sin_cuota=mock.Mock(return_value=False))
-        with mock.patch.object(C, "invocar_agente", invocar), mock.patch.object(C, "CUOTAS", cuotas), \
-                mock.patch.object(C, "texto_de_agente", return_value=self.APROBADA), \
-                mock.patch.object(C, "cocina_registrar"), mock.patch.object(C, "quitar_estandares"), \
-                mock.patch.object(C, "log"), tempfile.TemporaryDirectory() as tmp:
-            try:
-                autor = p.revisar(None, 1, "t", {"objetivo": "o", "archivos": ["x"], "criterios": "c"},
-                                  "local-plus", Path(tmp), "rama", "main", publicada=False)
-            except Bloqueo as b:
-                return b, llamados
-        return autor, llamados
+    def test_otro_agente_revisa_antes_de_integrar_aunque_la_config_la_quite(self):
+        for antes in (False, True):
+            with self.subTest(antes_de_pr=antes):
+                p = self.procesador(("claude", "local-plus"), antes)
+                self.assertEqual(p._procesar(self.con, {"number": 1, "title": "t"}), "revision")
+                self.assertTrue(self.llamados)
+                self.assertEqual(set(self.llamados), {"claude"})
+                rev = json.loads(C.obtener(self.con, self.R, 1)["tiempos"])["revision"]
+                self.assertEqual({r["revisor"] for r in rev["rondas"]}, {"claude"})
+                self.assertEqual(rev["completa_sha"], "abc")
+                p.cola.a_review.assert_called_once_with(1)
 
-    def test_otro_agente_revisa_aunque_la_config_la_quite(self):
-        autor, llamados = self.revisar(("claude", "local-plus"))
-        self.assertEqual(autor, "local-plus")
-        self.assertTrue(llamados)
-        self.assertEqual(set(llamados), {"claude"})
+    def test_sin_otro_agente_activo_se_bloquea_antes_de_integrar(self):
+        for antes in (False, True):
+            with self.subTest(antes_de_pr=antes):
+                p = self.procesador(("local-plus",), antes)
+                with self.assertRaises(Bloqueo):
+                    p._procesar(self.con, {"number": 1, "title": "t"})
+                for paso in (p._subir, p.pr_lista, p.cola.a_review):  # ni se sube ni pasa a review
+                    paso.assert_not_called()
+                self.assertEqual(self.llamados, [])
+                fila = C.obtener(self.con, self.R, 1)
+                self.assertNotEqual(fila["estado"], "revision")
+                self.assertNotIn("completa_sha", json.loads(fila["tiempos"] or "{}").get("revision") or {})
 
-    def test_sin_otro_agente_activo_se_bloquea_sin_integrar(self):
-        resultado, llamados = self.revisar(("local-plus",))
-        self.assertIsInstance(resultado, Bloqueo)
-        self.assertEqual(llamados, [])
+    def test_la_gestion_automatica_no_acepta_sin_revision_ajena(self):
+        self.assertFalse(aceptable("local-plus", {"aceptar": "autonomo", "rondas": []}))
+        self.assertFalse(aceptable("local-plus", {"aceptar": "autonomo", "rondas": [{"revisor": "local-plus"}]}))
+        self.assertTrue(aceptable("local-plus", {"aceptar": "autonomo", "rondas": [{"revisor": "claude"}]}))
+        self.assertTrue(aceptable("local-plus", {"aceptar": True}))  # la acepta Óscar a mano
+        self.assertTrue(aceptable("claude", {"aceptar": "autonomo"}))
 
 
 class TestComandoEvaluar(unittest.TestCase):
