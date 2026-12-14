@@ -45,7 +45,7 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
-from iateam import evaluacion as E, lecciones as L, orden_integracion, vigia_reponer as VR  # noqa: E402  — E: #282; VR: #145
+from iateam import evaluacion as E, lecciones as L, orden_integracion  # noqa: E402  — E: reparto de local-plus (#282)
 import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
 from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
@@ -2563,6 +2563,24 @@ def _huella(p: Path) -> str | None:
         return "?"
 
 
+def _reponer(p: Path, datos: bytes, modo: str | None, enlace: str | None) -> None:
+    """Crea `p` aparte (archivo o enlace a `enlace`) y lo renombra encima: no escribe sobre un posible enlace duro."""
+    viejo = modo is None and p.is_file() and not p.is_symlink()  # conserva sus permisos
+    permisos = p.stat().st_mode & 0o7777 if viejo else 0o755 if modo == "100755" else 0o644
+    tmp = p.with_name(f".{p.name}.vigia-{secrets.token_hex(4)}")
+    try:
+        if enlace is None:
+            tmp.write_bytes(datos)
+            os.chmod(tmp, permisos)  # sin la umask
+        else:
+            os.symlink(enlace, tmp)
+        os.replace(tmp, p)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 class VigiaFuera:
     """Foto de los repositorios que rodean la carpeta del agente (el del lab siempre) antes de lanzarlo; al terminar,
     lo que haya cambiado en ellos se guarda como diff y se deshace. Lo del coordinador (lecciones/, estado, worktrees,
@@ -2697,11 +2715,6 @@ class VigiaFuera:
                            cwd=str(top), capture_output=True, timeout=120)
         return (r.stdout, campos[0]) if r.returncode == 0 else None
 
-    def _con_enlaces(self, top: Path) -> bool:
-        """¿El checkout crea enlaces simbólicos reales (`core.symlinks`, por defecto sí)?"""
-        r = self._git(top, "config", "--type=bool", "core.symlinks")
-        return (r.stdout or "").strip() != "false"
-
     @staticmethod
     def _texto(datos: bytes | None) -> list[str]:
         if datos is None:
@@ -2777,7 +2790,8 @@ class VigiaFuera:
                         en_head = self._en_head(top, rel)
                         antes, modo = en_head if en_head else (None, None)
                         # con core.symlinks=false Git lo deja como archivo regular con la ruta: se repone igual
-                        enlace = os.fsdecode(antes) if modo == "120000" and self._con_enlaces(top) else None
+                        enlaces = (self._git(top, "config", "--type=bool", "core.symlinks").stdout or "").strip()
+                        enlace = os.fsdecode(antes) if modo == "120000" and enlaces != "false" else None
                         restaurable = True
                     nota = ""
                     try:
@@ -2790,7 +2804,7 @@ class VigiaFuera:
                                 p.unlink()
                         else:
                             p.parent.mkdir(parents=True, exist_ok=True)
-                            VR.reponer(p, antes, modo, enlace)
+                            _reponer(p, antes, modo, enlace)
                     except OSError as e:
                         nota = f" (NO restaurado: {e})"
                     _vigia_anotar(clave, _huella(p))
