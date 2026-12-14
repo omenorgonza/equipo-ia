@@ -133,6 +133,11 @@
     "max_subtareas": 6,
     "planificador": ""
   },
+  "_reparto": "Nota (0-10) y nivel de local-plus que se fijan tras su evaluación (`evaluar local-plus`, docs/evaluaciones). Con nivel ≥ 8 (o \"alto\"), el planificador sugiere local-plus para las subtareas cuyos archivos caben en su max_kb_archivos y claude para las demás. Su trabajo siempre lo revisa otro agente: si no hay ninguno activo, la tarea se bloquea. Sin la clave, nada cambia.",
+  "reparto": {
+    "nota": 0,
+    "nivel": 0
+  },
   "diagnosticos": {
     "arreglar_solos": true,
     "notificar_windows": true,

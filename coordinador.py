@@ -45,7 +45,7 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
-from iateam import lecciones as L, orden_integracion  # noqa: E402
+from iateam import evaluacion as E, lecciones as L, orden_integracion  # noqa: E402  — E: reparto de local-plus (#282)
 import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
 from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
@@ -3118,7 +3118,7 @@ def revisor_de(cfg: dict, autor: str) -> str:
     def activo(n) -> bool:
         return n in cfg["agentes"] and cfg["agentes"][n].get("activo", True)
     r = cfg["revision"]["revisores"].get(autor)
-    if activo(r):
+    if activo(r) and not E.autorrevision(autor, r):
         return r
     for n in [cfg["revision"].get("senior"), *cfg["agentes"]]:
         if n != autor and activo(n):
@@ -3683,7 +3683,7 @@ comparten archivos, espera a que esté integrada), de modo que cada PR se revise
 - entre todas cubren todos los criterios de aceptación; cada una lleva criterios comprobables propios;
 - sugiere un agente para cada una entre los activos (usa el junior siempre que la pieza sea sencilla):
 {agentes}
-
+{E.pauta_planificador(cfg)}
 Responde con un resumen breve y, al final, un bloque JSON exactamente con esta forma:
 ```json
 {{"subtareas": [{{"titulo": "…", "objetivo": "…", "archivos": ["…"], "criterios": ["…"], "agente": "…"}}]}}
@@ -5386,6 +5386,7 @@ class Procesador:
         una subtarea no le cabe a ningún agente activo, el plan no vale: devuelve (None, motivo)."""
         for i, s in enumerate(plan, 1):
             kb = kb_archivos(wt, s["archivos"])
+            s["agente"] = E.agente_sugerido(self.cfg, s["agente"], kb)  # #282: reparto de local-plus por su nota
             if self._cabe(s["agente"], kb):
                 continue
             nuevo = self._destino_que_cabe(s["agente"], kb)
@@ -6135,7 +6136,7 @@ class Procesador:
         """Una ronda válida. Si el revisor escribe (o lo intenta) o su veredicto no se entiende, no cuenta y se repite
         una vez; a la segunda, Bloqueo."""
         minimas = self.cfg["revision"]["rondas_minimas"]
-        revisor = original = revisor_de(self.cfg, autor)
+        revisor = original = E.exigir_revisor(autor, revisor_de(self.cfg, autor))  # #282: sin autorrevisión
         sha = self._head(wt)
         diff = self.git.run("-c", "core.quotepath=false", "diff", self._base_del_diff(wt, base, con, numero), "HEAD", cwd=wt)
         if evidencia:
@@ -6268,7 +6269,7 @@ class Procesador:
                     None)
         if otro:
             return otro, f"{motivo}, así que revisa `{otro}` (otro agente activo)"
-        if autor in cadena and libre(autor):
+        if autor in cadena and libre(autor) and not E.autorrevision(autor, autor):
             return autor, (f"{motivo} y no hay otro agente activo que pueda revisar: ⚠ **`{autor}` revisa su propio "
                            "cambio** (en una sesión nueva, sin su conversación). Conviene que Óscar lo mire con más "
                            "cuidado")

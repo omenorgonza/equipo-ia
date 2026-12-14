@@ -8,7 +8,27 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from iateam.evaluacion import agente_para, nota, reparto
+from iateam.errores import Bloqueo
+from iateam.evaluacion import agente_para, agente_sugerido, nota, reparto, reparto_alto
+
+RAIZ = Path(__file__).resolve().parents[1]
+if str(RAIZ) not in sys.path:
+    sys.path.insert(0, str(RAIZ))
+
+import coordinador as C  # noqa: E402
+
+
+def cfg_reparto(nivel=8, activos=("claude", "local-plus"), **revision) -> dict:
+    """Configuración mínima normalizada para el planificador y la revisión."""
+    agentes = {
+        "claude": {"etiqueta": "agent:claude", "proveedor": "anthropic"},
+        "local-plus": {"etiqueta": "agent:local-plus", "proveedor": "ollama", "max_kb_archivos": 40},
+    }
+    for nombre, ag in agentes.items():
+        ag["activo"] = nombre in activos
+    return {"agentes": agentes, "reparto": {"nota": 8.4, "nivel": nivel},
+            "planificacion": C.normalizar_planificacion({}),
+            "revision": C.fusionar(C.REVISION_DEFECTO, revision)}
 
 
 class TestNota(unittest.TestCase):
@@ -71,6 +91,55 @@ class TestAgentePara(unittest.TestCase):
 
     def test_no_importa_coordinador(self):
         self.assertNotIn("coordinador", sys.modules.get("iateam.evaluacion").__dict__)
+
+
+class TestRepartoEnPlanificador(unittest.TestCase):
+    DATOS = {"objetivo": "o", "archivos": ["a.py", "b.py"], "criterios": "c"}
+
+    def test_nivel_alto(self):
+        for rep in ({"nivel": 8}, {"nivel": "9.5"}, {"nivel": "alto"}, {"nota": 8.0}):
+            with self.subTest(rep=rep):
+                self.assertTrue(reparto_alto({"reparto": rep}))
+        for rep in (None, {}, {"nivel": 7.9}, {"nivel": "medio", "nota": 9}, {"nivel": True}, "8"):
+            with self.subTest(rep=rep):
+                self.assertFalse(reparto_alto({"reparto": rep}))
+
+    def test_prompt_indica_local_plus_si_cabe_y_claude_si_no(self):
+        prompt = C.prompt_planificador(cfg_reparto(), 1, "t", self.DATOS, "claude")
+        self.assertIn("sugiere `local-plus` para cada subtarea cuyos archivos sumen como mucho 40 KB y `claude` "
+                      "para las que sumen más", prompt)
+        cfg = cfg_reparto()
+        self.assertEqual(agente_sugerido(cfg, "claude", 39.5), "local-plus")
+        self.assertEqual(agente_sugerido(cfg, "local-plus", 41), "claude")
+
+    def test_sin_reparto_alto_nada_cambia(self):
+        for cfg in (cfg_reparto(nivel=7), cfg_reparto(activos=("claude",))):
+            with self.subTest(cfg=cfg["reparto"]):
+                self.assertNotIn("reparto (", C.prompt_planificador(cfg, 1, "t", self.DATOS, "claude"))
+                self.assertEqual(agente_sugerido(cfg, "claude", 10), "claude")
+        self.assertEqual(agente_sugerido(cfg_reparto(activos=("local-plus",)), "local-plus", 99), "local-plus")
+
+
+class TestRevisionObligatoria(unittest.TestCase):
+    def procesador(self, cfg):
+        p = C.Procesador.__new__(C.Procesador)
+        p.cfg = cfg
+        return p
+
+    def test_revisor_configurado_a_si_misma(self):
+        cfg = cfg_reparto(revisores={"local-plus": "local-plus"})
+        self.assertEqual(C.revisor_de(cfg, "local-plus"), "claude")
+
+    def test_sin_otro_agente_se_bloquea(self):
+        cfg = cfg_reparto(activos=("local-plus",), revisores={"local-plus": "local-plus"}, senior="local-plus")
+        self.assertEqual(C.revisor_de(cfg, "local-plus"), "local-plus")
+        with self.assertRaises(Bloqueo):
+            self.procesador(cfg)._ronda(None, 1, "t", {}, "local-plus", Path("."), "main", {}, {}, False, [], 1,
+                                        "cambios", 2)
+
+    def test_reserva_nunca_es_ella_misma(self):
+        cfg = cfg_reparto(activos=("local-plus",), reservas={"claude": "local-plus"})
+        self.assertEqual(self.procesador(cfg)._reserva_revisor("claude", {"claude"}, "local-plus"), (None, ""))
 
 
 class TestComandoEvaluar(unittest.TestCase):
