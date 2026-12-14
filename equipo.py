@@ -7,6 +7,7 @@
                                                     Trae el código nuevo del equipo (o se lo pide a los coordinadores)
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion|orden-integracion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
+  python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar]
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
   python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
   python3 equipo.py <proyecto> estandares init --perfil PERFIL [--opcion CLAVE=VALOR …]
@@ -47,8 +48,7 @@ NUESTROS_WORKFLOWS = ("tablero-pr.yml", "tablero-issue.yml", "mantenimiento.yml"
 STACKS = ("python", "vacio")
 PERFILES_ESTANDARES = LAB / "plantillas" / "estandares"
 DESTINO_ESTANDARES = Path(".equipo-ia/estandares")
-# Colores de proyecto para el panel (clave «color» en proyectos/<p>/config.json). panel.html define cada uno
-# con la clase .c-<nombre> en modo claro y oscuro; si añades uno aquí, añádelo también allí.
+# Colores de proyecto: mantener las clases .c-<nombre> de panel.html sincronizadas.
 PALETA = ("azul", "verde", "naranja", "violeta", "turquesa", "rosa", "ambar", "rojo")
 
 
@@ -947,9 +947,7 @@ def migrar(nombre: str = "ensayo") -> None:
     print(f"Comprueba: python3 equipo.py {nombre} estado")
 
 
-# --------------------------------------------------------------------------- CLI
-
-COMANDOS_TABLERO = {"tablero"}
+# CLI
 COMANDOS_ENSAYO = {"ensayo": "ensayo.py", "ensayo-tablero": "ensayo_tablero.py"}
 
 
@@ -1001,6 +999,8 @@ def main() -> None:
         crear_proyecto(x.nombre, x.repo, crear_repos=a[0] == "nuevo", stack=x.stack, descripcion=x.descripcion)
         return
     nombre, resto = a[0], a[1:]
+    if resto[:1] == ["evaluar"]:
+        sys.exit(script(nombre, "herramientas/evaluar_agente.py", *resto[1:]).returncode)
     if nombre not in proyectos():
         sys.exit(f"No existe el proyecto «{nombre}». Proyectos: {', '.join(proyectos()) or '(ninguno)'}")
     if not resto:
@@ -1014,7 +1014,7 @@ def main() -> None:
     if resto[0] == "estandares":
         comando_estandares(resto[1:], nombre)
         return
-    if resto[0] in COMANDOS_TABLERO:
+    if resto[0] == "tablero":
         sys.exit(script(nombre, "tablero.py", *resto[1:]).returncode)
     if resto[0] in COMANDOS_ENSAYO:
         sys.exit(script(nombre, COMANDOS_ENSAYO[resto[0]], *resto[1:]).returncode)
