@@ -4678,7 +4678,7 @@ class Procesador:
                     self._avisar_arreglo(n, "index-lock", hecho + " y la tarea se ha reanudado.")
                     resumen.setdefault("reanudadas_solas", []).append(n)
                 elif caso == "conflictos" and t.get("conflicto") and f["pr_numero"] and f["rama"]:
-                    if V.descartar(self, con, f, resumen, actualizar, T) is not False:
+                    if V.descartar(self, con, f, resumen, actualizar, T, estado=ESTADO) is not False:
                         continue  # #229: ya integrada o cerrada: ni merge ni push sobre una rama terminada
                     if not traido:
                         with self.git_lock:
@@ -7112,10 +7112,13 @@ def gestion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
 
 def integracion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
     """#244: integra las PR de Review que cumplen todo y pide la actualización (reglas en iateam/autonomo.py)."""
-    return A.integrar(cfg, cola, PD / "config.json", STOP_PATH, T,
-                      lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
-                      ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"),
-                      D.mencion(cfg))
+    integradas = A.integrar(
+        cfg, cola, PD / "config.json", STOP_PATH, T,
+        lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
+        ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"), D.mencion(cfg),
+    )
+    V.limpiar_pausas(ESTADO, integradas)
+    return integradas
 
 
 _MADRES_REVISADAS = False  # #194: madres divididas en Doing → Planning, una vez por proceso
@@ -7125,6 +7128,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
     sincronizar_agentes_cfg(cfg)
     con = db()
     resumen: dict[str, list[int]] = {}
+    V.reconciliar(proc, con, ESTADO, resumen, actualizar, T)
     proc.arreglos_automaticos(con, resumen)  # #58: casos seguros (merge limpio, index.lock viejo, cuota renovada)
     A.reintentar_desatascos(proc, sys.modules[__name__], con)
     # #59: `/opcion N` o `/agente X` del dueño en la issue (antes de leer la cola: lo reanudado se recoge ya)
@@ -7148,7 +7152,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         if f["estado"] == "en_curso" and pid_vivo(f["pid"] or 0) and f["pid"] != os.getpid():
             continue
         # #229: PR integrada o issue cerrada (aunque su tarjeta ya no esté en To Do) → Done y no se retoma
-        if V.descartar(proc, con, f, resumen, actualizar, T) is not False:
+        if V.descartar(proc, con, f, resumen, actualizar, T, estado=ESTADO) is not False:
             continue
         if f["estado"] == "pendiente" and cola.nombre == "tablero":
             continue  # en modo tablero, reanudar = volver a To Do sin bloqueo; se recoge en b)
@@ -7257,7 +7261,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
             resumen.setdefault("en_espera", []).append(n)
             esperan_turno.append((n, agente, f))
             continue
-        if V.descartar(proc, con, f, resumen, actualizar, T, numero=n) is not False:
+        if V.descartar(proc, con, f, resumen, actualizar, T, numero=n, estado=ESTADO) is not False:
             continue  # #229: justo antes de reservarla, otra vez su estado real (PR integrada o issue cerrada)
         if not reservar(con, cfg["repo"], n, agente, issue["title"],
                         reencolar_bloqueada=("ready" in etq) or cola.nombre == "tablero"):

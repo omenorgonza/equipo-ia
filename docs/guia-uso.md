@@ -44,6 +44,10 @@ unión de las dos: la sección y las relaciones «blocked by» abiertas, que lee
 Dependencias de «Nueva tarea» en el panel) escribe la sección y además crea la relación
 (`POST …/dependencies/blocked_by` con el id numérico de #N); si la API falla, avisa y la tarea se crea igual.
 
+En cada vuelta, el coordinador pasa a **Done** las tarjetas del proyecto cuya issue ya está cerrada y limpia sus
+pausas y opciones de reanudación. Si un movimiento falla, vuelve a intentarlo en la vuelta siguiente.
+Las tarjetas en **PRO** conservan su estado.
+
 Una dependencia cuenta como lista cuando está en **Testing / Review** o más allá, aunque no esté integrada. La
 tarea dependiente parte de `main`, sin los cambios de la anterior, así que si las dos tocan los mismos archivos,
 integra antes la primera. Si la dependencia sigue en Backlog o Planning, la dependiente espera indefinidamente:
