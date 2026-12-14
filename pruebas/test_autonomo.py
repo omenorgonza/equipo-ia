@@ -277,6 +277,113 @@ class Paso(unittest.TestCase):
         self.assertEqual(self.paso(cola)[0], [])
 
 
+class ColaIntegrar(ColaFalsa):
+    """Cola con lo que usa la integración: `gh pr merge` y comentarios en la issue."""
+
+    def __init__(self, items, fallan=()):
+        super().__init__(items)
+        self.merges, self.comentarios, self.fallan = [], [], set(fallan)
+
+    def run(self, *args):
+        if args[2] in self.fallan:
+            raise RuntimeError("Pull request is not mergeable")
+        self.merges.append(args)
+
+    def comentar(self, numero, cuerpo):
+        self.comentarios.append((numero, cuerpo))
+
+
+def pr(n, ci="verde", archivos=None, **extra):
+    return {"pr": 100 + n, "ci": ci, "borrador": False, "conflicto": False, "archivos": archivos or [f"a{n}.py"],
+            **extra}
+
+
+class Integrar(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        base = Path(self.dir.name)
+        self.cfg_path, self.parar, self.cuenta = base / "config.json", base / "DETENER", base / "integraciones.json"
+        self.cfg = {"repo": R, "gh_bin": ["gh"], "autores_autorizados": ["oscar"], "ci": {"checks": ["pruebas"]}}
+        self.pedidas = 0
+        self.guardar({"activo": True, "max_a_la_vez": 1})
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def guardar(self, auto):
+        self.cfg_path.write_text(json.dumps({"autonomo": auto}), encoding="utf-8")
+
+    def pedir(self):
+        self.pedidas += 1
+
+    def integrar(self, cola, prs, hoy="2026-12-14"):
+        resumen = {}
+        orden = [{"repo": R, "numero": it["numero"], "pr": 100 + it["numero"], "conflicto": False}
+                 for it in cola.items if it["estado"] == T.REVIEW]
+        with patch.object(T, "prs_abiertas", return_value=prs):
+            hechas = A.integrar(self.cfg, cola, self.cfg_path, self.parar, T, lambda _i: orden, self.cuenta,
+                                resumen, self.pedir, hoy, "@oscar")
+        return hechas, resumen
+
+    def test_integra_pasa_a_done_y_pide_actualizacion(self):
+        cola = ColaIntegrar([card(1, T.REVIEW), card(2, T.REVIEW)])
+        hechas, resumen = self.integrar(cola, {1: pr(1), 2: pr(2)})
+        self.assertEqual(hechas, [1, 2])
+        self.assertEqual([m[:5] for m in cola.merges], [("pr", "merge", "101", "--repo", R), ("pr", "merge", "102",
+                                                                                              "--repo", R)])
+        self.assertEqual(cola.movidas, [("I1", T.DONE), ("I2", T.DONE)])
+        self.assertEqual((self.pedidas, resumen), (1, {"auto_integradas": [1, 2]}))
+
+    def test_workflows_se_quedan_en_review_con_un_solo_aviso(self):
+        cola = ColaIntegrar([card(1, T.REVIEW)])
+        prs = {1: pr(1, archivos=["docs/x.md", ".github/workflows/ci.yml"])}
+        for _ in range(2):
+            hechas, resumen = self.integrar(cola, prs)
+            self.assertEqual((hechas, resumen), ([], {"auto_a_mano": [1]}))
+        self.assertEqual((cola.merges, cola.movidas, self.pedidas), ([], [], 0))
+        self.assertEqual(len(cola.comentarios), 1)
+        self.assertIn(".github/workflows/ci.yml", cola.comentarios[0][1])
+        self.assertIn("@oscar", cola.comentarios[0][1])
+        avisos = A.avisos_integracion(resumen, C.D.huella)
+        self.assertEqual([a["id"] for a in avisos], ["auto_a_mano"])
+
+    def test_tope_diario(self):
+        self.guardar({"activo": True, "max_integraciones_dia": 1})
+        cola = ColaIntegrar([card(1, T.REVIEW), card(2, T.REVIEW)])
+        hechas, resumen = self.integrar(cola, {1: pr(1), 2: pr(2)})
+        self.assertEqual((hechas, resumen["auto_tope_integraciones"]), ([1], [2]))
+        self.assertEqual(self.integrar(cola, {2: pr(2)})[0], [])
+        self.assertEqual(self.integrar(cola, {2: pr(2)}, hoy="2026-12-15")[0], [2])  # otro día, otro cupo
+
+    def test_cero_o_apagada_no_integra(self):
+        cola = ColaIntegrar([card(1, T.REVIEW)])
+        self.guardar({"activo": True, "max_integraciones_dia": 0})
+        self.assertEqual(self.integrar(cola, {1: pr(1)}), ([], {}))
+        self.guardar({"activo": False})
+        self.assertEqual(self.integrar(cola, {1: pr(1)}), ([], {}))
+        self.assertEqual(cola.merges, [])
+
+    def test_no_integra_lo_que_no_cumple(self):
+        casos = {1: pr(1, ci="rojo"), 2: pr(2, borrador=True), 3: pr(3, conflicto=True), 4: pr(4, ci="sin_ci")}
+        items = [card(n, T.REVIEW) for n in (1, 2, 3, 4)] + [card(5, T.REVIEW, bloqueo="x"),
+                                                              card(6, T.REVIEW, autor="otro"), card(7, T.REVIEW)]
+        cola = ColaIntegrar(items, fallan={"107"})
+        self.assertEqual(self.integrar(cola, {**casos, 5: pr(5), 6: pr(6), 7: pr(7)})[0], [])
+        self.cfg["ci"] = {}
+        self.assertEqual(self.integrar(ColaIntegrar([card(4, T.REVIEW)]), {4: pr(4, ci="sin_ci")})[0], [4])
+
+    def test_parar_ya_no_integra(self):
+        self.parar.write_text("ya", encoding="utf-8")
+        cola = ColaIntegrar([card(1, T.REVIEW)])
+        self.assertEqual(self.integrar(cola, {1: pr(1)})[0], [])
+
+    def test_max_integraciones_validado(self):
+        for valor, esperado in ((None, 3), (5, 5), (0, 0), (51, 3), (True, 3), ("2", 3)):
+            with self.subTest(valor=valor):
+                self.guardar({"activo": True, "max_integraciones_dia": valor})
+                self.assertEqual(A.max_integraciones(self.cfg_path), esperado)
+
+
 class EquipoFalso:
     def __init__(self, cfg):
         self.cfg, self.guardado = cfg, None
@@ -301,6 +408,11 @@ class GuardarPanel(unittest.TestCase):
                 self.assertEqual(A.guardar_panel(E, "demo", malo)[1], 400)
         r, codigo = A.guardar_panel(E, "demo", {"activo": True, "max_a_la_vez": 2})
         self.assertEqual(E.guardado, {"autonomo": {"activo": True, "max_a_la_vez": 2}})
+
+    def test_conserva_max_integraciones_dia(self):
+        E = EquipoFalso({"autonomo": {"activo": True, "max_a_la_vez": 3, "max_integraciones_dia": 0}})
+        A.guardar_panel(E, "demo", {"parar": True})
+        self.assertEqual(E.guardado["autonomo"]["max_integraciones_dia"], 0)
 
 
 if __name__ == "__main__":

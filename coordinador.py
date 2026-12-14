@@ -7073,6 +7073,7 @@ def avisos_del_equipo(cfg: dict, proc: "Procesador", con, en_cola: dict, resumen
     if resumen.get("agente_no_disponible"):
         a = D.aviso_parado(resumen["agente_no_disponible"], "su agente está desactivado", D.opciones_agente_inactivo())
         avisos.append({**a, "id": "agente-inactivo"})
+    avisos += A.avisos_integracion(resumen, D.huella)  # #244: PR que se quedan en Review
     for a in D.guardar_avisos(ESTADO, avisos):
         log(f"⚠ {D.TITULOS.get(a['caso'], 'Aviso')}: {a['texto']}")
         D.notificar(f"{nombre_equipo(cfg)} · {D.TITULOS.get(a['caso'], 'Aviso')}", a["texto"], cfg)
@@ -7104,6 +7105,14 @@ def gestion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
     """#240: el interruptor del panel pasa tarjetas de Planning a To Do (reglas en iateam/autonomo.py)."""
     return A.paso(cfg, cola, PD / "config.json", STOP_PATH, T,
                   lambda m: CUOTAS.motor_sin_cuota(ESTADO, m, reloj()), resumen)
+
+
+def integracion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
+    """#244: integra las PR de Review que cumplen todo y pide la actualización (reglas en iateam/autonomo.py)."""
+    return A.integrar(cfg, cola, PD / "config.json", STOP_PATH, T,
+                      lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
+                      ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"),
+                      D.mencion(cfg))
 
 
 _MADRES_REVISADAS = False  # #194: madres divididas en Doing → Planning, una vez por proceso
@@ -7155,6 +7164,10 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         gestion_automatica(cfg, cola, resumen)
     except Exception as e:  # noqa: BLE001 — nunca para el ciclo
         log(f"Gestión automática: no pude revisar Planning ({_corto(str(e), 200)})")
+    try:  # #244: lo que cumple todo en Testing / Review se integra solo
+        integracion_automatica(cfg, cola, resumen)
+    except Exception as e:  # noqa: BLE001 — nunca para el ciclo
+        log(f"Gestión automática: no pude revisar Testing / Review ({_corto(str(e), 200)})")
     global _MADRES_REVISADAS
     if not _MADRES_REVISADAS:  # #194: solo la primera pasada del proceso (al arrancar)
         try:

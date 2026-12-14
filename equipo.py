@@ -989,7 +989,7 @@ def main() -> None:
     if a[0] == "panel":
         import panel
         puerto = int(a[a.index("--puerto") + 1]) if "--puerto" in a else 8765
-        panel.servir(puerto, abrir="--no-abrir" not in a)
+        panel.servir(puerto, abrir=not {"--sin-navegador", "--no-abrir"} & set(a))  # #244: reinicio sin navegador
         return
     if a[0] in ("importar", "nuevo"):
         ap = argparse.ArgumentParser(prog=f"equipo.py {a[0]}")

@@ -840,6 +840,154 @@ P5=$(auto_pasada)
 auto_estado "$(APARTADAS="$APARTADAS" AC="$AC" python3 -c \
   "import json,os; d=json.loads(os.environ['APARTADAS'] or '{}'); d[os.environ['AC']]='Backlog'; print(json.dumps(d))")"
 cp "$S.demo-config-panel.bak" proyectos/demo/config.json
+
+echo "== 5g. Gestión automática (#244): Testing / Review se integra sola, workflows a mano, tope diario y panel"
+int_pasada() {  # un ciclo normal cortado tras la integración automática (sin tocar Planning) → números integrados
+  { EQUIPO_IA_PROYECTO=demo python3 - <<'PY'
+import sys
+sys.argv = ["coordinador.py"]
+import coordinador as C
+class Corte(BaseException):
+    pass
+original = C.integracion_automatica
+def espia(*a, **k):
+    print("INTEGRADAS:" + " ".join(map(str, original(*a, **k))))
+    raise Corte
+C.gestion_automatica = lambda *a, **k: []
+C.integracion_automatica = espia
+try:
+    C.procesar_cola(C.cargar_config())
+    print("el ciclo no llamó a la integración automática")
+except Corte:
+    pass
+PY
+  } > "$S.int-pasada.log" 2>&1 || true
+  grep -q '^INTEGRADAS:' "$S.int-pasada.log" || { echo "SIN-PASADA"; cat "$S.int-pasada.log" >&2; }
+  sed -n 's/^INTEGRADAS://p' "$S.int-pasada.log"
+}
+int_review() {  # int_review <letra> <prioridad> <archivo>: tarjeta en Review con su PR (rama propia) → número
+  local n
+  n=$(python3 equipo.py demo tablero nueva "Integración $1" --agente local --objetivo "Crea $3." --archivo "$3" \
+    --criterio "existe $3" --prueba ci --prioridad "$2" | num_de) || return 1
+  N="$n" ARCHIVO="$3" python3 - <<'PY' || return 1
+import json, os, subprocess, tempfile
+import equipo as E
+n, archivo = os.environ["N"], os.environ["ARCHIVO"]
+rama = f"agente/local/issue-{n}"
+with tempfile.TemporaryDirectory() as d:
+    g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "-q", os.environ["FAKE_GH_REMOTOS"] + "/demo-app.git", d], check=True)
+    g("checkout", "-q", "-b", rama)
+    os.makedirs(os.path.dirname(os.path.join(d, archivo)), exist_ok=True)
+    open(os.path.join(d, archivo), "w").write(f"# Integración {n}\n")
+    g("add", archivo); g("commit", "-q", "-m", f"Issue #{n}"); g("push", "-q", "origin", rama)
+E.gh("pr", "create", "--repo", "oscar/demo-app", "--head", rama, "--base", "main", "--title", f"#{n}",
+     "--body", f"Closes #{n}")
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{n}")["fields"]["Estado"] = "Testing / Review"
+json.dump(s, open(st, "w"), indent=1)
+PY
+  echo "$n"
+}
+int_campos() {  # int_campos <n> → «Estado PR» de la tarjeta y su PR
+  N="$1" python3 -c "
+import json, os
+s = json.load(open(os.environ['FAKE_GH_STATE'])); n = os.environ['N']
+p = next(p for p in s['projects'].values() if p['title'] == os.environ['TITULO_TABLERO_DEMO'])
+it = next(it for it in p['items'].values() if it.get('issue') == f'oscar/demo-app#{n}')
+pr = next(x for x in s['prs'] if x['repo'] == 'oscar/demo-app' and x['head'].endswith(f'/issue-{n}'))
+print(it['fields'].get('Estado'), pr['state'])"
+}
+# Las demás tarjetas abiertas en Review se apartan a Backlog (no deben integrarse ni contar); vuelven al final.
+INT_APARTADAS=$(python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+apartadas = {}
+for it in p["items"].values():
+    i = s["issues"].get(it.get("issue", ""))
+    if i and i["state"] != "CLOSED" and it["fields"].get("Estado") == "Testing / Review":
+        apartadas[i["number"]] = "Testing / Review"
+        it["fields"]["Estado"] = "Backlog"
+s["ci"]["oscar/demo-app"] = "success"
+json.dump(s, open(st, "w"), indent=1)
+print(json.dumps(apartadas))
+PY
+) || INT_APARTADAS="{}"
+config_demo autonomo '{"activo": true, "max_a_la_vez": 1, "max_integraciones_dia": 2}'
+rm -f estado/actualizar-ahora proyectos/demo/estado/integraciones.json
+IA=$(int_review a P0 docs/int-a.md || true); IW=$(int_review w P1 .github/workflows/int-w.yml || true)
+[ -n "$IA" ] && [ -n "$IW" ] && ok "integración automática: #$IA (docs) y #$IW (workflow) en Review con su PR" \
+  || mal "integración automática: no se prepararon las tarjetas"
+I1=$(int_pasada)
+[ "$I1" = "$IA" ] && [ "$(int_campos "$IA")" = "Done MERGED" ] && [ -f estado/actualizar-ahora ] \
+  && ok "integración automática: la PR de #$IA se integra sola, la tarjeta llega a Done y se pide la actualización" \
+  || { cat "$S.int-pasada.log"; mal "integración automática de #$IA ($I1; $(int_campos "$IA"))"; }
+rm -f estado/actualizar-ahora
+I2=$(int_pasada)
+[ -z "$I2" ] && [ "$(int_campos "$IW")" = "Testing / Review OPEN" ] && IW="$IW" python3 - <<'PY' \
+  && ok "integración automática: #$IW toca .github/workflows/ y se queda en Review con un solo aviso" \
+  || mal "integración automática: workflow ($I2; $(int_campos "$IW"))"
+import json, os
+s = json.load(open(os.environ["FAKE_GH_STATE"]))
+c = [c for c in s["issues"][f"oscar/demo-app#{os.environ['IW']}"]["comments"]
+     if c.startswith("**⭐ Gestión automática**") and ".github/workflows/int-w.yml" in c]
+assert len(c) == 1, c
+PY
+IB=$(int_review b P1 docs/int-b.md || true); IC=$(int_review c P2 docs/int-c.md || true)
+I3=$(int_pasada); I4=$(int_pasada)
+[ "$I3" = "$IB" ] && [ -z "$I4" ] && [ "$(int_campos "$IB")" = "Done MERGED" ] \
+  && [ "$(int_campos "$IC")" = "Testing / Review OPEN" ] && grep -q "tope de 2 integraciones hoy" "$S.int-pasada.log" \
+  && ok "integración automática: con max_integraciones_dia = 2 integra #$IB y #$IC espera a mañana" \
+  || { cat "$S.int-pasada.log"; mal "integración automática: tope diario ($I3 / $I4; #$IC $(int_campos "$IC"))"; }
+rm -f estado/actualizar-ahora
+auto_estado "$(INT_APARTADAS="$INT_APARTADAS" IW="$IW" IC="$IC" python3 -c "import json,os
+d = json.loads(os.environ['INT_APARTADAS'] or '{}')
+d.update({os.environ[k]: 'Backlog' for k in ('IW', 'IC') if os.environ.get(k)}); print(json.dumps(d))")"
+config_demo restaurar
+# Reinicio del panel en segundo plano (#244): el relanzamiento usa --sin-navegador y vuelve al mismo puerto.
+python3 - <<'PY' && ok "panel relanzado con --sin-navegador: no abre el navegador y responde en el mismo puerto" \
+  || mal "reinicio del panel con --sin-navegador"
+import os, socket, stat, subprocess, sys, tempfile, time, urllib.request
+import panel as P
+cmd = []
+P.os.execv = lambda exe, args: cmd.extend(args)
+P.relanzar_panel(0)
+assert "--sin-navegador" in cmd and "--no-abrir" not in cmd, cmd
+with tempfile.TemporaryDirectory() as d:
+    marca = os.path.join(d, "abierto")
+    for nombre in ("explorer.exe", "wslview", "xdg-open"):  # «navegadores» que dejan constancia si se abren
+        ruta = os.path.join(d, nombre)
+        open(ruta, "w").write(f"#!/bin/sh\necho \"$@\" >> {marca}\n")
+        os.chmod(ruta, os.stat(ruta).st_mode | stat.S_IEXEC)
+    env = {**os.environ, "PATH": d + os.pathsep + os.environ["PATH"]}
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); puerto = s.getsockname()[1]
+
+    def panel(args):
+        p = subprocess.Popen([sys.executable, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(120):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/estado", timeout=30).read()
+                return p
+            except OSError:
+                time.sleep(0.25)
+        p.kill()
+        raise AssertionError(f"el panel no respondió en {puerto}: {args}")
+    p = panel(["equipo.py", "panel", "--puerto", str(puerto)])  # control: sin la opción, sí se abre
+    p.terminate(); p.wait(10)
+    time.sleep(0.5)
+    assert os.path.exists(marca), "el navegador simulado no se abrió sin --sin-navegador"
+    os.remove(marca)
+    args = [a if a != "0" else str(puerto) for a in cmd[1:]]  # el mismo comando del relanzamiento, en este puerto
+    p = panel(args)
+    p.terminate(); p.wait(10)
+    p = panel(args)  # tras cerrarse, el relanzado vuelve a coger el mismo puerto
+    p.terminate(); p.wait(10)
+    time.sleep(0.5)
+    assert not os.path.exists(marca), open(marca).read()
+PY
 tarea() {  # tarea <proyecto> <json> → imprime «código cuerpo»
   curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -H "X-Token: $TOKEN" -d "$2" "$API/$1/tarea"
 }
