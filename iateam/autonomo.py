@@ -223,14 +223,16 @@ def motivo_integrar(it: dict, pr: dict | None, cfg: dict, por_clave: dict | None
 
 
 def _cuenta(ruta: Path, hoy: str) -> dict:
-    """estado/integraciones.json: {"fecha", "n" (integradas ese día), "avisadas" (PR con aviso ya publicado)}."""
+    """Lee el cupo y los avisos diarios, además de los avisos de integración manual."""
     try:
         d = json.loads(Path(ruta).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         d = {}
     d = d if isinstance(d, dict) else {}
     n = d.get("n") if d.get("fecha") == hoy and isinstance(d.get("n"), int) else 0
-    return {"fecha": hoy, "n": n, "avisadas": list(d.get("avisadas") or [])[-200:]}
+    avisos_tope = d.get("avisos_tope") if d.get("fecha") == hoy else None
+    return {"fecha": hoy, "n": n, "avisadas": list(d.get("avisadas") or [])[-200:],
+            "avisos_tope": avisos_tope if isinstance(avisos_tope, list) else []}
 
 
 def _guardar_cuenta(ruta: Path, d: dict) -> None:
@@ -268,22 +270,29 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
               and it["estado"] == T.REVIEW and not T.es_madre(it)}
     if not review:
         return []
+    orden = ordenar(cola.items)
     prs = T.prs_abiertas(cfg["repo"], cfg["gh_bin"])
     cuenta, integradas = _cuenta(ruta_cuenta, hoy), []
     por_clave = {(it["repo"].lower(), it["numero"]): it for it in cola.items}
-    for e in ordenar(cola.items):
+    for e in orden:
         it = review.get(e["numero"]) if e["repo"].lower() == repo else None
         if it is None:
             continue
-        pend = bool(prs.get(e["numero"])) and pendientes(it["numero"])
-        m = motivo_integrar(it, prs.get(e["numero"]), cfg, por_clave, T, cerrada_en_github(cola.gh), pend)
+        pr = prs.get(it["numero"])
+        if not pr or pr["pr"] != e["pr"]:
+            continue
+        pend = pendientes(it["numero"])
+        m = motivo_integrar(it, pr, cfg, por_clave, T, cerrada_en_github(cola.gh), pend)
         if m and (pend or m.startswith("toca ")):
             resumen.setdefault("auto_pendientes" if pend else "auto_a_mano", []).append(it["numero"])
-            _avisar_a_mano(cola, it, prs[e["numero"]], m, cuenta, mencion)
+            _avisar_a_mano(cola, it, pr, m, cuenta, mencion)
         if m or e.get("conflicto"):
             continue
         if cuenta["n"] >= tope:
-            log(f"Gestión automática: tope de {tope} integraciones hoy; #{it['numero']} espera a mañana")
+            clave = f"{repo}#{pr['pr']}"
+            if clave not in cuenta["avisos_tope"]:
+                log(f"Gestión automática: tope de {tope} integraciones hoy; #{it['numero']} espera a mañana")
+                cuenta["avisos_tope"].append(clave)
             resumen.setdefault("auto_tope_integraciones", []).append(it["numero"])
             continue
         if Path(parar).exists() or not leer(ruta_cfg)["activo"]:
@@ -383,10 +392,10 @@ def _tarjeta_prevencion(p, C, registro: Path, firma: str, numero: int, causa: st
         ficha["issue"] = existente
         guardar()
     n = ficha["issue"]
-    if not ficha.get("planning"):
+    if not (ficha.get("colocada") or ficha.get("planning")):
         nodo = json.loads(gh.run("issue", "view", str(n), "--repo", p.repo, "--json", "id"))["id"]
-        p.cola.t.mover(p.cola.t.anadir(nodo), C.T.PLANNING)
-        ficha["planning"] = True
+        p.cola.t.mover(p.cola.t.anadir(nodo), C.T.BACKLOG)
+        ficha["colocada"] = True
         guardar()
     elif repetida:
         gh.comentar(n, f"El mismo atasco se ha repetido en #{numero} (desbloqueo: {resultado}).")

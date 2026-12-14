@@ -420,7 +420,7 @@ assert "SOLO si es un fallo real" in p and "como_reproducir" in p and "Un bloque
 assert "relacion" in prompt_revision(2)
 assert "(sinrepro" not in candidatas("local"), "candidata de un hallazgo rebajado"
 PY
-comprobar_rev "$N" "PR aprobada con menores: una sola tarjeta de flecos en Planning con la lista, enlazada desde la PR" <<'PY' || true
+comprobar_rev "$N" "PR aprobada con menores: una sola tarjeta de flecos en Backlog con la lista, enlazada desde la PR" <<'PY' || true
 from revlib import *
 assert len(flecos) == 1, [i["title"] for i in flecos]
 f = flecos[0]; b = f["body"]
@@ -428,8 +428,23 @@ assert "Falta la explicación (sinrepro, ronda 1)" in b and "El título podría 
 assert b.count("El título podría ser más claro") == 2, b   # una vez en la lista y otra en los criterios, sin repetir rondas
 assert f"### Dependencias\n\n#{n}" in b and "### Agente\n\nlocal" in b and f["labels"] == ["agent:local"], (b, f["labels"])
 c = campos_de(f)
-assert len(c) == 1 and c[0]["Estado"] == "Planning" and c[0]["Prioridad"].startswith("P3"), c
-assert f"tarjeta #{f['number']} (Planning)" in pr["body"], pr["body"]
+assert len(c) == 1 and c[0]["Estado"] == "Backlog" and c[0]["Prioridad"].startswith("P3"), c
+assert f"tarjeta #{f['number']} (Backlog)" in pr["body"], pr["body"]
+PY
+EQUIPO_IA_PROYECTO=demo comprobar_rev "$N" "gestión automática: los flecos siguen en Backlog con su dependencia lista" <<'PY' || true
+from unittest.mock import patch
+
+import coordinador as C
+from revlib import flecos, n
+
+cfg = C.cargar_config()
+cola = C.ColaTablero(cfg, C.GH(cfg))
+hija = flecos[0]["number"]
+cola.items = [it for it in cola.t.items() if it["repo"].lower() == cfg["repo"].lower() and it["numero"] in (n, hija)]
+next(it for it in cola.items if it["numero"] == n)["estado"] = C.T.DONE
+with patch.object(C.A, "leer", return_value={"activo": True, "max_a_la_vez": 1}):
+    assert C.gestion_automatica(cfg, cola, {}) == []
+assert cola.t.item_de_issue(cfg["repo"], hija)["estado"] == C.T.BACKLOG
 PY
 python3 equipo.py demo reanudar "$N" --desde revision-agentes > /dev/null
 python3 equipo.py demo una-vez > "$S.rev-sinrepro2.log" 2>&1 || true

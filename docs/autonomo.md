@@ -69,6 +69,11 @@ reconecta sola.
 del tope espera en Review hasta el día siguiente, con un aviso en el panel. `0` apaga solo la integración. La
 cuenta se guarda en `estado/integraciones.json`. «Parar ya» corta también la integración antes de la PR siguiente.
 
+El log registra la espera por el tope una vez por PR y día, mientras la PR siga abierta.
+
+Las tarjetas de flecos de una revisión aprobada nacen en Backlog. Para que las nuevas entren en la gestión
+automática cuando cumplan los requisitos de Planning, configura `"flecos": {"columna": "Planning"}`.
+
 ## Desbloqueo automático de nivel 1
 
 Con la gestión activa, al publicar un aviso de pausa el coordinador aplica su opción ⭐ mediante la misma acción
@@ -133,11 +138,11 @@ niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/e
 ## Tarjetas de prevención
 
 Al actuar el desatascador (nivel 2) o al escalar a error no controlado (nivel 3), se registra el atasco.
-La primera vez que aparece una firma, se crea una issue en Planning con la etiqueta `origen:auto` y una
+La primera vez que aparece una firma, se crea una issue en Backlog con la etiqueta `origen:auto` y una
 referencia a la tarea original. Si la firma se repite, se añade un comentario a esa misma issue.
 
 El límite es de tres tarjetas nuevas por proyecto y día natural. Las repeticiones se pueden comentar aunque
-se haya alcanzado el límite. Las tarjetas `origen:auto` quedan en Planning hasta que alguien concrete el
+se haya alcanzado el límite. Las tarjetas `origen:auto` quedan en Backlog hasta que alguien concrete el
 trabajo y las mueva a To Do. Si una de ellas vuelve a atascarse, no genera otra tarjeta ni una lección.
 
 ## Vigilante del equipo

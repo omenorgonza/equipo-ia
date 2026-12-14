@@ -654,7 +654,7 @@ prevenciones = [i for i in s["issues"].values() if i["repo"] == "oscar/demo-app"
                and i["title"].startswith(f"Prevención de #{n}:")]
 assert len(prevenciones) == 1, prevenciones
 prevencion = prevenciones[0]
-assert "origen:auto" in prevencion["labels"] and campos_de(prevencion)[0]["Estado"] == "Planning", prevencion
+assert "origen:auto" in prevencion["labels"] and campos_de(prevencion)[0]["Estado"] == "Backlog", prevencion
 from pathlib import Path
 lecciones = Path("estado/lecciones/claude.md").read_text(encoding="utf-8")
 assert any("topes de tamaño" in linea and f"(aprendida en #{n})" in linea for linea in lecciones.splitlines()), lecciones
