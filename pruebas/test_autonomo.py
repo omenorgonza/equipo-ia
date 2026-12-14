@@ -147,13 +147,13 @@ class Prevencion(unittest.TestCase):
         A.prevenir_atasco(self.p, C, {"issue": numero, "agente": "local"}, firma,
                           "CI en rojo: pruebas=FAILURE", evidencia, resultado)
 
-    def test_crea_en_planning_y_la_misma_firma_solo_comenta(self):
+    def test_crea_en_backlog_y_la_misma_firma_solo_comenta(self):
         self.registrar()
         titulo, etiqueta, cuerpo = self.p.gh.crear_issue.call_args.args
         self.assertIn("Prevención de #1", titulo)
         self.assertEqual(etiqueta, "origen:auto")
         self.assertIn("CI en rojo", cuerpo)
-        self.p.cola.t.mover.assert_called_once_with("I10", T.PLANNING)
+        self.p.cola.t.mover.assert_called_once_with("I10", T.BACKLOG)
         self.registrar(numero=2, resultado="nivel_3")
         self.p.gh.crear_issue.assert_called_once()
         self.p.cola.t.mover.assert_called_once()
@@ -500,6 +500,28 @@ class Integrar(unittest.TestCase):
         self.assertEqual((hechas, resumen["auto_tope_integraciones"]), ([1], [2]))
         self.assertEqual(self.integrar(cola, {2: pr(2)})[0], [])
         self.assertEqual(self.integrar(cola, {2: pr(2)}, hoy="2026-12-15")[0], [2])  # otro día, otro cupo
+
+    def test_aviso_del_tope_una_vez_por_pr_y_dia(self):
+        self.guardar({"activo": True, "max_integraciones_dia": 1})
+        cola = ColaIntegrar([card(n, T.REVIEW) for n in range(1, 5)])
+        prs = {n: pr(n) for n in range(1, 5)}
+        with patch.object(A, "log") as log:
+            self.integrar(cola, prs)
+            _, resumen = self.integrar(cola, prs)
+            self.assertEqual(resumen["auto_tope_integraciones"], [2, 3, 4])
+            _, resumen = self.integrar(cola, {3: prs[3], 4: prs[4]}, hoy="2026-12-15")
+            self.assertEqual(resumen["auto_tope_integraciones"], [4])
+        avisos = [c.args[0].split("; ")[1] for c in log.call_args_list if "tope de" in c.args[0]]
+        self.assertEqual(avisos, [f"#{n} espera a mañana" for n in (2, 3, 4, 4)])
+
+    def test_tope_ignora_pr_integrada_con_tarjeta_aun_en_review(self):
+        self.guardar({"activo": True, "max_integraciones_dia": 1})
+        cola = ColaIntegrar([card(1, T.REVIEW), card(2, T.REVIEW)])
+        self.integrar(cola, {1: pr(1)})
+        for abiertas in ({}, {2: pr(9)}):
+            with self.subTest(abiertas=abiertas), patch.object(A, "log") as log:
+                self.assertEqual(self.integrar(cola, abiertas), ([], {}))
+                log.assert_not_called()
 
     def test_cero_o_apagada_no_integra(self):
         cola = ColaIntegrar([card(1, T.REVIEW)])

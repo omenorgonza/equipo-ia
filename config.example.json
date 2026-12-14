@@ -158,6 +158,10 @@
     "_max_inyectadas": "Máximo de lecciones generales recientes por prompt de autor o revisión. 0 las desactiva.",
     "max_inyectadas": 10
   },
+  "flecos": {
+    "_columna": "Las tarjetas de flecos se crean en Backlog. Usa Planning para que entren en la gestión automática.",
+    "columna": "Backlog"
+  },
   "revision": {
     "rondas_minimas": 2,
     "rondas_maximas": 3,

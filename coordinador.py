@@ -102,7 +102,7 @@ REVISION_DEFECTO = {
     # "laxa": solo bloquean criterios incumplidos y seguridad (también con la etiqueta `revision:laxa` en la issue).
     # "estricto": cualquier bloqueante del revisor bloquea (comportamiento anterior a la #53).
     "criterio": "normal",
-    # tarjeta_flecos (true/false): PR aprobada con menores → una tarjeta de flecos en Planning. Sin la clave: true con
+    # tarjeta_flecos (true/false): PR aprobada con menores → una tarjeta de flecos en Backlog por defecto. Sin la clave: true con
     # criterio normal y false con estricto.
     # Una corrección que hace crecer el diff más de este porcentaje → Bloqueo sin más rondas (#71). 0 lo desactiva.
     "crecimiento_max": 50,
@@ -3597,7 +3597,7 @@ def seccion_revision(tiempos: dict, cfg: dict) -> str:
     flecos = meta.get("flecos")
     if flecos and flecos.get("issue") and not rev.get("repetir"):
         lineas.append(f"- Flecos: los {flecos['menores']} hallazgo(s) menor(es) están en la tarjeta #{flecos['issue']} "
-                      "(Planning), para que Óscar decida.")
+                      f"({flecos.get('columna', T.PLANNING)}), para que Óscar decida.")
     esc = meta.get("escalada")
     if esc:
         lineas.append(f"- Escalada de `{esc['de']}` a `{esc['a']}`: {publicable(esc['motivo'])}")
@@ -6501,9 +6501,7 @@ class Procesador:
             self.gh.comentar(numero, f"`{e['a']}` delega en `{e['de']}` la subtarea #{hija} (pendiente de que Óscar la autorice).")
 
     def tarjeta_flecos(self, con, numero: int, titulo: str, datos: dict, f) -> int | None:
-        """PR aprobada con hallazgos menores → UNA tarjeta de flecos en Planning con la lista (revision.tarjeta_flecos).
-        Sin menores, o con tarjeta_flecos false, no crea nada. Una por tarea: si ya existe, no se repite. Un fallo al
-        crearla no bloquea la tarea (ya está aprobada): se anota en el log."""
+        """Crea una tarjeta por tarea aprobada con menores si revision.tarjeta_flecos está activo."""
         if not self.cfg["revision"].get("tarjeta_flecos"):
             return None
         t = self._tiempos(con, numero)
@@ -6549,17 +6547,19 @@ class Procesador:
         except Exception as e:  # noqa: BLE001
             log(f"#{numero}: no pude crear la tarjeta de flecos ({str(e)[:160]}); la tarea sigue")
             return None
-        meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"]}
+        flecos = self.cfg.get("flecos")
+        columna = T.PLANNING if isinstance(flecos, dict) and flecos.get("columna") == T.PLANNING else T.BACKLOG
+        meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"], "columna": columna}
         self._guardar_meta(con, numero, flecos=meta["flecos"])
-        log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en Planning")
+        log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en {columna}")
         if isinstance(self.cola, ColaTablero):
             try:
                 nodo = json.loads(self.gh.run("issue", "view", str(hija), "--repo", self.repo, "--json", "id"))["id"]
                 item = self.cola.t.anadir(nodo)
-                self.cola.t.mover(item, T.PLANNING)
+                self.cola.t.mover(item, columna)
                 self.cola.t.poner_opcion(item, T.CAMPO_PRIORIDAD, T.prioridad_por_codigo("P3"))
             except Exception as e:  # noqa: BLE001
-                log(f"#{numero}: la tarjeta de flecos #{hija} no ha llegado a Planning ({str(e)[:160]}); "
+                log(f"#{numero}: la tarjeta de flecos #{hija} no ha llegado a {columna} ({str(e)[:160]}); "
                     "añádela a mano al tablero")
         return hija
 
