@@ -262,7 +262,8 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
             log(f"#{it['numero']}: Gestión automática: no pude integrar la PR #{e['pr']} ({str(ex)[:160]})")
             continue
         cuenta["n"] += 1
-        integradas.append(it["numero"])        log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
+        integradas.append(it["numero"])
+        log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
         try:
             cola.t.mover(it["item_id"], T.DONE)
             it["estado"] = T.DONE
