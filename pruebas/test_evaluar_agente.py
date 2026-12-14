@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from iateam.errores import Bloqueo
 from iateam.evaluacion import agente_para, agente_sugerido, nota, reparto, reparto_alto
@@ -23,6 +25,7 @@ def cfg_reparto(nivel=8, activos=("claude", "local-plus"), **revision) -> dict:
     agentes = {
         "claude": {"etiqueta": "agent:claude", "proveedor": "anthropic"},
         "local-plus": {"etiqueta": "agent:local-plus", "proveedor": "ollama", "max_kb_archivos": 40},
+        "codex": {"etiqueta": "agent:codex", "proveedor": "openai"},
     }
     for nombre, ag in agentes.items():
         ag["activo"] = nombre in activos
@@ -112,6 +115,16 @@ class TestRepartoEnPlanificador(unittest.TestCase):
         self.assertEqual(agente_sugerido(cfg, "claude", 39.5), "local-plus")
         self.assertEqual(agente_sugerido(cfg, "local-plus", 41), "claude")
 
+    def test_prompt_solo_nombra_agentes_activos(self):
+        cfg = cfg_reparto(activos=("local-plus", "codex"))
+        prompt = C.prompt_planificador(cfg, 1, "t", self.DATOS, "local-plus")
+        self.assertIn("como mucho 40 KB y `codex` para las que sumen más", prompt)
+        self.assertNotIn("`claude`", prompt)
+        self.assertEqual(agente_sugerido(cfg, "local-plus", 41), "codex")
+        solo = C.prompt_planificador(cfg_reparto(activos=("local-plus",)), 1, "t", self.DATOS, "local-plus")
+        self.assertIn("como mucho 40 KB; las demás, a otro agente activo", solo)
+        self.assertNotIn("`claude`", solo)
+
     def test_sin_reparto_alto_nada_cambia(self):
         for cfg in (cfg_reparto(nivel=7), cfg_reparto(activos=("claude",))):
             with self.subTest(cfg=cfg["reparto"]):
@@ -140,6 +153,54 @@ class TestRevisionObligatoria(unittest.TestCase):
     def test_reserva_nunca_es_ella_misma(self):
         cfg = cfg_reparto(activos=("local-plus",), reservas={"claude": "local-plus"})
         self.assertEqual(self.procesador(cfg)._reserva_revisor("claude", {"claude"}, "local-plus"), (None, ""))
+
+
+class TestFlujoRevisionLocalPlus(unittest.TestCase):
+    """Procesador.revisar con _ronda real; solo se simulan git, el registro y la llamada al agente."""
+    APROBADA = '```json\n{"veredicto": "aprobada", "hallazgos": [], "riesgos": []}\n```'
+    # La configuración intenta quitar la revisión: cero rondas y local-plus como revisor, senior y reserva de sí misma.
+    SIN_REVISION = {"rondas_minimas": 0, "revisores": {"local-plus": "local-plus"}, "senior": "local-plus",
+                    "reservas": {"local-plus": "local-plus"}}
+
+    def revisar(self, activos):
+        cfg = cfg_reparto(activos=activos, **self.SIN_REVISION)
+        cfg["timeout_agente_s"] = 60
+        p = C.Procesador.__new__(C.Procesador)
+        p.cfg, p.git, registro, llamados = cfg, mock.Mock(), {}, []
+        p.git.run.return_value = "diff --git a/x b/x"
+        for nombre, valor in {"_tiempos": registro, "_head": "abc", "_sucio": False, "_base_del_diff": "base",
+                              "_foto": ("abc", "rama", ""), "_log_archivo": "log", "_toca_intensiva": False}.items():
+            setattr(p, nombre, mock.Mock(return_value=valor))
+        for nombre in ("_guardar_revision", "_publicar_rondas", "_paso", "_motor_disponible", "_aprender"):
+            setattr(p, nombre, mock.Mock())
+        p.turno = mock.Mock(return_value=contextlib.nullcontext())
+        p._criterio = lambda wt, rev, criterio, tipo, sha, hallazgos, *a, **k: hallazgos
+
+        def invocar(_cfg, nombre, *_a, **_k):
+            llamados.append(nombre)
+            return subprocess.CompletedProcess(["agente"], 0, "ok", ""), []
+        cuotas = mock.Mock(motor_sin_cuota=mock.Mock(return_value=False))
+        with mock.patch.object(C, "invocar_agente", invocar), mock.patch.object(C, "CUOTAS", cuotas), \
+                mock.patch.object(C, "texto_de_agente", return_value=self.APROBADA), \
+                mock.patch.object(C, "cocina_registrar"), mock.patch.object(C, "quitar_estandares"), \
+                mock.patch.object(C, "log"), tempfile.TemporaryDirectory() as tmp:
+            try:
+                autor = p.revisar(None, 1, "t", {"objetivo": "o", "archivos": ["x"], "criterios": "c"},
+                                  "local-plus", Path(tmp), "rama", "main", publicada=False)
+            except Bloqueo as b:
+                return b, llamados
+        return autor, llamados
+
+    def test_otro_agente_revisa_aunque_la_config_la_quite(self):
+        autor, llamados = self.revisar(("claude", "local-plus"))
+        self.assertEqual(autor, "local-plus")
+        self.assertTrue(llamados)
+        self.assertEqual(set(llamados), {"claude"})
+
+    def test_sin_otro_agente_activo_se_bloquea_sin_integrar(self):
+        resultado, llamados = self.revisar(("local-plus",))
+        self.assertIsInstance(resultado, Bloqueo)
+        self.assertEqual(llamados, [])
 
 
 class TestComandoEvaluar(unittest.TestCase):

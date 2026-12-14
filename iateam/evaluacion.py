@@ -86,15 +86,23 @@ def pauta_planificador(cfg: dict) -> str:
     limite, cab = _limite(cfg), f"- reparto (evaluación de {EVALUADO}, nivel ≥ 8): sugiere `{EVALUADO}`"
     if not limite:
         return f"{cab} para todas las subtareas\n"
-    return f"{cab} para cada subtarea cuyos archivos sumen como mucho {limite:g} KB y `claude` para las que sumen más\n"
+    cab += f" para cada subtarea cuyos archivos sumen como mucho {limite:g} KB"
+    otro = _alternativa(cfg)
+    return f"{cab} y `{otro}` para las que sumen más\n" if otro else f"{cab}; las demás, a otro agente activo\n"
+
+
+def _alternativa(cfg: dict) -> str | None:
+    """Agente activo para lo que no cabe a local-plus: claude si lo está; si no, el primero activo; o None."""
+    otros = [n for n in ((cfg or {}).get("agentes") or {}) if n != EVALUADO and _activo(cfg, n)]
+    return "claude" if "claude" in otros else (otros[0] if otros else None)
 
 
 def agente_sugerido(cfg: dict, agente: str, kb: float | None) -> str:
-    """Con reparto alto, el agente de una subtarea de `kb` KB según agente_para; si no está activo, el sugerido."""
+    """Con reparto alto, el agente de una subtarea de `kb` KB según agente_para (solo activos); si no, el sugerido."""
     if not reparto_alto(cfg) or not _activo(cfg, EVALUADO) or kb is None:
         return agente
     elegido = agente_para(cfg, kb, {"porcentaje": 1})
-    return elegido if _activo(cfg, elegido) else agente
+    return elegido if elegido == EVALUADO else (_alternativa(cfg) or agente)
 
 
 def autorrevision(autor: str, revisor: str | None) -> bool:
