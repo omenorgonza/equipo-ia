@@ -83,6 +83,81 @@ assert len(com) == 3 and "aceptada por Óscar" in pr["body"] and not pr["draft"]
 PY
 }
 
+ensayar_limites_correccion() {
+  echo "== Freno de crecimiento y correcciones sin cambios"
+  python3 - <<'PY' \
+    && ok "la primera ronda con al menos 10 líneas fija la referencia del freno" \
+    || mal "el freno no toma una referencia tras el diff inicial pequeño"
+import unittest
+from unittest.mock import Mock, patch
+
+import coordinador as C
+
+p = Mock(cfg={"revision": C.REVISION_DEFECTO})
+ronda = {"autor": "local", "n": 1, "tipo": "cambios", "sha": "abc", "revisor": "claude",
+         "hallazgos": [], "lineas": 4}
+rev = {"rondas": [ronda]}
+with patch.object(C, "log"):
+    C.Procesador._frenar_crecimiento(p, None, 1, None, "main", rev, {}, "local")
+    p.git.run.assert_not_called()
+    rev["rondas"].append(dict(ronda, n=2, lineas=150))
+    p.git.run.return_value = "@@ -0,0 +1,600 @@\n" + "+línea\n" * 600
+    with unittest.TestCase().assertRaisesRegex(C.Bloqueo, "de 150 a 600 líneas"):
+        C.Procesador._frenar_crecimiento(p, None, 1, None, "main", rev, {}, "local")
+    assert rev["agotada"], rev
+PY
+  python3 - <<'PY' \
+    && ok "una corrección sin cambios se bloquea si falta el diff o la revisión pendiente, o si falló la CI" \
+    || mal "una corrección sin cambios no se bloqueó como debía"
+import contextlib
+import json
+import unittest
+from subprocess import CompletedProcess
+from unittest.mock import Mock, patch
+
+import coordinador as C
+
+
+class CorreccionSinCambios(unittest.TestCase):
+    def test_bloqueo(self):
+        pendiente = {"rondas": [{"hallazgos": [
+            {"gravedad": "bloqueante", "archivo": "x", "detalle": "Falta corregir x"},
+        ]}]}
+        casos = [
+            ("sin diff", {"revision": pendiente}, "", None),
+            ("sin hallazgos", {"revision": {"rondas": [{"hallazgos": []}]}}, "x", None),
+            ("CI en rojo", {"revision": pendiente, "ci_fallo": "fallo CI"}, "x", None),
+            ("sin revisión guardada", {}, "x", "Corrige x"),
+        ]
+        for caso, tiempos, diff, correccion in casos:
+            with self.subTest(caso=caso), contextlib.ExitStack() as recursos:
+                fila = {"paso": "worktree", "pr_numero": 1, "rama": "autor", "worktree": ".",
+                        "intentos": 1, "rama_base": "main", "commit_base": "base", "tiempos": json.dumps(tiempos)}
+                p = Mock(cfg={"revision": C.REVISION_DEFECTO, "timeout_agente_s": 1})
+                p._tiempos.return_value = tiempos
+                p._estado_escalada_fallos.return_value = None
+                p.dependencias_listas.return_value = []
+                p.turno.return_value = p._log_si_fuera.return_value = contextlib.nullcontext()
+                p._sucio.return_value = False
+                p.git.run.return_value = diff
+                recursos.enter_context(patch.multiple(
+                    C, obtener=Mock(return_value=fila), actualizar=Mock(), progreso_iniciar=Mock(),
+                    progreso_actividad=Mock(), log=Mock(), construir_prompt=Mock(return_value=""),
+                    validar_issue=Mock(return_value=("local", {"dependencias": []})),
+                    invocar_agente=Mock(return_value=(CompletedProcess(["agente"], 0, "", ""), {})),
+                ))
+                if correccion:
+                    recursos.enter_context(patch.object(C, "prompt_correccion", return_value=correccion))
+                with self.assertRaisesRegex(C.Bloqueo, "terminó sin modificar archivos"):
+                    C.Procesador._procesar(p, None, {"number": 1, "title": caso})
+                p._marcar.assert_not_called()
+                self.assertNotIn("repetir", tiempos.get("revision") or {})
+
+
+unittest.main()
+PY
+}
+
 ensayar_nombre_pr_instalacion() {
   echo "== Nombre del equipo en la PR de instalación"
   GIT_ALLOW_PROTOCOL=file python3 - <<'PY' \
@@ -191,6 +266,7 @@ if [ "${1:-}" = --interno ]; then
   # shellcheck disable=SC1090
   . "$ENSAYO_ARCHIVO"
   if [ "$ENSAYO_GRUPO" = 2 ]; then ensayar_aceptar_revision_panel; fi
+  if [ "$ENSAYO_GRUPO" = 3 ]; then ensayar_limites_correccion; fi
   if [ "$ENSAYO_GRUPO" = 8 ]; then ensayar_aviso_sencillo; ensayar_traductor_sin_credenciales; fi
   if [ "$ENSAYO_GRUPO" = 10 ]; then ensayar_nombre_pr_instalacion; fi
   if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO del grupo $ENSAYO_GRUPO: $FALLOS fallo(s)"; exit 1; fi
@@ -273,6 +349,7 @@ case "${1:-}" in
       echo "Grupo $n ($(basename "$f")):"
       sed -n 's/^ *echo "== \(.*\)"$/    \1/p' "$f"
       if [ "$n" = 2 ]; then echo "    Aceptar desde el panel una revisión con las rondas agotadas"; fi
+      if [ "$n" = 3 ]; then echo "    Freno de crecimiento y correcciones sin cambios"; fi
       if [ "$n" = 8 ]; then
         echo "    Aviso sencillo con configuración explícita"
         echo "    El traductor simulado falla si hereda ANTHROPIC_API_KEY"

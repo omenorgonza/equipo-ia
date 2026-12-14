@@ -5135,22 +5135,22 @@ class Procesador:
                                                   CAUSA_DESBORDE))
                     raise
             self._motor_disponible(numero, agente)
-            # #187: OpenCode puede cortarse así y salir con código 0, con o sin cambios a medias: lo que dejó no es
-            # una entrega (el reintento o el escalado limpian el worktree)
-            desborde = bloqueo_desborde(r)
-            if desborde:
+            # #187: OpenCode puede salir con código 0 tras un desborde y dejar cambios a medias.
+            if desborde := bloqueo_desborde(r):
                 desborde.evidencia = f"Log: {logp}"
                 raise desborde
             tiempos = self._tiempos(con, numero)
             if not self._sucio(wt):
-                if not correccion or not self.git.run("diff", "--name-only", commit, "HEAD", cwd=wt):
+                revision = tiempos.get("revision")
+                if fallo_ci or not correccion or not revision or not self.git.run(
+                        "diff", "--name-only", commit, "HEAD", cwd=wt):
                     raise Bloqueo("El agente terminó sin modificar archivos",
                                   "Revisa permisos de escritura y soporte de herramientas del modelo; ejecuta `reanudar`.",
                                   f"Log: {logp}", culpa=True)
-                tiempos["revision"]["repetir"] = True
+                revision["repetir"] = True
                 nota = (f"`{agente}` terminó la corrección sin modificar archivos. "
                         "Se abren rondas nuevas sobre el diff existente.")
-                tiempos["revision"]["nota_reintento"] = nota
+                revision["nota_reintento"] = nota
                 log(f"#{numero}: {nota}")
             tiempos["evidencia_agente"] = evid
             actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
@@ -6115,12 +6115,13 @@ class Procesador:
         return agente
 
     def _frenar_crecimiento(self, con, numero: int, wt: Path, base: str, rev: dict, meta: dict, agente: str) -> None:
-        """Compara con el primer diff revisado del autor actual, si tiene tamaño suficiente."""
+        """Compara con el primer diff de tamaño suficiente del ciclo del autor actual."""
         antes = 0
         for ronda in reversed(rev["rondas"]):
             if ronda["autor"] != agente:
                 break
-            antes = ronda.get("lineas") or 0
+            if (lineas := ronda.get("lineas") or 0) >= MIN_LINEAS_FRENO:
+                antes = lineas
         maximo = int(self.cfg["revision"].get("crecimiento_max", 50) or 0)
         if maximo <= 0 or antes < MIN_LINEAS_FRENO:
             return
