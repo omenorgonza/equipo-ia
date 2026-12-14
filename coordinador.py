@@ -2415,6 +2415,10 @@ def repos_que_contienen(ruta: Path, incluida: bool = True) -> list[Path]:
     return repos
 
 
+def repo_que_contiene(ruta: Path, incluida: bool = True) -> Path | None:  # el primero de repos_que_contienen
+    return next(iter(repos_que_contienen(ruta, incluida)), None)
+
+
 def carpeta_worktrees(cfg: dict) -> Path:
     """Carpeta de los worktrees de las tareas. `carpeta_worktrees` en el config (absoluta o relativa a la carpeta del
     proyecto) manda; vacía, `<proyecto>/worktrees` si no está dentro de otro repositorio y, si lo está (lo normal: el
@@ -2425,7 +2429,7 @@ def carpeta_worktrees(cfg: dict) -> Path:
     if propia:
         p = Path(os.path.expandvars(os.path.expanduser(propia)))
         return p if p.is_absolute() else PD / p
-    repo = next(iter(repos_que_contienen(WORKTREES)), None)
+    repo = repo_que_contiene(WORKTREES)
     if repo is None:
         return WORKTREES
     lab = Path(os.path.abspath(LAB))
@@ -2439,7 +2443,7 @@ def carpeta_worktrees(cfg: dict) -> Path:
         except ValueError:
             rel = (lab.name,)
         candidata = repo.parent.joinpath(f"{repo.name}-worktrees", *rel, PROYECTO or lab.name)
-        repo = next(iter(repos_que_contienen(candidata)), None)
+        repo = repo_que_contiene(candidata)
         if repo is None:
             return candidata
     return candidata
@@ -2447,7 +2451,7 @@ def carpeta_worktrees(cfg: dict) -> Path:
 
 def worktrees_en_otro_repo(cfg: dict, clon: Path | None = None) -> list[tuple[Path, Path]]:
     """(worktree o carpeta de worktrees, repositorio que la contiene) para el aviso de `diagnostico`: la carpeta
-    configurada y los worktrees que el clon tiene registrados ahora mismo."""
+    configurada y los worktrees que el clon tiene registrados (bajo la carpeta, solo si los separa otro repo)."""
     carpeta = carpeta_worktrees(cfg)
     de_carpeta = repos_que_contienen(carpeta)
     avisos: list[tuple[Path, Path]] = [(carpeta, r) for r in de_carpeta]
@@ -2458,7 +2462,6 @@ def worktrees_en_otro_repo(cfg: dict, clon: Path | None = None) -> list[tuple[Pa
             if wt is None or _misma_ruta_simple(wt, clon):
                 continue  # otra línea, o el propio clon (su `.git` es una carpeta)
             for r in repos_que_contienen(wt, incluida=False):
-                # bajo la carpeta, su repositorio ya está avisado; otro repositorio entre ambos, no
                 if not (_dentro_de(wt, carpeta) and any(_misma_ruta_simple(r, c) for c in de_carpeta)):
                     avisos.append((wt, r))
     return avisos
