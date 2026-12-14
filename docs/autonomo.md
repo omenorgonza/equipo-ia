@@ -93,10 +93,13 @@ archivos permitidos. Es lo que antes se hacía a mano (#134, #187, #201, #223). 
 
 - **arreglado**: se confirma su cambio y la tarea se reanuda; ante CI en rojo, desde la CI (p. ej. un módulo que
   supera su tope de líneas y se compacta).
-- **demostrado**: el fallo no es real (p. ej. un «SyntaxError» de un revisor sobre un archivo que compila). Sin
-  cambios y con la prueba en `EXPLICACIÓN:`, se acepta la revisión; la PR no se integra sola (la integra Óscar).
-- **no_puedo**, «demostrado» sin explicación o cualquier otro final: nivel 3. Es la única vía por la que el
-  desatascador acepta la revisión.
+- **demostrado**: el fallo no es real (p. ej. un «SyntaxError» de un revisor sobre un archivo que compila). Además
+  debe dar una línea `PRUEBA: <orden>` de una lista cerrada (`python3 -m py_compile <archivos>`,
+  `python3 -m unittest discover -s pruebas -q`, `php -l <archivo>`, `node --check <archivo>`, sobre archivos del
+  worktree). El coordinador la repite él mismo, sin secretos en el entorno. Si pasa y no hay cambios, se acepta la
+  revisión, pero la PR no se integra sola: la integra Óscar.
+- **no_puedo**, «demostrado» sin explicación o sin una `PRUEBA:` que pase al repetirla, o cualquier otro final:
+  nivel 3. Es la única vía por la que el desatascador acepta la revisión (#293).
 
 Motor: `claude`; sin cuota, `codex`; sin ninguno de los dos, `local-plus` si le caben los archivos
 (`max_kb_archivos`). Si todos están sin cuota, espera y lo reintenta al empezar cada ciclo. Si no hay ninguno
@@ -123,7 +126,8 @@ job final aunque se llame distinto del check en rojo (#134).
 
 El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas están en `pruebas/test_autonomo.py`
 y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6, y la integración y el reinicio del panel con
-`--sin-navegador`, en la 5g (y el caso #282, en la 5g bis). Las pausas y los
+`--sin-navegador`, en la 5g. El caso #282 se prueba en la 5g bis con el flujo real: freno de crecimiento, nivel 2,
+«demostrado» sin prueba y aceptación de Óscar. Las pausas y los
 niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.
 
 ## Tarjetas de prevención

@@ -6,8 +6,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
+import shlex
 import string
+import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -20,6 +25,11 @@ CABECERA = "**🧰 Desatascador (nivel 2)**"
 CABECERA_N3 = "**🚨 Error no controlado (nivel 3)**"
 _RE_RESULTADO = re.compile(r"RESULTADO:\s*(arreglado|demostrado|no_puedo)", re.I)
 _RE_EXPLICACION = re.compile(r"EXPLICACI[OÓ]N:\s*(.+)", re.I)
+_RE_PRUEBA = re.compile(r"PRUEBA:\s*`?([^`\n]+)`?", re.I)
+PIDE_PRUEBA = ("\n\nSi respondes «demostrado», añade antes una línea `PRUEBA: <orden>` con la comprobación que lo "
+               "demuestra; el coordinador la repetirá y sin ella no se acepta nada. Solo valen: "
+               "`python3 -m py_compile <archivos>`, `python3 -m unittest discover -s pruebas -q`, "
+               "`php -l <archivo>` y `node --check <archivo>`.\n")
 _RE_ERROR = re.compile(r"##\[error\]|\berror\b|supera el tope|Traceback|FAILED|FAILURES!|exit code [1-9]", re.I)
 
 
@@ -118,8 +128,8 @@ def anotar(estado: Path, numero: int, **campos) -> dict:
     return t
 
 
-def resultado(salida: str) -> tuple[str | None, str]:
-    """(«arreglado»|«demostrado»|«no_puedo»|None, explicación) de la salida del agente (texto o líneas JSON)."""
+def _texto(salida: str) -> str:
+    """Texto de la salida del agente (texto plano o líneas JSON con `result`)."""
     textos = []
     for linea in (salida or "").splitlines():
         try:
@@ -129,10 +139,57 @@ def resultado(salida: str) -> tuple[str | None, str]:
             continue
         if isinstance(x, dict) and isinstance(x.get("result"), str):
             textos.append(x["result"])
-    texto = "\n".join(textos)
+    return "\n".join(textos)
+
+
+def resultado(salida: str) -> tuple[str | None, str]:
+    """(«arreglado»|«demostrado»|«no_puedo»|None, explicación) de la salida del agente (texto o líneas JSON)."""
+    texto = _texto(salida)
     r = _RE_RESULTADO.findall(texto)
     e = _RE_EXPLICACION.findall(texto)
     return (r[-1].lower() if r else None), (e[-1].strip()[:600] if e else "")
+
+
+def prueba(salida: str) -> str:
+    """Orden de la línea `PRUEBA:` con la que el agente dice demostrar que el fallo es falso ("" si no hay)."""
+    p = _RE_PRUEBA.findall(_texto(salida))
+    return p[-1].strip()[:300] if p else ""
+
+
+def orden_prueba(texto: str, wt: Path) -> list[str] | None:
+    """La orden de `PRUEBA:` si es una comprobación permitida sobre archivos del worktree (si no, None)."""
+    try:
+        a = shlex.split(texto or "")
+    except ValueError:
+        return None
+    raiz = Path(wt).resolve()
+
+    def archivo(x: str) -> bool:
+        r = (raiz / x).resolve()
+        return not x.startswith("-") and not Path(x).is_absolute() and r.is_relative_to(raiz) and r.is_file()
+    if a[:1] in (["python3"], ["python"]):
+        if a[1:3] == ["-m", "py_compile"] and len(a) > 3 and all(archivo(x) for x in a[3:]):
+            return [sys.executable, *a[1:]]
+        if a[1:] in (["-m", "unittest", "discover", "-s", "pruebas", o] for o in ("-q", "-v")):
+            return [sys.executable, *a[1:]] if (raiz / "pruebas").is_dir() else None
+    if len(a) == 3 and a[:2] in (["php", "-l"], ["node", "--check"]) and archivo(a[2]):
+        return a
+    return None
+
+
+def comprobar_prueba(texto: str, wt: Path) -> str:
+    """Repite en el worktree la prueba de «demostrado»: "" si pasa; si no, el motivo."""
+    orden = orden_prueba(texto, wt)
+    if orden is None:
+        return "no ha dado una `PRUEBA:` que se pueda repetir" + (f" (`{texto[:120]}`)" if texto else "")
+    env = {k: v for k, v in os.environ.items() if not re.search(r"TOKEN|SECRET|KEY|PASS", k, re.I)}
+    try:
+        with tempfile.TemporaryDirectory(prefix="prueba-") as cache:  # sin __pycache__ en el worktree
+            r = subprocess.run(orden, cwd=wt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=600, stdin=subprocess.DEVNULL, env={**env, "PYTHONPYCACHEPREFIX": cache})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"su prueba `{texto[:120]}` no se pudo repetir ({str(e)[:120]})"
+    return "" if r.returncode == 0 else f"su prueba `{texto[:120]}` falla al repetirla (código {r.returncode})"
 
 
 def prompt(p, C, f, diag: dict, causa: str, evidencia: str, datos: dict) -> str:
@@ -142,7 +199,8 @@ def prompt(p, C, f, diag: dict, causa: str, evidencia: str, datos: dict) -> str:
         numero=f["issue"], titulo=C.publicable(datos.get("titulo") or ""), caso=diag.get("caso") or "otro",
         causa=C.publicable(causa), explicacion=C.publicable(diag.get("explicacion") or ""),
         evidencia=recortar(C.publicable(evidencia or "")), objetivo=C.publicable(datos.get("objetivo") or ""),
-        archivos="\n".join(f"- {a}" for a in datos.get("archivos") or []) or "- (ninguno)", opciones=opciones)
+        archivos="\n".join(f"- {a}" for a in datos.get("archivos") or []) or "- (ninguno)", opciones=opciones
+    ) + PIDE_PRUEBA
 
 
 def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
@@ -186,10 +244,11 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
     que, explicacion = resultado(r.stdout or "")
     if r.returncode != 0 or getattr(r, "timeout", False):
         que = None
-    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos, previa)
+    return aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt, datos, previa, prueba(r.stdout or ""))
 
 
-def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict, previa=None) -> str:
+def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict, previa=None,
+            orden: str = "") -> str:
     """Comprueba los permisos de lo que hizo la sesión y reanuda la tarea (o pasa al nivel 3)."""
     previa = previa or ("HEAD", "", set())
     n, antes = f["issue"], previa[0]
@@ -212,7 +271,10 @@ def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos:
         acc = {"desde": "ci" if diag.get("caso") == "ci-rojo" else None, "aceptar": False}
     elif que == "demostrado" and explicacion.strip() and any(
             (o.get("accion") or {}).get("tipo") == "aceptar" for o in diag["opciones"]):
-        acc = {"desde": None, "aceptar": True}  # #293: solo se acepta con la prueba de que el hallazgo es falso
+        fallo = comprobar_prueba(orden, wt)  # #293: solo se acepta si su prueba, repetida aquí, pasa
+        if fallo:
+            return nivel_3(p, C, n, firma, f"`{motor}` dice que el fallo no es real, pero {fallo}")
+        acc = {"desde": None, "aceptar": True}
     if acc is None:
         return nivel_3(p, C, n, firma, f"`{motor}` no ha podido desatascarla"
                        + (f": {C.publicable(explicacion)}" if explicacion else ""))
@@ -229,7 +291,8 @@ def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos:
         hecho = "ha corregido " + ", ".join(f"`{c}`" for c in cambiados[:6]) + (
             " y la tarea vuelve a la CI" if acc["desde"] == "ci" else "")
     p.gh.comentar(n, f"{CABECERA}\n\n✅ `{motor}` {hecho}."
-                  + (f"\n\n{C.publicable(explicacion)}" if explicacion else ""))
+                  + (f"\n\n{C.publicable(explicacion)}" if explicacion else "")
+                  + (f"\n\nPrueba repetida por el coordinador: `{C.publicable(orden)}`" if acc["aceptar"] else ""))
     log(f"#{n}: desatascador: {que}; tarea reanudada")
     return que
 

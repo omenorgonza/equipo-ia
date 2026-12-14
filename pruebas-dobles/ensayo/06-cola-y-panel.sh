@@ -958,33 +958,83 @@ I4=$(int_pasada)
 echo "== 5g bis. Caso #282 (#293): freno de crecimiento → «Aceptar el código tal cual» → no se integra sola"
 # IC sale de Review y el cupo de hoy vuelve a 0 (conservando los avisos ya dados): solo queda en juego la nueva
 IX=$(int_review x P0 docs/int-x.md || true)
+# Flujo real del coordinador: el freno de `_frenar_crecimiento` lanza el Bloqueo, `_bloquear` lo diagnostica y, con la
+# gestión automática encendida, no aplica «Aceptar» (A2) sino el desatascador, que responde «demostrado» sin prueba
+# (nivel 3). Luego Óscar acepta por la vía de `reanudar --aceptar-revision` + `revisar`, y A4 consulta ese registro.
 IC="$IC" IX="$IX" EQUIPO_IA_PROYECTO=demo python3 - <<'PY' > "$S.int-282.log" 2>&1 \
-  && ok "caso #282: la gestión automática no aplica «Aceptar» (nivel 2) y la revisión queda aceptada con hallazgos" \
-  || { cat "$S.int-282.log"; mal "caso #282: preparación"; }
-import contextlib, json, os, sys
+  && ok "caso #282: freno de crecimiento → nivel 2 (no aplica «Aceptar»), «demostrado» sin prueba → nivel 3; Óscar la acepta" \
+  || { cat "$S.int-282.log"; mal "caso #282: freno, desatascador y aceptación"; }
+import contextlib, json, os, subprocess, sys, tempfile
+from pathlib import Path
 sys.argv = ["coordinador.py"]
 import coordinador as C
+import iateam.desatascador as DS
 from iateam import autonomo as A
 st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
-p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
-next(it for it in p["items"].values() if it.get("issue") == f"oscar/demo-app#{os.environ['IC']}")["fields"]["Estado"] = "Backlog"
+tab = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+next(it for it in tab["items"].values() if it.get("issue") == f"oscar/demo-app#{os.environ['IC']}")["fields"]["Estado"] = "Backlog"
 json.dump(s, open(st, "w"), indent=1)
 ruta = C.ESTADO / "integraciones.json"
 json.dump({**(json.load(open(ruta)) if ruta.exists() else {}), "n": 0}, open(ruta, "w"))
-n = int(os.environ["IX"])
-causa = "Revisión entre agentes: la corrección hace crecer el diff de 300 a 600 líneas (+100 %); sin más rondas."
-diag = C.D.diagnosticar(causa, n, "", cfg={})
-diag["intento"] = {"firma": "f282"}
-rec = next(o for o in diag["opciones"] if o.get("recomendada"))
-assert rec["titulo"] == "Aceptar el código tal cual" and rec["accion"]["tipo"] == "aceptar", rec
-assert A.opcion_pausa(diag) is None and A.pide_nivel_2(diag), diag   # A2 ya no la aplica: nivel 2
-# Aun así alguien la acepta (Óscar o el desatascador con «demostrado»): queda aceptada con hallazgos pendientes
+n, repo = int(os.environ["IX"]), "oscar/demo-app"
+pr = next(x for x in s["prs"] if x["repo"] == repo and x["head"].endswith(f"/issue-{n}"))
+rama = f"agente/local/issue-{n}"
+# Worktree de la tarea con la «corrección» que hace crecer el diff (de 12 líneas revisadas a más de 60)
+wt = Path(tempfile.mkdtemp(prefix="wt-282-")) / "wt"
+g = lambda *a: subprocess.run(["git", "-C", str(wt), *a], check=True, capture_output=True, text=True).stdout.strip()
+subprocess.run(["git", "clone", "-q", "-b", rama, os.environ["FAKE_GH_REMOTOS"] + "/demo-app.git", str(wt)], check=True)
+revisado = g("rev-parse", "HEAD")
+(wt / "docs/int-x.md").write_text("# Integración\n" + "".join(f"Guarda contra otra carrera {i}.\n" for i in range(60)))
+g("add", "docs/int-x.md"); g("commit", "-q", "-m", f"Issue #{n}: corrección"); g("push", "-q", "origin", rama)
+ronda = {"n": 1, "autor": "local", "revisor": "claude", "lineas": 12, "tipo": "cambios", "sha": revisado,
+         "publicada": True, "hallazgos": [{"gravedad": "bloqueante", "archivo": "docs/int-x.md", "detalle": "Falta X"}]}
+proc = C.Procesador(C.cargar_config())
+motor = next(m for m, a in proc.cfg["agentes"].items() if a.get("activo", True))
+proc.cfg["desatascador"] = {"motores": [motor], "max_sesiones": 2, "timeout_s": 60}
+sesiones = []
+def desatascador(cfg, agente, wt_, prompt, archivo, *a, **k):  # el caso de la revisión: «demostrado» sin prueba
+    sesiones.append(prompt)
+    return subprocess.CompletedProcess([agente], 0, "RESULTADO: demostrado\nEXPLICACIÓN: ya está", ""), {}
+C.invocar_agente = desatascador
+A.prevenir_atasco = lambda *a, **k: None   # la tarjeta de prevención no es de este caso
 with contextlib.closing(C.db()) as con:
-    assert C.reservar(con, "oscar/demo-app", n, "local", "Integración x", False)
-    rev = {"aceptada": True, "aceptada_por": "la gestión automática", "completa_sha": "abc"}
-    C.actualizar(con, "oscar/demo-app", n, estado="revision", paso="review", pid=0,
-                 tiempos=json.dumps({"revision": rev}))
+    assert C.reservar(con, repo, n, "local", "Integración x", False)
+    C.actualizar(con, repo, n, worktree=str(wt), rama=rama, pr_url=pr.get("url"), pr_numero=pr["number"],
+                 tiempos=json.dumps({"revision": {"rondas": [ronda]}}))
     con.commit()
+    rev, meta = proc._tiempos(con, n)["revision"], {}
+    try:
+        proc._frenar_crecimiento(con, n, wt, "main", rev, meta, "local")
+        raise AssertionError("no saltó el freno de crecimiento")
+    except C.Bloqueo as b:
+        assert "hace crecer el diff" in b.causa, b.causa
+        proc._bloquear(con, n, b)
+    con.commit()
+    ops = C.D.leer_opciones(C.ESTADO, n)
+    assert [o["titulo"] for o in ops if o.get("recomendada")] == ["Aceptar el código tal cual"], ops
+    assert len(sesiones) == 1 and "=== DESATASCADOR" in sesiones[0] and "PRUEBA:" in sesiones[0], sesiones
+    com = json.load(open(st))["issues"][f"{repo}#{n}"]["comments"]
+    assert any(A.AVISO_ACEPTAR in c for c in com), com
+    n3 = [c for c in com if c.startswith(DS.CABECERA_N3)]
+    assert len(n3) == 1 and "no ha dado una `PRUEBA:`" in n3[0], com
+    assert not [c for c in com if c.startswith(DS.CABECERA + "\n")], com   # el desatascador no la ha aceptado
+    f = C.obtener(con, repo, n)
+    t = json.loads(f["tiempos"])["revision"]
+    assert f["estado"] == "bloqueada" and not t.get("aceptar") and not t.get("aceptada"), (dict(f), t)
+    # Óscar la acepta tal cual (`reanudar --aceptar-revision`) y el coordinador lo aplica en `revisar`
+    C.reanudar_tarea(con, repo, n, aceptar=True, desbloquear=proc.cola.desbloquear)
+    assert proc.revisar(con, n, "Integración x", {}, "local", wt, rama, "main", True) == "local"
+    t = json.loads(C.obtener(con, repo, n)["tiempos"])["revision"]
+    assert t.get("aceptada") and t.get("completa_sha") == g("rev-parse", "HEAD") and not t.get("aceptada_por"), t
+    # El resto del ciclo (push y PR ya hechos): la tarea vuelve a Testing / Review como en `procesar`
+    C.actualizar(con, repo, n, estado="revision", paso="review", pid=0)
+    con.commit()
+s = json.load(open(st))
+tab = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+it = next(it for it in tab["items"].values() if it.get("issue") == f"{repo}#{n}")
+assert it["fields"]["Estado"] == "To Do" and not it["fields"].get("Bloqueo"), it   # desbloqueada al reanudar
+it["fields"]["Estado"] = "Testing / Review"
+json.dump(s, open(st, "w"), indent=1)
 PY
 I5=$(int_pasada)
 [ -z "$I5" ] && [ "$(int_campos "$IX")" = "Testing / Review OPEN" ] && IX="$IX" python3 - <<'PY' \
