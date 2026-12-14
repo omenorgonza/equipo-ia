@@ -139,3 +139,46 @@ referencia a la tarea original. Si la firma se repite, se añade un comentario a
 El límite es de tres tarjetas nuevas por proyecto y día natural. Las repeticiones se pueden comentar aunque
 se haya alcanzado el límite. Las tarjetas `origen:auto` quedan en Planning hasta que alguien concrete el
 trabajo y las mueva a To Do. Si una de ellas vuelve a atascarse, no genera otra tarjeta ni una lección.
+
+## Vigilante del equipo
+
+En Linux o WSL, inicia el vigilante desde la raíz de la instalación:
+
+```bash
+python3 equipo.py vigilante
+python3 equipo.py vigilante --puerto 8766
+```
+
+El vigilante arranca el panel local sin abrir el navegador y un coordinador por proyecto configurado. También
+admite la instalación de un solo proyecto con `config.json` en la raíz. Para que gestione los procesos desde su
+arranque, cierra antes el panel y los coordinadores que tengas en marcha. El bloqueo de
+`estado/vigilante.lock` limita el vigilante a una instancia por instalación.
+
+Comprueba los procesos cada cinco segundos y los relanza si terminan o si llevan un minuto sin emitir latido.
+El coordinador emite el latido durante las tareas largas. «Parar» conserva la señal de parada del proyecto y
+«Arrancar» en el panel la retira para que el vigilante lo reanude. «Parar ya» sigue desactivando la gestión
+automática. En primer plano, Ctrl+C detiene el vigilante y sus procesos. Los logs se escriben en
+`estado/panel.log` y en `estado/vigilar.log` de cada proyecto.
+
+### Autoarranque opcional
+
+```bash
+python3 equipo.py autoarranque --activar
+python3 equipo.py autoarranque --desactivar
+```
+
+Requiere `systemd --user` operativo. En WSL, la distribución debe estar en ejecución y tener systemd habilitado.
+La activación habilita una unidad de usuario específica de esta instalación para el próximo inicio del gestor de
+usuario. Admite `--puerto` si el panel usa otro. La desactivación elimina el autoarranque. Ambos comandos se pueden
+repetir y dejan la sesión actual tal como está. Los agentes y GitHub deben estar configurados para el usuario
+que ejecuta el servicio.
+
+### Resumen diario
+
+El vigilante escribe `estado/resumenes/AAAA-MM-DD.md` una vez por fecha, al arrancar o al cambiar el día.
+Lista las integraciones registradas y las tareas desbloqueadas del día anterior, junto con las pendientes al
+generar el informe. Para las pendientes se usan el registro local y la última cola observada del tablero
+(To Do, Doing y Testing / Review). Cada tarea aparece como `owner/repo#número`. Si hay actividad o pendientes,
+se envía un único aviso con los totales mediante la notificación de Windows, cuando está disponible y habilitada.
+
+El ensayo de recuperación local se puede ejecutar con `bash pruebas-dobles/ensayo/12-vigilante.sh`.

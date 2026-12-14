@@ -1,0 +1,237 @@
+"""Supervisa los procesos del equipo en Linux y WSL."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from pathlib import Path
+from threading import Event, Thread
+
+from iateam import autonomo
+
+PERIODO = 5
+CADUCIDAD = 60
+GESTIONADO = "EQUIPO_IA_VIGILANTE"
+
+
+@contextlib.contextmanager
+def cerrojo(estado: Path):
+    """El núcleo libera el bloqueo al morir el vigilante, incluso con SIGKILL."""
+    import fcntl
+
+    estado.mkdir(parents=True, exist_ok=True)
+    with (estado / "vigilante.lock").open("a") as archivo:
+        try:
+            fcntl.flock(archivo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def latir(ruta: Path) -> None:
+    try:
+        ruta.touch()
+    except OSError as exc:
+        print(f"No pude escribir el latido {ruta}: {exc}", flush=True)
+
+
+@contextlib.contextmanager
+def latido_coordinador(estado: Path):
+    """Mantiene el latido durante trabajos largos, también cuando el agente está ocupado."""
+    fin = Event()
+    ruta = estado / "coordinador.latido"
+
+    def latidos():
+        while not fin.wait(PERIODO):
+            latir(ruta)
+
+    latir(ruta)
+    hilo = Thread(target=latidos, daemon=True)
+    hilo.start()
+    try:
+        yield
+    finally:
+        fin.set()
+        hilo.join()
+
+
+@dataclass
+class Servicio:
+    cmd: list[str]
+    latido: Path
+    log: Path
+    proyecto: str = ""
+    ocupado: Callable[[], bool] = lambda: False
+    parada: Path | None = None
+    proceso: subprocess.Popen | None = field(default=None, init=False)
+    arranque: float = field(default=0, init=False)
+
+    def paso(self, lab: Path, caducidad: float = CADUCIDAD) -> None:
+        if self.proceso is not None:
+            if self.proceso.poll() is None:
+                try:
+                    edad = time.time() - self.latido.stat().st_mtime
+                except FileNotFoundError:
+                    edad = caducidad
+                if edad < caducidad or time.monotonic() - self.arranque < caducidad:
+                    return
+                print(f"{self.latido}: latido caducado, reinicio PID {self.proceso.pid}", flush=True)
+            self.detener()
+        if (self.parada and self.parada.exists()) or self.ocupado():
+            return
+        self.latido.parent.mkdir(parents=True, exist_ok=True)
+        self.latido.unlink(missing_ok=True)
+        env = dict(os.environ, EQUIPO_IA_PROYECTO=self.proyecto, PYTHONUNBUFFERED="1", **{GESTIONADO: "1"})
+        with self.log.open("a", encoding="utf-8") as salida:
+            self.proceso = subprocess.Popen(self.cmd, cwd=lab, env=env, stdin=subprocess.DEVNULL,
+                                            stdout=salida, stderr=subprocess.STDOUT, start_new_session=True)
+        self.arranque = time.monotonic()
+
+    def detener(self) -> None:
+        if self.proceso is None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.proceso.pid, signal.SIGKILL)
+        self.proceso.wait()
+        self.proceso = None
+
+
+def servidor_panel(base, manejador, estado: Path, puerto: int):
+    if os.environ.get(GESTIONADO) != "1":
+        return base(("127.0.0.1", puerto), manejador)
+
+    class PanelConLatido(base):
+        ultimo = float("-inf")
+
+        def service_actions(self):
+            ahora = time.monotonic()
+            if ahora - self.ultimo >= PERIODO:
+                latir(estado / f"panel-{puerto}.latido")
+                self.ultimo = ahora
+
+    return PanelConLatido(("127.0.0.1", puerto), manejador)
+
+
+def pedir_arranque(E, nombre: str) -> bool:
+    if not sys.platform.startswith("linux") or not (E.LAB / "estado" / "vigilante.lock").is_file():
+        return False
+    with cerrojo(E.LAB / "estado") as libre:
+        if libre:
+            return False
+        (E.PROYECTOS / nombre / "estado" / "DETENER").unlink(missing_ok=True)
+        return True
+
+
+def proyectos(E):
+    if nombres := E.proyectos():
+        return {n: E.PROYECTOS / n / "estado" for n in nombres}
+    return {"": E.LAB / "estado"} if (E.LAB / "config.json").is_file() else {}
+
+
+def coordinador(E, nombre, estado):
+    def ocupado():
+        try:
+            datos = json.loads((estado / "coordinador.lock").read_text(encoding="utf-8"))
+            return E.C.pid_vivo(int(datos["pid"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    return Servicio([sys.executable, str(E.LAB / "coordinador.py"), "vigilar"],
+                    estado / "coordinador.latido", estado / "vigilar.log", nombre, ocupado, estado / "DETENER")
+
+
+def vigilar(E, puerto):
+    estado = E.LAB / "estado"
+    with cerrojo(estado) as disponible:
+        if not disponible:
+            print("Ya hay un vigilante en marcha.")
+            return
+        panel = Servicio([sys.executable, str(E.LAB / "equipo.py"), "panel", "--puerto", str(puerto),
+                          "--sin-navegador"], estado / f"panel-{puerto}.latido", estado / "panel.log")
+        servicios = {}
+        fin = Event()
+        anterior = signal.signal(signal.SIGTERM, lambda *_: fin.set())
+        try:
+            while not fin.is_set():
+                rutas = proyectos(E)
+                for nombre in servicios.keys() - rutas.keys():
+                    servicios.pop(nombre).detener()
+                for nombre in rutas.keys() - servicios.keys():
+                    servicios[nombre] = coordinador(E, nombre, rutas[nombre])
+                for servicio in (panel, *servicios.values()):
+                    try:
+                        servicio.paso(E.LAB)
+                    except OSError as exc:
+                        print(f"{servicio.log}: {exc}", flush=True)
+                dia = date.today() - timedelta(days=1)
+                try:
+                    autonomo.publicar_resumen(estado, rutas.values(), dia,
+                                              lambda t, m: E.C.D.notificar(t, m, E.equipo_cfg()))
+                except (OSError, ValueError, sqlite3.Error) as exc:
+                    print(f"No pude publicar el resumen diario: {exc}", flush=True)
+                fin.wait(PERIODO)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            signal.signal(signal.SIGTERM, anterior)
+            for servicio in (panel, *servicios.values()):
+                servicio.detener()
+
+
+def autoarranque(lab: Path, activar: bool, puerto: int) -> None:
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    ident = hashlib.sha256(os.fsencode(lab)).hexdigest()[:16]
+    unidad = config / "systemd" / "user" / f"equipo-ia-{ident}.service"
+    orden = ["systemctl", "--user"]
+    if activar:
+        args = (sys.executable, lab / "equipo.py", "vigilante", "--puerto", puerto)
+        comando = " ".join(json.dumps(str(arg).replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
+                           for arg in args)
+        texto = ("[Unit]\nDescription=Vigilante de Equipo IA\n\n[Service]\n"
+                 f"ExecStart={comando}\nRestart=on-failure\nRestartSec=5\n"
+                 "\n[Install]\nWantedBy=default.target\n")
+        unidad.parent.mkdir(parents=True, exist_ok=True)
+        if not unidad.exists() or unidad.read_text(encoding="utf-8") != texto:
+            temp = unidad.with_suffix(".tmp")
+            temp.write_text(texto, encoding="utf-8")
+            temp.replace(unidad)
+        subprocess.run([*orden, "daemon-reload"], check=True)
+        subprocess.run([*orden, "enable", unidad.name], check=True)
+    elif unidad.exists():
+        subprocess.run([*orden, "disable", unidad.name], check=True)
+        unidad.unlink()
+        subprocess.run([*orden, "daemon-reload"], check=True)
+
+
+def comando(E, args):
+    nombre, *resto = args
+    p = argparse.ArgumentParser(prog=f"equipo.py {nombre}")
+    p.add_argument("--puerto", type=int, default=8765)
+    if nombre == "autoarranque":
+        grupo = p.add_mutually_exclusive_group(required=True)
+        grupo.add_argument("--activar", action="store_true")
+        grupo.add_argument("--desactivar", action="store_true")
+    a = p.parse_args(resto)
+    if not 1 <= a.puerto <= 65535:
+        p.error("el puerto debe estar entre 1 y 65535")
+    if not sys.platform.startswith("linux"):
+        p.error("disponible en Linux y WSL")
+    try:
+        if nombre == "autoarranque":
+            autoarranque(E.LAB, a.activar, a.puerto)
+            print("Autoarranque activado." if a.activar else "Autoarranque desactivado.")
+        else:
+            vigilar(E, a.puerto)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        p.exit(1, f"{nombre}: {exc}\n")
