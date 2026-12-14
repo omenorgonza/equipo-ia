@@ -346,6 +346,50 @@ El equipo lo aplica solo:
   cifra recomendada para ese contexto (~un tercio del contexto para los archivos: 32k tokens → ~40 KB); avisa si el
   límite falta o es demasiado alto.
 
+### Evaluar a local-plus y su reparto
+
+El banco de `evaluaciones/casos/` mide al agente con tareas reales: cada caso trae su enunciado, los archivos de
+partida en `inicio/` y la orden de verificación en `caso.json`. La evaluación la lanza Óscar en su PC:
+
+```bash
+python3 equipo.py <proyecto> evaluar local-plus                 # ejecuta el banco y escribe el informe
+python3 equipo.py <proyecto> evaluar local-plus --solo-preparar # solo comprueba el montaje
+```
+
+Con `--solo-preparar` no se lanza el agente ni las pruebas y no se escribe informe: solo prepara cada caso en una
+carpeta temporal para comprobar que el montaje es válido. La ejecución real usa los tiempos `timeout_agente_s` y
+`timeout_pruebas_s` de la configuración, prepara una copia temporal por caso y deja el informe en
+`docs/evaluaciones/<agente>-<AAAA-MM-DD>.md` (una evaluación del mismo agente y día sustituye la del día).
+
+**La nota** es la media de los casos en escala 0–10 (caso aprobado: 10, fallido: 0), redondeada a dos decimales; sin
+casos, 0. La nota se traduce a reparto con la clave `reparto` del `config.json` (`{"nota": X, "nivel": "…"}`), que
+Óscar fija tras leer el informe (tarjeta de seguimiento):
+
+| Nota | Nivel | Reparto |
+|---|---|---|
+| < 6,5 | bajo | 0 % |
+| ≥ 6,5 | medio | 25 % |
+| ≥ 8 | alto | 50 % |
+
+Los umbrales son inclusivos: 6,5 exactos ya es medio y 8 exactos ya es alto. Con nivel ≥ 8 (o `"alto"`), el
+planificador sugiere `local-plus` para las subtareas cuyos archivos permitidos caben en su `max_kb_archivos`, y
+`claude` (o, si está inactivo, otro agente activo) para las demás. Sin la clave, nada cambia.
+
+**Desborde a claude**: si los archivos permitidos de una tarea superan el `max_kb_archivos` de `local-plus`, la tarea
+salta al siguiente agente de la cadena al que le quepan (normalmente `claude`) sin gastar intentos. Y si `local-plus`
+se desborda igualmente (contexto lleno, salida cortada), no repite: escala ya al siguiente de `cadena_escalado`
+(`local-plus` → `claude`).
+
+**La revisión de local-plus no se puede desactivar**: su trabajo lo revisa siempre otro agente. Aunque la configuración
+intente quitar la revisión (`rondas_minimas: 0` o un revisor que sea `local-plus` a sí mismo), el coordinador la
+sustituye por otro agente activo; si no hay ninguno, la tarea queda en **Bloqueo antes de subir la rama ni abrir la
+PR**. La gestión automática tampoco acepta de forma autónoma trabajo de `local-plus` que ningún otro agente haya
+revisado (la acepta Óscar a mano con `reanudar N --aceptar-revision`).
+
+**Ciclo completo**: evaluar → nota → reparto → lecciones (`lecciones/local-plus.md`) → revisión obligatoria. Tras cada
+evaluación, Óscar sube el informe a `docs/evaluaciones/`, fija `reparto` en la configuración (tarjeta de seguimiento)
+y los fallos típicos del banco se convierten en lecciones para el agente.
+
 ### Turnos de GPU
 
 `max_por_proveedor` (1 por defecto) limita cuántos agentes de un **mismo proveedor** trabajan a la vez, contando a
