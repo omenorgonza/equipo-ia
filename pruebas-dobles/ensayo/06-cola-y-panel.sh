@@ -844,14 +844,21 @@ cp "$S.demo-config-panel.bak" proyectos/demo/config.json
 echo "== 5g. Gestión automática (#244): Testing / Review se integra sola, workflows a mano, tope diario y panel"
 int_pasada() {  # un ciclo normal cortado tras la integración automática (sin tocar Planning) → números integrados
   { EQUIPO_IA_PROYECTO=demo python3 - <<'PY'
+import os
 import sys
+from unittest.mock import patch
 sys.argv = ["coordinador.py"]
 import coordinador as C
 class Corte(BaseException):
     pass
 original = C.integracion_automatica
-def espia(*a, **k):
-    print("INTEGRADAS:" + " ".join(map(str, original(*a, **k))))
+def espia(cfg, cola, resumen):
+    if os.environ.get("FALLAR_DONE") == "1":
+        with patch.object(cola.t, "mover", side_effect=C.T.ErrorTablero("fallo simulado al mover a Done")):
+            integradas = original(cfg, cola, resumen)
+    else:
+        integradas = original(cfg, cola, resumen)
+    print("INTEGRADAS:" + " ".join(map(str, integradas)))
     raise Corte
 C.gestion_automatica = lambda *a, **k: []
 C.integracion_automatica = espia
@@ -936,7 +943,14 @@ c = [c for c in s["issues"][f"oscar/demo-app#{os.environ['IW']}"]["comments"]
 assert len(c) == 1, c
 PY
 IB=$(int_review b P1 docs/int-b.md || true); IC=$(int_review c P2 docs/int-c.md || true)
-I3=$(int_pasada); I4=$(int_pasada)
+I3=$(FALLAR_DONE=1 int_pasada)
+[ "$I3" = "$IB" ] && [ "$(int_campos "$IB")" = "Testing / Review MERGED" ] \
+  && ok "la PR de #$IB se integra aunque falle el movimiento a Done" \
+  || { cat "$S.int-pasada.log"; mal "no se reprodujo el fallo al mover #$IB"; }
+I4=$(int_pasada)
+[ "$(int_campos "$IB")" = "Done MERGED" ] && grep -q "#$IB: issue cerrada; tarjeta movida a Done" "$S.int-pasada.log" \
+  && ok "la próxima vuelta reconcilia #$IB y la deja en Done" \
+  || { cat "$S.int-pasada.log"; mal "no se reconcilió #$IB"; }
 [ "$I3" = "$IB" ] && [ -z "$I4" ] && [ "$(int_campos "$IB")" = "Done MERGED" ] \
   && [ "$(int_campos "$IC")" = "Testing / Review OPEN" ] && grep -q "tope de 2 integraciones hoy" "$S.int-pasada.log" \
   && ok "integración automática: con max_integraciones_dia = 2 integra #$IB y #$IC espera a mañana" \
