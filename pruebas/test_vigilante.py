@@ -1,4 +1,5 @@
 import os
+import select
 import signal
 import sys
 import time
@@ -8,6 +9,23 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from iateam import vigilante as V
+
+
+DOBLE = """
+import signal, subprocess, sys, time
+from pathlib import Path
+
+def salir(*_):
+    Path("limpieza").touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGINT, salir if sys.argv[1] == "normal" else signal.SIG_IGN)
+agente = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                          start_new_session=True)
+Path("agente.tmp").write_text(str(agente.pid))
+Path("agente.tmp").replace("agente.pid")
+time.sleep(60)
+"""
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "vigilante de Linux y WSL")
@@ -29,8 +47,31 @@ class VigilanteTest(unittest.TestCase):
         os.utime(ruta, (viejo, viejo))
         servicio.arranque -= 70
         servicio.paso(self.estado)
-        self.assertEqual(original.returncode, -signal.SIGKILL)
+        self.assertIsNotNone(original.returncode)
         self.assertNotEqual(servicio.proceso.pid, original.pid)
+
+    def test_detener_limpia_agentes_en_otra_sesion(self):
+        for modo in ("normal", "forzado"):
+            with self.subTest(modo=modo):
+                lab = self.estado / modo
+                lab.mkdir()
+                servicio = V.Servicio([sys.executable, "-c", DOBLE, modo], lab / "latido", lab / "log")
+                self.addCleanup(servicio.detener)
+                servicio.paso(lab)
+                coordinador = servicio.proceso
+                pid = lab / "agente.pid"
+                limite = time.monotonic() + 5
+                while not pid.exists() and time.monotonic() < limite:
+                    time.sleep(0.01)
+                fd = os.pidfd_open(int(pid.read_text()))
+                self.addCleanup(os.close, fd)
+                with patch.object(V, "PLAZO_PARADA", 1):
+                    servicio.detener()
+                espera = select.poll()
+                espera.register(fd, select.POLLIN)
+                self.assertTrue(espera.poll(0), "el agente sigue vivo")
+                self.assertEqual((lab / "limpieza").exists(), modo == "normal")
+                self.assertEqual(coordinador.returncode, 0 if modo == "normal" else -signal.SIGKILL)
 
     def test_un_vigilante_por_instalacion(self):
         with V.cerrojo(self.estado) as primero:

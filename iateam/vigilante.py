@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import select
 import signal
 import sqlite3
 import subprocess
@@ -16,12 +17,15 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from threading import Event, Thread
+from uuid import uuid4
 
 from iateam import autonomo
 
 PERIODO = 5
 CADUCIDAD = 60
+PLAZO_PARADA = 5
 GESTIONADO = "EQUIPO_IA_VIGILANTE"
+SESION = "EQUIPO_IA_VIGILANTE_SESION"
 
 
 @contextlib.contextmanager
@@ -66,6 +70,30 @@ def latido_coordinador(estado: Path):
         hilo.join()
 
 
+def limpiar_sesion(identificador: str) -> None:
+    """Recoge los hijos que abrieron otra sesión, aunque ya sean huérfanos."""
+    marca = os.fsencode(f"{SESION}={identificador}")
+    while True:
+        eliminados = False
+        for ruta in Path("/proc").iterdir():
+            if not ruta.name.isdecimal():
+                continue
+            with contextlib.suppress(ProcessLookupError, FileNotFoundError, PermissionError):
+                fd = os.pidfd_open(int(ruta.name))
+                try:
+                    if marca not in (ruta / "environ").read_bytes().split(b"\0"):
+                        continue
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    espera = select.poll()
+                    espera.register(fd, select.POLLIN)
+                    espera.poll()
+                    eliminados = True
+                finally:
+                    os.close(fd)
+        if not eliminados:
+            return
+
+
 @dataclass
 class Servicio:
     cmd: list[str]
@@ -76,6 +104,7 @@ class Servicio:
     parada: Path | None = None
     proceso: subprocess.Popen | None = field(default=None, init=False)
     arranque: float = field(default=0, init=False)
+    identificador: str = field(default="", init=False)
 
     def paso(self, lab: Path, caducidad: float = CADUCIDAD) -> None:
         if self.proceso is not None:
@@ -93,6 +122,7 @@ class Servicio:
         self.latido.parent.mkdir(parents=True, exist_ok=True)
         self.latido.unlink(missing_ok=True)
         env = dict(os.environ, EQUIPO_IA_PROYECTO=self.proyecto, PYTHONUNBUFFERED="1", **{GESTIONADO: "1"})
+        self.identificador = env[SESION] = uuid4().hex
         with self.log.open("a", encoding="utf-8") as salida:
             self.proceso = subprocess.Popen(self.cmd, cwd=lab, env=env, stdin=subprocess.DEVNULL,
                                             stdout=salida, stderr=subprocess.STDOUT, start_new_session=True)
@@ -101,9 +131,16 @@ class Servicio:
     def detener(self) -> None:
         if self.proceso is None:
             return
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.proceso.pid, signal.SIGKILL)
-        self.proceso.wait()
+        if self.proceso.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proceso.pid, signal.SIGINT)
+        try:
+            self.proceso.wait(timeout=PLAZO_PARADA)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proceso.pid, signal.SIGKILL)
+            self.proceso.wait()
+        limpiar_sesion(self.identificador)
         self.proceso = None
 
 
@@ -161,7 +198,7 @@ def vigilar(E, puerto):
                           "--sin-navegador"], estado / f"panel-{puerto}.latido", estado / "panel.log")
         servicios = {}
         fin = Event()
-        anterior = signal.signal(signal.SIGTERM, lambda *_: fin.set())
+        anteriores = {s: signal.signal(s, lambda *_: fin.set()) for s in (signal.SIGINT, signal.SIGTERM)}
         try:
             while not fin.is_set():
                 rutas = proyectos(E)
@@ -181,12 +218,13 @@ def vigilar(E, puerto):
                 except (OSError, ValueError, sqlite3.Error) as exc:
                     print(f"No pude publicar el resumen diario: {exc}", flush=True)
                 fin.wait(PERIODO)
-        except KeyboardInterrupt:
-            pass
         finally:
-            signal.signal(signal.SIGTERM, anterior)
-            for servicio in (panel, *servicios.values()):
-                servicio.detener()
+            try:
+                for servicio in (panel, *servicios.values()):
+                    servicio.detener()
+            finally:
+                for s, manejador in anteriores.items():
+                    signal.signal(s, manejador)
 
 
 def autoarranque(lab: Path, activar: bool, puerto: int) -> None:
@@ -199,7 +237,7 @@ def autoarranque(lab: Path, activar: bool, puerto: int) -> None:
         comando = " ".join(json.dumps(str(arg).replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
                            for arg in args)
         texto = ("[Unit]\nDescription=Vigilante de Equipo IA\n\n[Service]\n"
-                 f"ExecStart={comando}\nRestart=on-failure\nRestartSec=5\n"
+                 f"ExecStart={comando}\nKillMode=mixed\nRestart=on-failure\nRestartSec=5\n"
                  "\n[Install]\nWantedBy=default.target\n")
         unidad.parent.mkdir(parents=True, exist_ok=True)
         if not unidad.exists() or unidad.read_text(encoding="utf-8") != texto:

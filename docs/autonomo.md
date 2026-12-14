@@ -157,7 +157,10 @@ arranque, cierra antes el panel y los coordinadores que tengas en marcha. El blo
 Comprueba los procesos cada cinco segundos y los relanza si terminan o si llevan un minuto sin emitir latido.
 El coordinador emite el latido durante las tareas largas. «Parar» conserva la señal de parada del proyecto y
 «Arrancar» en el panel la retira para que el vigilante lo reanude. «Parar ya» sigue desactivando la gestión
-automática. En primer plano, Ctrl+C detiene el vigilante y sus procesos. Los logs se escriben en
+automática. En primer plano, Ctrl+C detiene el vigilante y sus procesos. Al detener o reiniciar un servicio,
+el vigilante envía SIGINT, espera hasta cinco segundos y termina los procesos restantes de esa ejecución,
+incluidos los agentes en sesiones separadas. Esta limpieza requiere un núcleo Linux con soporte para pidfd
+(Linux 5.3 o posterior). Los logs se escriben en
 `estado/panel.log` y en `estado/vigilar.log` de cada proyecto.
 
 ### Autoarranque opcional
