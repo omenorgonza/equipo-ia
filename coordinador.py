@@ -45,7 +45,7 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
-from iateam import evaluacion as E, lecciones as L, orden_integracion  # noqa: E402  — E: reparto de local-plus (#282)
+from iateam import evaluacion as E, lecciones as L, orden_integracion, vigia_reponer as VR  # noqa: E402  — E: #282; VR: #145
 import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
 from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
@@ -2563,28 +2563,6 @@ def _huella(p: Path) -> str | None:
         return "?"
 
 
-def _reponer(p: Path, datos: bytes, modo: str | None, enlace: str | None) -> None:
-    """Pone en `p` un archivo (o enlace a `enlace`) nuevo creado aparte y renombrado encima: no escribe sobre el que
-    hay, que podría compartir un enlace duro con un archivo de fuera."""
-    viejo = modo is None and p.is_file() and not p.is_symlink()  # conserva sus permisos
-    permisos = p.stat().st_mode & 0o7777 if viejo else 0o755 if modo == "100755" else 0o644
-    tmp = p.with_name(f".{p.name}.vigia-{secrets.token_hex(4)}")
-    try:
-        if enlace is not None:
-            os.symlink(enlace, tmp)
-        else:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), permisos)
-            with os.fdopen(fd, "wb") as f:
-                f.write(datos)
-            if not IS_WIN:
-                os.chmod(tmp, permisos)  # sin la umask
-        os.replace(tmp, p)
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-
-
 class VigiaFuera:
     """Foto de los repositorios que rodean la carpeta del agente (el del lab siempre) antes de lanzarlo; al terminar,
     lo que haya cambiado en ellos se guarda como diff y se deshace. Lo del coordinador (lecciones/, estado, worktrees,
@@ -2812,7 +2790,7 @@ class VigiaFuera:
                                 p.unlink()
                         else:
                             p.parent.mkdir(parents=True, exist_ok=True)
-                            _reponer(p, antes, modo, enlace)
+                            VR.reponer(p, antes, modo, enlace)
                     except OSError as e:
                         nota = f" (NO restaurado: {e})"
                     _vigia_anotar(clave, _huella(p))
