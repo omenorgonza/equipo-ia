@@ -944,6 +944,8 @@ assert len(c) == 1, c
 PY
 IB=$(int_review b P1 docs/int-b.md || true); IC=$(int_review c P2 docs/int-c.md || true)
 I3=$(FALLAR_DONE=1 int_pasada)
+AVISO_TOPE="tope de 2 integraciones hoy; #$IC espera a mañana"
+AVISOS_I3=$(grep -Fc "$AVISO_TOPE" "$S.int-pasada.log" || true)
 [ "$I3" = "$IB" ] && [ "$(int_campos "$IB")" = "Testing / Review MERGED" ] \
   && ok "la PR de #$IB se integra aunque falle el movimiento a Done" \
   || { cat "$S.int-pasada.log"; mal "no se reprodujo el fallo al mover #$IB"; }
@@ -952,9 +954,10 @@ I4=$(int_pasada)
   && ok "la próxima vuelta reconcilia #$IB y la deja en Done" \
   || { cat "$S.int-pasada.log"; mal "no se reconcilió #$IB"; }
 [ "$I3" = "$IB" ] && [ -z "$I4" ] && [ "$(int_campos "$IB")" = "Done MERGED" ] \
-  && [ "$(int_campos "$IC")" = "Testing / Review OPEN" ] && grep -q "tope de 2 integraciones hoy" "$S.int-pasada.log" \
-  && ok "integración automática: con max_integraciones_dia = 2 integra #$IB y #$IC espera a mañana" \
-  || { cat "$S.int-pasada.log"; mal "integración automática: tope diario ($I3 / $I4; #$IC $(int_campos "$IC"))"; }
+  && [ "$(int_campos "$IC")" = "Testing / Review OPEN" ] \
+  && [ "$AVISOS_I3" = 1 ] && [ "$(grep -Fc "$AVISO_TOPE" "$S.int-pasada.log" || true)" = 0 ] \
+  && ok "integración automática: al llegar al tope avisa una sola vez de que #$IC espera a mañana" \
+  || { cat "$S.int-pasada.log"; mal "integración automática: tope diario ($I3 / $I4; #$IC $(int_campos "$IC"); $AVISOS_I3 avisos en la primera pasada)"; }
 echo "== 5g bis. Caso #282 (#293): freno de crecimiento → «Aceptar el código tal cual» → no se integra sola"
 # IC sale de Review y el cupo de hoy vuelve a 0 (conservando los avisos ya dados): solo queda en juego la nueva
 IX=$(int_review x P0 docs/int-x.md || true)
