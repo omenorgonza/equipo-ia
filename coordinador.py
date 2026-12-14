@@ -6555,7 +6555,12 @@ class Procesador:
             log(f"#{numero}: no pude crear la tarjeta de flecos ({str(e)[:160]}); la tarea sigue")
             return None
         flecos = self.cfg.get("flecos")
-        columna = T.PLANNING if isinstance(flecos, dict) and flecos.get("columna") == T.PLANNING else T.BACKLOG
+        valor = flecos.get("columna", T.BACKLOG) if isinstance(flecos, dict) else T.BACKLOG
+        nombre = valor.strip().casefold() if isinstance(valor, str) else ""
+        columnas = {c.casefold(): c for c in (T.BACKLOG, T.PLANNING)}
+        if nombre not in columnas:
+            log(f"#{numero}: flecos.columna no válida ({valor!r}), se usará {T.BACKLOG}")
+        columna = columnas.get(nombre, T.BACKLOG)
         meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"], "columna": columna}
         self._guardar_meta(con, numero, flecos=meta["flecos"])
         log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en {columna}")

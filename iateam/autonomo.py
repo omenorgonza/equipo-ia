@@ -232,7 +232,7 @@ def _cuenta(ruta: Path, hoy: str) -> dict:
     n = d.get("n") if d.get("fecha") == hoy and isinstance(d.get("n"), int) else 0
     avisos_tope = d.get("avisos_tope") if d.get("fecha") == hoy else None
     return {"fecha": hoy, "n": n, "avisadas": list(d.get("avisadas") or [])[-200:],
-            "avisos_tope": avisos_tope if isinstance(avisos_tope, list) else []}
+            "avisos_tope": avisos_tope[-200:] if isinstance(avisos_tope, list) else []}
 
 
 def _guardar_cuenta(ruta: Path, d: dict) -> None:
@@ -279,6 +279,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
         if it is None:
             continue
         pr = prs.get(it["numero"])
+        # El orden puede quedar desactualizado si se cierra o sustituye la PR.
         if not pr or pr["pr"] != e["pr"]:
             continue
         pend = pendientes(it["numero"])
@@ -293,6 +294,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
             if clave not in cuenta["avisos_tope"]:
                 log(f"Gestión automática: tope de {tope} integraciones hoy; #{it['numero']} espera a mañana")
                 cuenta["avisos_tope"].append(clave)
+                del cuenta["avisos_tope"][:-200]
             resumen.setdefault("auto_tope_integraciones", []).append(it["numero"])
             continue
         if Path(parar).exists() or not leer(ruta_cfg)["activo"]:
