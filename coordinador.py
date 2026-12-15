@@ -4198,8 +4198,7 @@ class Procesador:
             log(f"#{numero}: no pude guardar las opciones del diagnóstico ({_corto(str(e), 160)})")
         try:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
-            # #137: solo se omite el mismo fallo sin un intento nuevo.
-            if D.ya_avisado(ESTADO, clave, h):
+            if D.ya_avisado(ESTADO, clave, h):  # #137: solo se omite el mismo fallo sin un intento nuevo
                 log(f"#{numero}: este mismo fallo ya está avisado en la issue (sin un intento nuevo); no repito el comentario")
                 self._marcar_corte(numero)
                 return
@@ -4212,7 +4211,8 @@ class Procesador:
             D.notificar(f"{nombre_equipo(self.cfg)} · #{numero} en pausa: {diag['titulo']}"
                         + (f" ({diag['cabecera']})" if diag.get("cabecera") else ""),
                         (f"{pasado} " if pasado else "") + f"Recomendado: {rec['titulo']}", self.cfg)
-            if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and (opcion := A.opcion_pausa(diag)):
+            if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and (opcion := A.reanudar_sola(  # #331: freno
+                    diag, ESTADO, numero, lambda t: self.gh.comentar(numero, t), D.mencion(self.cfg))):
                 respuesta, reanudada = self._orden_movil(con, f, {"orden": "opcion", "arg": str(opcion)},
                                                          diag["opciones"], automatico=True)
                 if not reanudada:  # Permite reintentar la misma pausa tras un fallo del tablero.

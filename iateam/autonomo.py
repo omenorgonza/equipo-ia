@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing, suppress
 import re
+import time
 from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
@@ -25,6 +26,13 @@ RUTAS_A_MANO = (".github/workflows/",)
 AVISO_NIVEL_2 ="Pendiente de desbloqueo de nivel 2: se ha repetido el mismo fallo."
 AVISO_ACEPTAR = "Pendiente de desbloqueo de nivel 2: aceptar el código con hallazgos pendientes no lo decido solo."
 NECESITA_OSCAR = "Necesita a Óscar"
+MANTENIMIENTO, SIN_COMPLETAR = "mantenimiento", "_A completar por el TL._"
+# #331: pausas que reanudar no arregla (las corrige Óscar en la issue) y freno por firma
+CAUSAS_DE_OSCAR = ("etiqueta de agente", "autor no autorizado")
+REANUDADAS = "autonomo-reanudadas.json"
+MAX_REANUDAR = 2
+FRENO_S = 24 * 3600
+_lock_reanudar = Lock()
 
 
 def _recomendada(diag: dict) -> str | None:
@@ -33,12 +41,62 @@ def _recomendada(diag: dict) -> str | None:
     return (rec.get("accion") or {}).get("tipo") if rec else None
 
 
-def opcion_pausa(diag: dict) -> int | None:
-    """Número de la opción recomendada si el nivel 1 puede aplicarla (#293: nunca «aceptar»)."""
+def necesita_oscar(diag: dict) -> bool:
+    """La causa la arregla Óscar en la issue (p. ej. sin etiqueta de agente): reanudar solo repite el bloqueo."""
+    causa = str(diag.get("causa") or "").lower()
+    return any(c in causa for c in CAUSAS_DE_OSCAR)
+
+
+def opcion_pausa(diag: dict, veces: int = 0) -> int | None:
+    """Número de la opción recomendada si el nivel 1 puede aplicarla (#293: nunca «aceptar»).
+    `veces`: reanudaciones automáticas previas con esta firma; desde MAX_REANUDAR, ninguna más (#331)."""
     intento = diag.get("intento") or {}
-    if not intento.get("firma") or intento.get("mismo") or _recomendada(diag) != "reanudar":
+    if (not intento.get("firma") or intento.get("mismo") or _recomendada(diag) != "reanudar"
+            or necesita_oscar(diag) or veces >= MAX_REANUDAR):
         return None
     return next(n for n, o in enumerate(diag["opciones"], 1) if o.get("recomendada"))
+
+
+def reanudar_sola(diag: dict, estado: Path, numero: int, comentar, mencion: str = "") -> int | None:
+    """A2 con freno (#331): la opción a aplicar, o None. Si no reanuda por necesitar a Óscar o por haber
+    reanudado ya MAX_REANUDAR veces con la misma firma, se lo dice una vez en la issue con `comentar(texto)`."""
+    firma = (diag.get("intento") or {}).get("firma")
+    if not firma or (opcion_pausa(diag) is None and not necesita_oscar(diag)):
+        return None
+    ruta, ahora = Path(estado) / REANUDADAS, time.time()
+    with _lock_reanudar:
+        try:
+            d = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        d = {k: v for k, v in (d if isinstance(d, dict) else {}).items()
+             if isinstance(v, dict) and ahora - (v.get("desde") or 0) < FRENO_S}
+        e = d.setdefault(f"{numero}:{firma}", {"desde": ahora, "veces": 0})
+        opcion = opcion_pausa(diag, e.get("veces") or 0)
+        if opcion:
+            e["veces"] = (e.get("veces") or 0) + 1
+        elif e.get("avisado"):
+            return None
+        else:
+            e["avisado"] = True
+        try:
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.with_suffix(".tmp").write_text(json.dumps(dict(list(d.items())[-200:])), encoding="utf-8")
+            ruta.with_suffix(".tmp").replace(ruta)
+        except OSError as ex:  # sin el contador guardado no se reanuda: el freno manda
+            log(f"#{numero}: Gestión automática: no pude guardar {REANUDADAS} ({str(ex)[:160]})")
+            return None
+    if opcion:
+        return opcion
+    motivo_txt = ("esta pausa no se arregla reanudando: hay que corregir la issue (p. ej. dejarle una sola "
+                  "etiqueta de agente)" if necesita_oscar(diag) else
+                  f"ya la reanudé {MAX_REANUDAR} veces y vuelve a fallar igual")
+    try:
+        comentar(f"{CABECERA_PAUSA} · {NECESITA_OSCAR}{(' · ' + mencion) if mencion else ''}\n\n"
+                 f"#{numero}: {motivo_txt}. No la reanudo sola; sigue en pausa hasta que la revises.")
+    except Exception as ex:  # noqa: BLE001 — el aviso no cambia la decisión: no se reanuda
+        log(f"#{numero}: Gestión automática: no pude avisar en la issue ({str(ex)[:160]})")
+    return None
 
 
 def pide_nivel_2(diag: dict) -> bool:
@@ -110,8 +168,15 @@ def motivo(it: dict, por_clave: dict, T, agentes: dict, autorizados, sin_cuota,
         return "tarea madre dividida: la hacen sus subtareas"
     if es_epica(it):
         return "épica: se reparte en tarjetas propias"
-    if ORIGEN_AUTO in (it.get("etiquetas") or []):
+    etiquetas = set(it.get("etiquetas") or [])
+    if ORIGEN_AUTO in etiquetas:
         return "prevención automática pendiente de concretar"
+    cuerpo = it.get("cuerpo") or ""
+    if MANTENIMIENTO in etiquetas and (SIN_COMPLETAR in cuerpo or not T.datos_cuerpo(cuerpo)["archivos"]):
+        return "propuesta de mantenimiento sin completar"
+    # #331: el coordinador la bloquearía nada más cogerla (como la #320)
+    if sum(isinstance(a, dict) and a.get("etiqueta") in etiquetas for a in agentes.values()) != 1:
+        return "sin una sola etiqueta de agente"
     if it.get("bloqueo"):
         return "tiene Bloqueo"
     if (it.get("autor") or "").lower() not in {a.lower() for a in autorizados or []}:

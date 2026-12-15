@@ -587,6 +587,63 @@ PY
 ci_demo success
 config_demo restaurar
 
+echo "== Caso #320 (#331): tarjeta sin agente con la gestión automática: A1 no la mueve y A2 no la reanuda"
+config_demo autonomo '{"activo":true,"max_a_la_vez":5,"max_integraciones_dia":0}'
+N320=$(diag_tarea caso-320 "")
+columna_320() {  # columna_320 <columna> [apartar]: N320 sin etiqueta de agente en esa columna; con «apartar», las
+  # demás abiertas de Planning, To Do y Doing pasan a Backlog (hueco medido) y se anotan para devolverlas al final
+  NR="$N320" COL="$1" APARTAR="${2:-}" APARTADAS="$S.c320-apartadas.json" python3 - <<'PY'
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+clave = f"oscar/demo-app#{os.environ['NR']}"
+s["issues"][clave]["labels"] = [l for l in s["issues"][clave]["labels"] if not str(l).startswith("agent:")]
+apartadas = {}
+for it in p["items"].values():
+    i = s["issues"].get(it.get("issue", ""))
+    if it.get("issue") == clave:
+        it["fields"]["Estado"] = os.environ["COL"]
+        it["fields"].pop("Bloqueo", None)
+    elif os.environ["APARTAR"] and i and i["state"] != "CLOSED" and it["fields"].get("Estado") in ("Planning", "To Do", "Doing"):
+        apartadas[it["issue"]] = it["fields"]["Estado"]
+        it["fields"]["Estado"] = "Backlog"
+if os.environ["APARTAR"]:
+    json.dump(apartadas, open(os.environ["APARTADAS"], "w"))
+json.dump(s, open(st, "w"), indent=1)
+PY
+}
+columna_320 Planning apartar
+for i in 1 2; do python3 equipo.py demo una-vez > "$S.c320-planning$i.log" 2>&1 || true; done
+comprobar_rev "$N320" "caso #320: sin etiqueta de agente se queda en Planning aunque haya hueco" <<'PY' || cat "$S".c320-planning*.log
+from revlib import *
+assert campos["Estado"] == "Planning" and not campos.get("Bloqueo"), campos
+assert not diagnosticos() and not [c for c in issue["comments"] if "Gestión automática" in c], issue["comments"]
+PY
+columna_320 "To Do"  # alguien la mete a mano en To Do
+for i in 1 2 3 4 5; do python3 equipo.py demo una-vez > "$S.c320-todo$i.log" 2>&1 || true; done
+comprobar_rev "$N320" "caso #320: en To Do a mano, se bloquea una vez, no se reanuda sola y avisa a Óscar una vez" <<'PY' || cat "$S".c320-todo*.log
+from revlib import *
+from iateam import autonomo as A
+assert registro_estado() == "bloqueada" and "etiqueta de agente" in (campos.get("Bloqueo") or ""), campos
+assert len(diagnosticos()) == 1, issue["comments"]
+auto = [c for c in issue["comments"] if c.startswith(A.CABECERA_PAUSA)]
+assert sum("Aplicada la opción" in c for c in auto) <= 2, auto   # como mucho 2 reanudaciones (aquí, ninguna)
+assert len(auto) == 1 and A.NECESITA_OSCAR in auto[0] and "etiqueta de agente" in auto[0], auto
+PY
+NR="$N320" APARTADAS="$S.c320-apartadas.json" python3 - <<'PY' || mal "caso #320: no pude devolver las tarjetas apartadas"
+import json, os
+st = os.environ["FAKE_GH_STATE"]; s = json.load(open(st))
+p = next(p for p in s["projects"].values() if p["title"] == os.environ["TITULO_TABLERO_DEMO"])
+apartadas = json.load(open(os.environ["APARTADAS"]))
+for it in p["items"].values():
+    if it.get("issue") in apartadas:
+        it["fields"]["Estado"] = apartadas[it["issue"]]
+    elif it.get("issue") == f"oscar/demo-app#{os.environ['NR']}":
+        it["fields"]["Estado"] = "Backlog"   # como hizo Óscar con la #320
+json.dump(s, open(st, "w"), indent=1)
+PY
+config_demo restaurar
+
 echo "== Desbloqueo de niveles 2 y 3 (#242): desatascador con un Claude simulado y aviso de error no controlado"
 # claude es pruebas-dobles/ensayo/desatascador_simulado.py (lo demás lo hace fake_agente.py); ver su docstring
 cp proyectos/demo/config.json "$S.demo-config-242.bak"
