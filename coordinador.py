@@ -4178,8 +4178,7 @@ class Procesador:
             extra["reanudar_en"] = D.hora_local(cuando)
             log(f"#{numero}: sin cuota; la reanudo sola a las {extra['reanudar_en']}")
         diag = D.diagnosticar(b.causa, numero, texto_ev, extra)
-        # La explicación puede citar el log (primer error de la CI, ruta del cerrojo): sin secretos ni menciones
-        diag["explicacion"] = publicable(diag["explicacion"])
+        diag["explicacion"] = publicable(diag["explicacion"])  # El log puede contener secretos o menciones.
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
         try:  # #59: solo cuentan las órdenes escritas a partir de esta pausa (no las de antes, ni las de otra pausa)
@@ -4199,8 +4198,7 @@ class Procesador:
             log(f"#{numero}: no pude guardar las opciones del diagnóstico ({_corto(str(e), 160)})")
         try:
             self.cola.bloquear(numero, f"{b.causa} · {b.recuperacion} ({ahora()[:16]})")
-            # #137: cada intento se avisa; solo se calla el MISMO fallo procesado otra vez sin un intento nuevo
-            # (`ya_avisado` mira también el registro de intentos de #136)
+            # #137: solo se omite el mismo fallo sin un intento nuevo.
             if D.ya_avisado(ESTADO, clave, h):
                 log(f"#{numero}: este mismo fallo ya está avisado en la issue (sin un intento nuevo); no repito el comentario")
                 self._marcar_corte(numero)
@@ -4249,8 +4247,7 @@ class Procesador:
         tecnico += ["", diag["explicacion"], "", "**Qué hacer** (árbol de soluciones):", D.arbol(opciones)]
         if b.historial:
             tecnico += ["", "Historial de intentos:", publicable(b.historial)]
-        # Lo que viene del fallo no puede abrir ni cerrar el desplegable: las únicas etiquetas activas son las nuestras
-        return "\n".join([
+        return "\n".join([  # Solo nuestras etiquetas pueden abrir o cerrar el desplegable.
             "### Qué ha pasado" + (f" · {cab}" if cab else ""), "", pasado, "",
             "### ¿Se ha perdido algo?", "", sin_html(diag.get("perdido") or ""), "",
             *tabla, "",
@@ -7768,8 +7765,7 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
         tiempos["revision"].pop("repetir", None)
         campos["tiempos"] = json.dumps(tiempos)
     if desde:
-        idx = PASOS.index(desde)
-        campos["paso"] = PASOS[idx - 1] if idx > 0 else "reservada"
+        campos["paso"] = PASOS[PASOS.index(desde) - 1]
     if desde == "revision-agentes":  # rondas nuevas aunque el código ya estuviera aprobado
         tiempos = json.loads(f["tiempos"] or "{}")
         if tiempos.get("revision"):
@@ -7777,8 +7773,7 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
             campos["tiempos"] = json.dumps(tiempos)
         if not f["pr_url"]:  # la PR aún no existe (antes_de_pr): no saltarse el push ni la PR
             campos["paso"] = min(f["paso"] or "reservada", "commit", key=PASOS.index)
-    # En automático, un fallo del tablero debe conservar la pausa y el paso.
-    # En manual se guarda primero la decisión de Óscar aunque falle el tablero.
+    # Si falla el tablero, en automático conservamos la pausa y el paso, en manual guardamos antes la decisión.
     if desbloquear and automatico:
         desbloquear(numero)
     actualizar(con, repo, numero, **campos)
