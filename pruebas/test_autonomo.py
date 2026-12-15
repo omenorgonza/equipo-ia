@@ -16,7 +16,7 @@ for ruta in (RAIZ, RAIZ / "repo-plantilla" / ".equipo-ia"):
         sys.path.insert(0, str(ruta))
 
 import tablero_lib as T  # noqa: E402
-import coordinador as C  # noqa: E402
+import diagnosticos as D  # noqa: E402
 from iateam import autonomo as A  # noqa: E402
 
 R = "oscar/x"
@@ -25,17 +25,41 @@ AGENTES = {"local": {"etiqueta": "agent:local"}, "claude": {"etiqueta": "agent:c
 ACTIVO = {"activo": True, "max_a_la_vez": 1}
 
 
-class DesbloqueoAutomatico(unittest.TestCase):
+class OpcionPausa(unittest.TestCase):
+    def test_solo_aplica_la_recomendada_si_puede_completarla(self):
+        diag = {"intento": {"firma": "abc"}, "opciones": [
+            {"accion": {"tipo": "reanudar"}},
+            {"accion": {"tipo": "agente"}, "recomendada": True},
+        ]}
+        self.assertIsNone(A.opcion_pausa(diag))
+        diag["opciones"][1]["accion"]["tipo"] = "reanudar"
+        self.assertEqual(A.opcion_pausa(diag), 2)
+        diag["opciones"][1]["accion"]["tipo"] = "aceptar"  # #293: aceptar el código nunca lo hace el nivel 1
+        self.assertIsNone(A.opcion_pausa(diag))
+        self.assertTrue(A.pide_nivel_2(diag))
+
+
+class ConCoordinador(unittest.TestCase):
     def setUp(self):
-        recursos = self.enterContext(contextlib.ExitStack())
+        import coordinador
+
+        self.C = coordinador
+        self.recursos = contextlib.ExitStack()
+        self.addCleanup(self.recursos.close)
+
+
+class DesbloqueoAutomatico(ConCoordinador):
+    def setUp(self):
+        super().setUp()
+        recursos = self.recursos
         self.ruta = Path(recursos.enter_context(tempfile.TemporaryDirectory()))
-        recursos.enter_context(patch.multiple(C, ESTADO=self.ruta, PD=self.ruta,
+        recursos.enter_context(patch.multiple(self.C, ESTADO=self.ruta, PD=self.ruta,
                                               DB_PATH=self.ruta / "registro.db", STOP_PATH=self.ruta / "DETENER"))
-        recursos.enter_context(patch.object(C, "traductor_avisos", return_value=None))
-        recursos.enter_context(patch.object(C.D, "notificar"))
+        recursos.enter_context(patch.object(self.C, "traductor_avisos", return_value=None))
+        recursos.enter_context(patch.object(self.C.D, "notificar"))
         self.ejecucion = 1
-        self.con = recursos.enter_context(contextlib.closing(C.db()))
-        self.proc = object.__new__(C.Procesador)
+        self.con = recursos.enter_context(contextlib.closing(self.C.db()))
+        self.proc = object.__new__(self.C.Procesador)
         self.proc.repo, self.proc.cfg = R, {"agentes": AGENTES}
         self.proc.gh = Mock()
         self.proc.gh.comentarios.return_value = []
@@ -45,19 +69,19 @@ class DesbloqueoAutomatico(unittest.TestCase):
 
     def test_parar_sin_vigilante_borra_detener(self):
         cfg = {"repo": R, "intervalo_consulta_s": 1, "actualizacion": {"modo": "manual"}}
-        self.enterContext(patch.dict(os.environ, EQUIPO_IA_VIGILANTE="0"))
-        self.enterContext(patch.multiple(C, VIGILANDO=False, cargar_config=Mock(return_value=cfg),
+        self.recursos.enter_context(patch.dict(os.environ, EQUIPO_IA_VIGILANTE="0"))
+        self.recursos.enter_context(patch.multiple(self.C, VIGILANDO=False, cargar_config=Mock(return_value=cfg),
                                          cerrojo_coordinador=contextlib.nullcontext, log=Mock(),
                                          recargar_escalado=Mock(), revisar_actualizacion=Mock(return_value=None)))
 
         def parar(*args):
-            C.STOP_PATH.touch()
+            self.C.STOP_PATH.touch()
             return {}
 
-        with patch.object(C, "procesar_cola", side_effect=parar) as procesar:
-            C.cmd_vigilar(None)
+        with patch.object(self.C, "procesar_cola", side_effect=parar) as procesar:
+            self.C.cmd_vigilar(None)
         procesar.assert_called_once()
-        self.assertFalse(C.STOP_PATH.exists())
+        self.assertFalse(self.C.STOP_PATH.exists())
 
     def test_cola_diaria_conserva_ambos_repos(self):
         cola = self.proc.cola
@@ -79,28 +103,29 @@ class DesbloqueoAutomatico(unittest.TestCase):
 
     def pausar(self, activo=True, evidencia="AssertionError: 90 != 100", causa="CI en rojo: pruebas=FAILURE (PR #3)"):
         (self.ruta / "config.json").write_text(json.dumps({"autonomo": {"activo": activo}}))
-        self.assertTrue(C.reservar(self.con, R, 1, "local", "Prueba de CI", False))
-        C.actualizar(self.con, R, 1, paso="ci")
-        (self.ruta / C.D.PROGRESO).write_text(json.dumps({
+        self.assertTrue(self.C.reservar(self.con, R, 1, "local", "Prueba de CI", False))
+        self.C.actualizar(self.con, R, 1, paso="ci")
+        (self.ruta / self.C.D.PROGRESO).write_text(json.dumps({
             "pid": os.getpid(), "tareas": {"1": {"pid": os.getpid(), "inicio_tarea_ts": self.ejecucion}},
         }), encoding="utf-8")
         self.ejecucion += 1
-        self.proc._bloquear(self.con, 1, C.Bloqueo(causa, "Reintenta", evidencia))
-        return C.obtener(self.con, R, 1)
+        self.bloqueo = self.C.Bloqueo(causa, "Reintenta", evidencia)
+        self.proc._bloquear(self.con, 1, self.bloqueo)
+        return self.C.obtener(self.con, R, 1)
 
     def test_reintenta_la_recomendada_y_marca_el_segundo_fallo_igual(self):
         fila = self.pausar()
-        self.assertEqual((fila["estado"], fila["paso"]), ("pendiente", C.PASOS[C.PASOS.index("agente") - 1]))
+        self.assertEqual((fila["estado"], fila["paso"]), ("pendiente", self.C.PASOS[self.C.PASOS.index("agente") - 1]))
         self.proc.cola.desbloquear.assert_called_once_with(1)
         self.assertIn("Aplicada la opción 1 (A). Reintentar con el agente", self.proc.gh.comentar.call_args.args[1])
 
-        with patch.object(C.DS, "nivel_2") as nivel_2:  # #242: el nivel 2 tiene sus propias pruebas
+        with patch.object(self.C.DS, "nivel_2") as nivel_2:  # #242: el nivel 2 tiene sus propias pruebas
             self.assertEqual(self.pausar()["estado"], "bloqueada")
         nivel_2.assert_called_once()
         self.proc.cola.desbloquear.assert_called_once_with(1)
         aviso = next(c.args[1] for c in self.proc.gh.comentar.call_args_list if A.AVISO_NIVEL_2 in c.args[1])
         self.assertIn("2.º intento · mismo fallo", aviso)
-        movil = json.loads((self.ruta / C.D.MOVIL).read_text())
+        movil = json.loads((self.ruta / self.C.D.MOVIL).read_text())
         self.assertEqual(movil["opciones"]["issue-1"]["desbloqueo_nivel"], 2)
 
     def test_un_desatasco_registra_la_prevencion_desde_el_bloqueo(self):
@@ -109,7 +134,8 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.proc.gh.issue.return_value = {"labels": []}
         self.proc.gh.run.return_value = '{"id":"N10"}'
         self.proc.gh.crear_issue.return_value = 10
-        with patch.object(C.DS, "nivel_2", return_value="arreglado"), patch.object(C, "anadir_leccion") as leccion:
+        with patch.object(self.C.DS, "nivel_2", return_value="arreglado"), \
+                patch.object(self.C, "anadir_leccion") as leccion:
             self.pausar(evidencia=evidencia)
         self.proc.gh.crear_issue.assert_called_once()
         self.assertEqual(leccion.call_args.args[::2], ("local", 1))
@@ -131,46 +157,40 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.assertIn("CI en rojo", fila["causa"])
         self.assertIn("Tablero no disponible", self.proc.gh.comentar.call_args.args[1])
 
+        self.proc.cola.desbloquear.side_effect = None
+        self.proc._bloquear(self.con, 1, self.bloqueo)
+        self.assertEqual(self.C.obtener(self.con, R, 1)["estado"], "pendiente")
+        self.assertEqual(self.proc.cola.desbloquear.call_count, 2)
+
     def test_senal_de_parada_conserva_la_pausa(self):
-        C.STOP_PATH.touch()
+        self.C.STOP_PATH.touch()
         self.assertEqual(self.pausar()["estado"], "bloqueada")
         self.proc.cola.desbloquear.assert_not_called()
-
-    def test_solo_aplica_la_recomendada_si_puede_completarla(self):
-        diag = {"intento": {"firma": "abc"}, "opciones": [
-            {"accion": {"tipo": "reanudar"}},
-            {"accion": {"tipo": "agente"}, "recomendada": True},
-        ]}
-        self.assertIsNone(A.opcion_pausa(diag))
-        diag["opciones"][1]["accion"]["tipo"] = "reanudar"
-        self.assertEqual(A.opcion_pausa(diag), 2)
-        diag["opciones"][1]["accion"]["tipo"] = "aceptar"  # #293: aceptar el código nunca lo hace el nivel 1
-        self.assertIsNone(A.opcion_pausa(diag))
-        self.assertTrue(A.pide_nivel_2(diag))
 
     def test_rondas_agotadas_con_aceptar_recomendada_no_se_aplica_y_pasa_al_nivel_2(self):
         """#293 (caso #282): el freno de crecimiento recomienda «Aceptar el código tal cual»."""
         causa = "Revisión entre agentes: la corrección hace crecer el diff de 300 a 600 líneas (+100 %); sin más rondas."
-        diag = C.D.diagnosticar(causa, 1, "", cfg={})
+        diag = self.C.D.diagnosticar(causa, 1, "", cfg={})
         self.assertEqual(next(o for o in diag["opciones"] if o.get("recomendada"))["accion"]["tipo"], "aceptar")
-        with patch.object(C.DS, "nivel_2", return_value="nivel_3") as nivel_2, \
-                patch.object(C.Procesador, "_orden_movil") as orden:
+        with patch.object(self.C.DS, "nivel_2", return_value="nivel_3") as nivel_2, \
+                patch.object(self.C.Procesador, "_orden_movil") as orden:
             fila = self.pausar(causa=causa, evidencia="hallazgo bloqueante")
         orden.assert_not_called()
         nivel_2.assert_called_once()
         self.assertEqual(fila["estado"], "bloqueada")
         self.proc.cola.desbloquear.assert_not_called()
-        movil = json.loads((self.ruta / C.D.MOVIL).read_text())
+        movil = json.loads((self.ruta / self.C.D.MOVIL).read_text())
         self.assertEqual(movil["opciones"]["issue-1"]["desbloqueo_nivel"], 2)
         self.assertTrue(any(A.AVISO_ACEPTAR in c.args[1] for c in self.proc.gh.comentar.call_args_list))
 
 
 
-class Prevencion(unittest.TestCase):
+class Prevencion(ConCoordinador):
     def setUp(self):
-        self.ruta = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.multiple(C, LAB=self.ruta, ESTADO=self.ruta / "estado"))
-        C.ESTADO.mkdir()
+        super().setUp()
+        self.ruta = Path(self.recursos.enter_context(tempfile.TemporaryDirectory()))
+        self.recursos.enter_context(patch.multiple(self.C, LAB=self.ruta, ESTADO=self.ruta / "estado"))
+        self.C.ESTADO.mkdir()
         self.p = Mock(repo=R, cfg={"agentes": AGENTES})
         self.p.cola.nombre = "tablero"
         self.p.gh.issue.return_value = {"labels": [{"name": "agent:claude"}]}
@@ -179,7 +199,7 @@ class Prevencion(unittest.TestCase):
         self.p.cola.t.anadir.return_value = "I10"
 
     def registrar(self, firma="abc", numero=1, resultado="arreglado", evidencia=""):
-        A.prevenir_atasco(self.p, C, {"issue": numero, "agente": "local"}, firma,
+        A.prevenir_atasco(self.p, self.C, {"issue": numero, "agente": "local"}, firma,
                           "CI en rojo: pruebas=FAILURE", evidencia, resultado)
 
     def test_crea_en_backlog_y_la_misma_firma_solo_comenta(self):
@@ -194,7 +214,7 @@ class Prevencion(unittest.TestCase):
         self.p.cola.t.mover.assert_called_once()
         self.assertEqual(self.p.gh.comentar.call_args.args[0], 10)
         self.assertIn("#2", self.p.gh.comentar.call_args.args[1])
-        self.assertFalse((C.ESTADO / "lecciones").exists())
+        self.assertFalse((self.C.ESTADO / "lecciones").exists())
 
     def test_tope_diario_y_repeticiones(self):
         for i in range(A.MAX_PREVENCIONES_DIA + 1):
@@ -202,7 +222,7 @@ class Prevencion(unittest.TestCase):
         self.assertEqual(self.p.gh.crear_issue.call_count, A.MAX_PREVENCIONES_DIA)
         self.registrar(firma="0")
         self.p.gh.comentar.assert_called_once()
-        ruta = C.ESTADO / "prevenciones.json"
+        ruta = self.C.ESTADO / "prevenciones.json"
         fichas = json.loads(ruta.read_text())
         for ficha in fichas.values():
             ficha["fecha"] = "2000-01-01"
@@ -215,31 +235,31 @@ class Prevencion(unittest.TestCase):
         self.registrar(evidencia="a.py: 801 líneas, supera el tope de 800")
         self.p.gh.crear_issue.assert_not_called()
         self.p.gh.comentar.assert_not_called()
-        self.assertFalse((C.ESTADO / "lecciones").exists())
+        self.assertFalse((self.C.ESTADO / "lecciones").exists())
 
     def test_la_leccion_va_al_agente_de_la_tarea(self):
         for n in (1, 2):
             self.registrar(numero=n, evidencia="a.py: 801 líneas, supera el tope de 800")
-        leccion = C.ESTADO / "lecciones" / "local.md"
+        leccion = self.C.ESTADO / "lecciones" / "local.md"
         self.assertIn("topes de tamaño", leccion.read_text())
         self.assertEqual(leccion.read_text().count("aprendida en #"), 1)
         self.assertFalse(leccion.with_name("claude.md").exists())
 
     def test_prepara_la_prevencion_al_reintentar_tras_esperar_cuota(self):
         (self.ruta / "config.json").write_text('{"autonomo":{"activo":true}}')
-        self.enterContext(patch.multiple(C, PD=self.ruta, STOP_PATH=self.ruta / "DETENER"))
+        self.recursos.enter_context(patch.multiple(self.C, PD=self.ruta, STOP_PATH=self.ruta / "DETENER"))
         espera = {"firma": "abc", "causa": "CI en rojo", "evidencia": "supera el tope de 800"}
-        C.DS.anotar(C.ESTADO, 1, espera=espera)
+        self.C.DS.anotar(self.C.ESTADO, 1, espera=espera)
 
         def reintentar(*args):
-            C.DS.anotar(C.ESTADO, 1, espera=None, firmas=["abc"])
+            self.C.DS.anotar(self.C.ESTADO, 1, espera=None, firmas=["abc"])
             return [1]
 
-        with patch.object(C.DS, "reintentar_esperas", side_effect=reintentar), \
-                patch.object(C, "obtener", return_value={"issue": 1, "agente": "local"}):
-            A.reintentar_desatascos(self.p, C, None)
+        with patch.object(self.C.DS, "reintentar_esperas", side_effect=reintentar), \
+                patch.object(self.C, "obtener", return_value={"issue": 1, "agente": "local"}):
+            A.reintentar_desatascos(self.p, self.C, None)
         self.p.gh.crear_issue.assert_called_once()
-        self.assertTrue((C.ESTADO / "lecciones/local.md").is_file())
+        self.assertTrue((self.C.ESTADO / "lecciones/local.md").is_file())
 
     def test_reintenta_colocar_la_tarjeta_sin_duplicarla(self):
         self.p.cola.t.mover.side_effect = [RuntimeError("Tablero no disponible"), None]
@@ -486,7 +506,7 @@ class Integrar(unittest.TestCase):
         self.assertEqual(len(cola.comentarios), 1)
         self.assertIn(A.NECESITA_OSCAR, cola.comentarios[0][1])
         self.assertIn("hallazgos bloqueantes pendientes", cola.comentarios[0][1])
-        avisos = A.avisos_integracion(resumen, C.D.huella)
+        avisos = A.avisos_integracion(resumen, D.huella)
         self.assertEqual([a["id"] for a in avisos], ["auto_pendientes"])
         self.assertIn(A.NECESITA_OSCAR, avisos[0]["texto"])
 
@@ -514,7 +534,7 @@ class Integrar(unittest.TestCase):
         self.assertEqual(len(cola.comentarios), 1)
         self.assertIn(".github/workflows/ci.yml", cola.comentarios[0][1])
         self.assertIn("@oscar", cola.comentarios[0][1])
-        avisos = A.avisos_integracion(resumen, C.D.huella)
+        avisos = A.avisos_integracion(resumen, D.huella)
         self.assertEqual([a["id"] for a in avisos], ["auto_a_mano"])
 
     def test_workflow_avisa_aunque_falle_otro_filtro(self):

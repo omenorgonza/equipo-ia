@@ -4215,8 +4215,10 @@ class Procesador:
                         + (f" ({diag['cabecera']})" if diag.get("cabecera") else ""),
                         (f"{pasado} " if pasado else "") + f"Recomendado: {rec['titulo']}", self.cfg)
             if f and A.desbloqueo_activo(PD / "config.json", STOP_PATH) and (opcion := A.opcion_pausa(diag)):
-                respuesta, _ = self._orden_movil(con, f, {"orden": "opcion", "arg": str(opcion)},
-                                                 diag["opciones"], automatico=True)
+                respuesta, reanudada = self._orden_movil(con, f, {"orden": "opcion", "arg": str(opcion)},
+                                                         diag["opciones"], automatico=True)
+                if not reanudada:  # Permite reintentar la misma pausa tras un fallo del tablero.
+                    D.recordar(ESTADO, clave, None)
                 self.gh.comentar(numero, respuesta)
             elif f and diag.get("desbloqueo_nivel") == 2:  # #242: desatascador (nivel 2) o aviso (nivel 3)
                 modulo = sys.modules[__name__]
@@ -7746,7 +7748,8 @@ def cmd_estado(_a) -> None:
 
 def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False,
                    *, automatico: bool = False, desbloquear=None) -> str:
-    """Valida la reanudación, retira el bloqueo si se solicita y guarda el último paso completado."""
+    """Reanuda desde la CLI o /opcion N (#59) y devuelve el último paso completado.
+    Lanza ValueError si falta la tarea, sigue activa, el paso es inválido o no procede aceptar la revisión."""
     f = obtener(con, repo, numero)
     if not f:
         raise ValueError(f"La issue #{numero} no está en el registro. Ponle la etiqueta ready para que se recoja.")
@@ -7774,6 +7777,8 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
             campos["tiempos"] = json.dumps(tiempos)
         if not f["pr_url"]:  # la PR aún no existe (antes_de_pr): no saltarse el push ni la PR
             campos["paso"] = min(f["paso"] or "reservada", "commit", key=PASOS.index)
+    # En automático, un fallo del tablero debe conservar la pausa y el paso.
+    # En manual se guarda primero la decisión de Óscar aunque falle el tablero.
     if desbloquear and automatico:
         desbloquear(numero)
     actualizar(con, repo, numero, **campos)
