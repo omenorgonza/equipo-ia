@@ -230,6 +230,30 @@ class Prevencion(ConCoordinador):
         self.registrar(firma="nueva")
         self.assertEqual(self.p.gh.crear_issue.call_count, A.MAX_PREVENCIONES_DIA + 1)
 
+    def test_tope_por_repo_en_estado_compartido(self):
+        with patch.object(self.C, "PD", self.C.LAB):
+            for i in range(A.MAX_PREVENCIONES_DIA):
+                self.registrar(firma=str(i))
+            self.p.repo = "oscar/y"
+            self.registrar()
+            self.assertEqual(self.p.gh.crear_issue.call_count, A.MAX_PREVENCIONES_DIA + 1)
+
+    def test_origen_auto_queda_fuera_de_la_cola(self):
+        it = {"etiquetas": ["origen:auto"]}
+        self.assertEqual(A.motivo(it, {}, T, AGENTES, [], []), "prevención automática pendiente de concretar")
+
+    def test_recupera_por_marca_la_issue_de_una_ficha_incompleta(self):
+        ruta = self.C.ESTADO / "prevenciones.json"
+        clave = f"{R}:abc"
+        ruta.write_text(json.dumps({clave: {"fecha": date.today().isoformat()}}))
+        issues = [{"number": 8, "body": "<!-- prevencion:otra -->"},
+                  {"number": 9, "body": "<!-- prevencion:abc -->\nObjetivo"}]
+        self.p.gh.run.side_effect = [json.dumps(issues), '{"id":"N9"}']
+        self.registrar()
+        self.p.gh.crear_issue.assert_not_called()
+        self.assertEqual(json.loads(ruta.read_text())[clave]["issue"], 9)
+        self.p.cola.t.anadir.assert_called_once_with("N9")
+
     def test_origen_auto_no_genera_prevencion_ni_leccion(self):
         self.p.gh.issue.return_value = {"labels": [{"name": "origen:auto"}]}
         self.registrar(evidencia="a.py: 801 líneas, supera el tope de 800")
@@ -245,7 +269,7 @@ class Prevencion(ConCoordinador):
         self.assertEqual(leccion.read_text().count("aprendida en #"), 1)
         self.assertFalse(leccion.with_name("claude.md").exists())
 
-    def test_prepara_la_prevencion_al_reintentar_tras_esperar_cuota(self):
+    def reintentar(self, tiempos):
         (self.ruta / "config.json").write_text('{"autonomo":{"activo":true}}')
         self.recursos.enter_context(patch.multiple(self.C, PD=self.ruta, STOP_PATH=self.ruta / "DETENER"))
         espera = {"firma": "abc", "causa": "CI en rojo", "evidencia": "supera el tope de 800"}
@@ -255,10 +279,19 @@ class Prevencion(ConCoordinador):
             self.C.DS.anotar(self.C.ESTADO, 1, espera=None, firmas=["abc"])
             return [1]
 
+        fila = {"issue": 1, "agente": "local", "tiempos": json.dumps(tiempos)}
         with patch.object(self.C.DS, "reintentar_esperas", side_effect=reintentar), \
-                patch.object(self.C, "obtener", return_value={"issue": 1, "agente": "local"}):
+                patch.object(self.C, "obtener", return_value=fila):
             A.reintentar_desatascos(self.p, self.C, None)
         self.p.gh.crear_issue.assert_called_once()
+
+    def test_demostrado_tras_esperar_cuota_no_genera_leccion(self):
+        self.reintentar({"revision": {"aceptar": "autonomo"}})
+        self.assertIn("demostrado", self.p.gh.crear_issue.call_args.args[2])
+        self.assertFalse((self.C.ESTADO / "lecciones").exists())
+
+    def test_prepara_la_prevencion_al_reintentar_tras_esperar_cuota(self):
+        self.reintentar({})
         self.assertTrue((self.C.ESTADO / "lecciones/local.md").is_file())
 
     def test_reintenta_colocar_la_tarjeta_sin_duplicarla(self):

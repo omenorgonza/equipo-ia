@@ -375,9 +375,14 @@ def _tarjeta_prevencion(p, C, registro: Path, firma: str, numero: int, causa: st
         tmp.write_text(json.dumps(fichas, ensure_ascii=False), encoding="utf-8")
         tmp.replace(registro)
 
+    def tope_alcanzado():
+        compartido = C.PD == C.LAB
+        return sum(x["fecha"] == hoy for k, x in fichas.items()
+                   if not compartido or k.startswith(f"{p.repo.lower()}:")) >= MAX_PREVENCIONES_DIA
+
     repetida = ficha is not None
     if ficha is None:
-        if sum(x["fecha"] == hoy for x in fichas.values()) >= MAX_PREVENCIONES_DIA:
+        if tope_alcanzado():
             return
         ficha = fichas[clave] = {"fecha": hoy}
         guardar()
@@ -390,7 +395,7 @@ def _tarjeta_prevencion(p, C, registro: Path, firma: str, numero: int, causa: st
                               and (i.get("body") or "").startswith(marca)), None)
         if existente is None:
             if ficha["fecha"] != hoy:
-                if sum(x["fecha"] == hoy for x in fichas.values()) >= MAX_PREVENCIONES_DIA:
+                if tope_alcanzado():
                     return
                 ficha["fecha"] = hoy
                 guardar()
@@ -450,7 +455,13 @@ def reintentar_desatascos(p, C, con) -> None:
         if actual.get("espera"):
             C.DS.anotar(C.ESTADO, numero, espera=None)
         if f:
-            resultado = "nivel_3" if actual.get("aviso_n3") == esp["firma"] else "reanudado"
+            tiempos = json.loads(dict(f).get("tiempos") or "{}")
+            if actual.get("aviso_n3") == esp["firma"]:
+                resultado = "nivel_3"
+            elif (tiempos.get("revision") or {}).get("aceptar") == "autonomo":
+                resultado = "demostrado"
+            else:
+                resultado = "arreglado"
             prevenir_atasco(p, C, f, esp["firma"], esp["causa"], esp["evidencia"], resultado)
 
 

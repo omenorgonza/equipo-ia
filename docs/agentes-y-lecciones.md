@@ -386,7 +386,7 @@ sustituye por otro agente activo; si no hay ninguno, la tarea queda en **Bloqueo
 PR**. La gestión automática tampoco acepta de forma autónoma trabajo de `local-plus` que ningún otro agente haya
 revisado (la acepta Óscar a mano con `reanudar N --aceptar-revision`).
 
-**Ciclo completo**: evaluar → nota → reparto → lecciones (`lecciones/local-plus.md`) → revisión obligatoria. Tras cada
+**Ciclo completo**: evaluar → nota → reparto → lecciones (`estado/lecciones/local-plus.md`) → revisión obligatoria. Tras cada
 evaluación, Óscar sube el informe a `docs/evaluaciones/`, fija `reparto` en la configuración (tarjeta de seguimiento)
 y los fallos típicos del banco se convierten en lecciones para el agente.
 
@@ -431,4 +431,5 @@ se leen las lecciones versionadas de `lecciones/<agente>.md`.
 Tras un desbloqueo de nivel 2 o 3, el coordinador puede guardar una regla para el agente que llevaba la tarea.
 Por ejemplo, una CI que identifica un exceso de líneas produce una lección para comprobar los topes antes de
 entregar cambios. Las lecciones se deduplican y se guardan en `estado/lecciones/<agente>.md`, igual que las
-promovidas manualmente.
+promovidas manualmente. Si el desatascador demuestra que el hallazgo era falso, el coordinador omite
+la lección, incluso si tuvo que esperar a recuperar cuota.
