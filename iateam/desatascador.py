@@ -82,11 +82,19 @@ def recortar(texto: str, tope: int = 6000) -> str:
     return f"{errores}\n…\n{cola}" if errores and errores not in cola else texto[-tope:]
 
 
-def foto(p, wt: Path) -> tuple[str, str, set]:
-    """Estado previo a la sesión: commit, cambios sin confirmar (índice incluido) y archivos no versionados."""
+def foto(p, wt: Path) -> tuple[str, str, dict]:
+    """Estado previo a la sesión: commit, cambios sin confirmar (índice incluido) y no versionados con su contenido."""
     head = p.git.run("rev-parse", "HEAD", cwd=wt, comprobar=False).strip() or "HEAD"
     wip = p.git.run("stash", "create", cwd=wt, comprobar=False).strip()  # no toca la pila de stash
-    return head, wip, set(_otros(p, wt))
+    return head, wip, {x: _contenido(Path(wt) / x) for x in _otros(p, wt)}
+
+
+def _contenido(ruta: Path) -> bytes | None:
+    """Bytes del archivo para poder restaurarlo (None si falta o pasa de 1 MB)."""
+    try:
+        return ruta.read_bytes() if ruta.stat().st_size <= 1 << 20 else None
+    except OSError:
+        return None
 
 
 def _otros(p, wt: Path) -> list[str]:
@@ -94,7 +102,7 @@ def _otros(p, wt: Path) -> list[str]:
     return [x for x in salida.splitlines() if x.strip()]
 
 
-def deshacer(p, wt: Path, previa: tuple[str, str, set]) -> None:
+def deshacer(p, wt: Path, previa: tuple[str, str, dict]) -> None:
     """Vuelve al estado de `foto`: quita commits, índice, cambios y archivos nuevos de la sesión."""
     head, wip, otros = previa
     p.git.run("reset", "-q", "--hard", head, cwd=wt, comprobar=False)
@@ -103,6 +111,11 @@ def deshacer(p, wt: Path, previa: tuple[str, str, set]) -> None:
     nuevos = [x for x in _otros(p, wt) if x not in otros]
     if nuevos:
         p.git.run("clean", "-fdq", "--", *nuevos, cwd=wt, comprobar=False)
+    for x, datos in (otros.items() if isinstance(otros, dict) else ()):  # no versionados que la sesión cambió
+        ruta = Path(wt) / x
+        if datos is not None and _contenido(ruta) != datos:
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.write_bytes(datos)
 
 
 def leer(estado: Path) -> dict:
@@ -226,7 +239,9 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
     if motor is None:
         if porque == "esperar":
             anotar(estado, n, espera={"firma": firma, "causa": causa, "caso": diag.get("caso"),
-                                      "evidencia": recortar(evidencia or "")})  # para el reintento
+                                      "evidencia": recortar(evidencia or ""), "pausa": _pausa(C, f),
+                                      "opciones": [{k: o.get(k) for k in ("titulo", "como", "recomendada", "accion")}
+                                                   for o in diag.get("opciones") or []]})  # para el reintento
             log(f"#{n}: desatascador: ningún motor con cuota; espero a que vuelva alguno")
             return "esperar"
         return nivel_3(p, C, n, firma, "no hay ningún agente desatascador activo (claude, codex ni local-plus)")
@@ -250,7 +265,7 @@ def nivel_2(p, C, con, f, diag: dict, causa: str, evidencia: str) -> str:
 def aplicar(p, C, con, f, diag, firma, motor, que, explicacion, wt: Path, datos: dict, previa=None,
             orden: str = "") -> str:
     """Comprueba los permisos de lo que hizo la sesión y reanuda la tarea (o pasa al nivel 3)."""
-    previa = previa or ("HEAD", "", set())
+    previa = previa or ("HEAD", "", {})
     n, antes = f["issue"], previa[0]
     todos = p.cambios(wt, antes)
     basura = [c for c in todos if "__pycache__/" in c]  # restos de compilar al comprobar: nunca se confirman
@@ -315,6 +330,13 @@ def nivel_3(p, C, n: int, firma: str, motivo: str) -> str:
     return "nivel_3"
 
 
+def _pausa(C, f) -> list:
+    """Marca de la pausa (causa de la fila e inicio de la pausa): distingue una pausa de la siguiente."""
+    leer_pausa = getattr(C.D, "leer_pausa", None)
+    return [f["causa"] if "causa" in f.keys() else None,
+            (leer_pausa(C.ESTADO, f["issue"]) or {}).get("desde") if leer_pausa else None]
+
+
 def reintentar_esperas(p, C, con) -> list[int]:
     """Al empezar el ciclo: las tareas cuyo desatascador esperaba cuota lo lanzan si ya hay motor."""
     hechas = []
@@ -323,14 +345,14 @@ def reintentar_esperas(p, C, con) -> list[int]:
     for clave, t in leer(C.ESTADO).items():
         esp = t.get("espera") if isinstance(t, dict) else None
         f = C.obtener(con, p.repo, int(clave.split("-")[1])) if esp and clave.startswith("issue-") else None
-        if not f or f["estado"] != "bloqueada":
-            if esp and clave.startswith("issue-"):  # ya no está en esa pausa: la espera caduca
+        if not f or f["estado"] != "bloqueada" or esp.get("pausa", _pausa(C, f)) != _pausa(C, f):
+            if esp and clave.startswith("issue-"):  # ya no está en esa pausa (o es otra): la espera caduca
                 anotar(C.ESTADO, int(clave.split("-")[1]), espera=None)
             continue
         ev = esp.get("evidencia") or ""
         diag = C.D.diagnosticar(esp.get("causa") or "", f["issue"], ev)
         diag["intento"] = {"firma": esp.get("firma")}
-        diag["opciones"] = C.D.leer_opciones(C.ESTADO, f["issue"]) or diag["opciones"]
+        diag["opciones"] = esp.get("opciones") or C.D.leer_opciones(C.ESTADO, f["issue"]) or diag["opciones"]
         if nivel_2(p, C, con, f, diag, esp.get("causa") or "", ev) != "esperar":
             hechas.append(f["issue"])
     return hechas
