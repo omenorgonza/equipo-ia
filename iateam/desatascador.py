@@ -90,9 +90,9 @@ def foto(p, wt: Path) -> tuple[str, str, dict]:
 
 
 def _contenido(ruta: Path) -> bytes | None:
-    """Bytes del archivo para poder restaurarlo (None si falta o pasa de 1 MB)."""
+    """Bytes del archivo regular, sin seguir enlaces simbólicos (None si falta o no es un archivo)."""
     try:
-        return ruta.read_bytes() if ruta.stat().st_size <= 1 << 20 else None
+        return ruta.read_bytes() if ruta.is_file() and not ruta.is_symlink() else None
     except OSError:
         return None
 
@@ -111,11 +111,22 @@ def deshacer(p, wt: Path, previa: tuple[str, str, dict]) -> None:
     nuevos = [x for x in _otros(p, wt) if x not in otros]
     if nuevos:
         p.git.run("clean", "-fdq", "--", *nuevos, cwd=wt, comprobar=False)
+    raiz = Path(wt).resolve()
     for x, datos in (otros.items() if isinstance(otros, dict) else ()):  # no versionados que la sesión cambió
         ruta = Path(wt) / x
-        if datos is not None and _contenido(ruta) != datos:
+        if datos is None or _contenido(ruta) == datos:
+            continue
+        try:  # sin seguir enlaces: nunca se escribe fuera del worktree
+            if not ruta.parent.resolve().is_relative_to(raiz):
+                continue
             ruta.parent.mkdir(parents=True, exist_ok=True)
-            ruta.write_bytes(datos)
+            if ruta.is_symlink():
+                ruta.unlink()
+            fd = os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(datos)
+        except OSError as e:
+            log(f"desatascador: no pude restaurar {x} ({str(e)[:120]})")
 
 
 def leer(estado: Path) -> dict:
@@ -345,14 +356,16 @@ def reintentar_esperas(p, C, con) -> list[int]:
     for clave, t in leer(C.ESTADO).items():
         esp = t.get("espera") if isinstance(t, dict) else None
         f = C.obtener(con, p.repo, int(clave.split("-")[1])) if esp and clave.startswith("issue-") else None
-        if not f or f["estado"] != "bloqueada" or esp.get("pausa", _pausa(C, f)) != _pausa(C, f):
+        # Sin «pausa» u «opciones» (esperas antiguas) no se sabe si es la misma pausa: caduca
+        if (not f or f["estado"] != "bloqueada" or "opciones" not in esp or "pausa" not in esp
+                or esp["pausa"] != _pausa(C, f)):
             if esp and clave.startswith("issue-"):  # ya no está en esa pausa (o es otra): la espera caduca
                 anotar(C.ESTADO, int(clave.split("-")[1]), espera=None)
             continue
         ev = esp.get("evidencia") or ""
         diag = C.D.diagnosticar(esp.get("causa") or "", f["issue"], ev)
         diag["intento"] = {"firma": esp.get("firma")}
-        diag["opciones"] = esp.get("opciones") or C.D.leer_opciones(C.ESTADO, f["issue"]) or diag["opciones"]
+        diag["opciones"] = esp["opciones"]  # las de esa misma pausa, nunca mezcladas con las actuales
         if nivel_2(p, C, con, f, diag, esp.get("causa") or "", ev) != "esperar":
             hechas.append(f["issue"])
     return hechas
