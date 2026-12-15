@@ -651,7 +651,8 @@ async function guardarAutonomo(p, parar) {
   const cuerpo = parar ? {parar: true} : {activo: document.getElementById(`auto-a-${p}`).checked,
                                           max_a_la_vez: Number(document.getElementById(`auto-n-${p}`).value)};
   const r = await post(`/api/proyecto/${p}/autonomo`, cuerpo);
-  if (!r.ok) return toast(r.error || "No se pudo guardar la gestión automática");
+  // Si el servidor no lo guarda, repintar devuelve la casilla y el selector al valor guardado.
+  if (!r.ok) { pintar(); return toast(r.error || "No se pudo guardar la gestión automática"); }
   guardados++;
   const pr = datos.proyectos.find(x => x.nombre === p);
   if (pr) pr.autonomo = {activo: r.activo, max_a_la_vez: r.max_a_la_vez};

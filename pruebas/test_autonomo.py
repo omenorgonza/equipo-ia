@@ -284,8 +284,10 @@ class Normalizar(unittest.TestCase):
 
 class OrdenDeSeleccion(unittest.TestCase):
     def test_prioridad_despues_antiguedad_y_numero(self):
-        items = [card(5, prioridad="P3 baja"), card(4), card(3, prioridad="P0 urgente"), card(2)]
-        self.assertEqual(numeros(items, auto={"activo": True, "max_a_la_vez": 5}), [3, 2, 4, 5])
+        # La 6 comparte prioridad y fecha con la 2 y va antes en la lista: solo el número las desempata.
+        items = [card(5, prioridad="P3 baja"), card(4), card(3, prioridad="P0 urgente"), card(6, creada="2026-01-02"),
+                 card(2)]
+        self.assertEqual(numeros(items, auto={"activo": True, "max_a_la_vez": 5}), [3, 2, 6, 4, 5])
 
     def test_solo_planning_abiertas_del_repo(self):
         otro = dict(card(1), repo="otro/y")
