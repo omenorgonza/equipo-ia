@@ -6515,8 +6515,7 @@ class Procesador:
         rev, meta = t.get("revision") or {}, t.get("revision_meta") or {}
         if (meta.get("flecos") or {}).get("issue") or not rev.get("completa_sha"):
             return (meta.get("flecos") or {}).get("issue")
-        menores = menores_del_ciclo(rev)
-        if not menores:
+        if not (menores := menores_del_ciclo(rev)):
             return None
         autor = (meta.get("escalada") or {}).get("de") or rev["rondas"][0]["autor"]
         ag = self.cfg["agentes"].get(autor) or {}
@@ -6524,8 +6523,7 @@ class Procesador:
                                       if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
 
         def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
-            """Cuerpo con TODOS los menores; solo se acortan los textos. largo_criterio 0 = un criterio que remite a
-            la lista (para no duplicarla cuando son muchos)."""
+            """Incluye todos los menores. Con largo_criterio cero, un único criterio remite a la lista."""
             lista = []
             for h in menores:
                 ruta = _corto(publicable(h["archivo"]), largo_ruta).replace("`", "'")
@@ -6555,7 +6553,12 @@ class Procesador:
             log(f"#{numero}: no pude crear la tarjeta de flecos ({str(e)[:160]}); la tarea sigue")
             return None
         flecos = self.cfg.get("flecos")
-        columna = T.PLANNING if isinstance(flecos, dict) and flecos.get("columna") == T.PLANNING else T.BACKLOG
+        valor = flecos.get("columna", T.BACKLOG) if isinstance(flecos, dict) else T.BACKLOG
+        nombre = valor.strip().casefold() if isinstance(valor, str) else ""
+        columnas = {c.casefold(): c for c in (T.BACKLOG, T.PLANNING)}
+        if nombre not in columnas:
+            log(f"#{numero}: flecos.columna no válida ({valor!r}), se usará {T.BACKLOG}")
+        columna = columnas.get(nombre, T.BACKLOG)
         meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"], "columna": columna}
         self._guardar_meta(con, numero, flecos=meta["flecos"])
         log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en {columna}")
