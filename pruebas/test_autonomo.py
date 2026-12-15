@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -41,6 +42,40 @@ class DesbloqueoAutomatico(unittest.TestCase):
         self.proc.cola = Mock(nombre="tablero")
         self.proc.cola.nombre = "tablero"
         self.proc._log_archivo = Mock(return_value=self.ruta / "bloqueo.log")
+
+    def test_parar_sin_vigilante_borra_detener(self):
+        cfg = {"repo": R, "intervalo_consulta_s": 1, "actualizacion": {"modo": "manual"}}
+        self.enterContext(patch.dict(os.environ, EQUIPO_IA_VIGILANTE="0"))
+        self.enterContext(patch.multiple(C, VIGILANDO=False, cargar_config=Mock(return_value=cfg),
+                                         cerrojo_coordinador=contextlib.nullcontext, log=Mock(),
+                                         recargar_escalado=Mock(), revisar_actualizacion=Mock(return_value=None)))
+
+        def parar(*args):
+            C.STOP_PATH.touch()
+            return {}
+
+        with patch.object(C, "procesar_cola", side_effect=parar) as procesar:
+            C.cmd_vigilar(None)
+        procesar.assert_called_once()
+        self.assertFalse(C.STOP_PATH.exists())
+
+    def test_cola_diaria_conserva_ambos_repos(self):
+        cola = self.proc.cola
+        cola.items = [{"repo": repo, "numero": 7, "abierta": True, "estado": T.TODO}
+                      for repo in (R, "oscar/y", "otro/z")]
+        A.guardar_cola_diaria(self.con, cola, [R, "oscar/y"], T)
+        fila = self.con.execute("SELECT tarjetas FROM cola_diaria WHERE id=1").fetchone()
+        self.assertCountEqual(json.loads(fila[0]), [[R, 7], ["oscar/y", 7]])
+
+    def test_integrada_usa_fecha_local_de_merge_o_hoy(self):
+        fecha = "2020-05-04T23:30:00Z"
+        local = datetime.fromisoformat(fecha).astimezone().date()
+        for numero, (valor, dia) in enumerate(((fecha, local), (None, date.today()), ("error", date.today())), 1):
+            with self.subTest(merged_at=valor):
+                A.anotar_integrada(self.con, R, numero, valor)
+                fila = self.con.execute("SELECT fecha FROM actividad_diaria WHERE tipo='Integrado' "
+                                        "AND repo=? AND issue=?", (R, numero)).fetchone()
+                self.assertEqual(fila[0], dia.isoformat())
 
     def pausar(self, activo=True, evidencia="AssertionError: 90 != 100", causa="CI en rojo: pruebas=FAILURE (PR #3)"):
         (self.ruta / "config.json").write_text(json.dumps({"autonomo": {"activo": activo}}))

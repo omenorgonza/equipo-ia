@@ -1,6 +1,7 @@
 import os
 import select
 import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -32,6 +33,25 @@ time.sleep(60)
 class VigilanteTest(unittest.TestCase):
     def setUp(self):
         self.estado = Path(self.enterContext(TemporaryDirectory(dir=Path.cwd())))
+
+    def test_vigia_solo_late_al_esperar_un_hijo(self):
+        # Aislamos el hilo daemon para que no sobreviva a la prueba.
+        programa = """
+import subprocess, sys, threading, time
+from pathlib import Path
+from iateam import vigilante as V
+
+estado = Path(sys.argv[1])
+V.PERIODO = 0.1
+V.vigia_coordinador(estado, threading.current_thread())
+time.sleep(0.4)
+if (estado / "coordinador.latido").exists():
+    sys.exit("El vigía latió durante time.sleep")
+subprocess.run([sys.executable, "-c", "import time; time.sleep(0.5)"], check=True)
+"""
+        subprocess.run([sys.executable, "-c", programa, str(self.estado)], check=True, timeout=10,
+                       env={**os.environ, "EQUIPO_IA_VIGILANTE": "1"})
+        self.assertTrue((self.estado / "coordinador.latido").is_file())
 
     def test_latido_viejo_reinicia_proceso_vivo(self):
         ruta = self.estado / "coordinador.latido"
@@ -94,13 +114,17 @@ class VigilanteTest(unittest.TestCase):
         self.assertIsNotNone(servicio.proceso)
 
     def test_autoarranque_idempotente(self):
-        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.estado)), patch.object(V.subprocess, "run") as run:
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(self.estado), PATH="/mi ruta/bin:/usr/bin"))
+        with patch.object(V.subprocess, "run") as run:
             V.autoarranque(self.estado, True, 9876)
             unidad, = self.estado.glob("systemd/user/*.service")
             antes = unidad.stat().st_mtime_ns
             V.autoarranque(self.estado, True, 9876)
             self.assertEqual(antes, unidad.stat().st_mtime_ns)
-            self.assertIn('"--puerto" "9876"', unidad.read_text())
+            texto = unidad.read_text()
+            self.assertIn('"--puerto" "9876"', texto)
+            self.assertIn(f"WorkingDirectory={self.estado}", texto.splitlines())
+            self.assertIn('Environment="PATH=/mi ruta/bin:/usr/bin"', texto.splitlines())
             V.autoarranque(self.estado, False, 9876)
             run.reset_mock()
             V.autoarranque(self.estado, False, 9876)
