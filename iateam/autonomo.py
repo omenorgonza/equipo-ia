@@ -200,8 +200,9 @@ def toca_a_mano(archivos) -> list[str]:
 
 
 def motivo_integrar(it: dict, pr: dict | None, cfg: dict, por_clave: dict | None = None, T=None,
-                    dep_lista=lambda _n: False, pendientes: bool = False) -> str | None:
-    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo. Lo que pide a Óscar va primero."""
+                    dep_lista=lambda _n: False, pendientes: bool = False, con_pr=()) -> str | None:
+    """Por qué esta tarjeta de Review no se integra sola; None si cumple todo. Lo que pide a Óscar va primero.
+    `con_pr`: issues con PR abierta; una dependencia así espera aunque su issue esté cerrada (#275)."""
     if pr and pendientes:
         return "se aceptó con hallazgos bloqueantes pendientes"
     if pr and toca_a_mano(pr.get("archivos")):
@@ -215,7 +216,7 @@ def motivo_integrar(it: dict, pr: dict | None, cfg: dict, por_clave: dict | None
         return "PR sin abrir, en borrador, con conflictos o sin CI en verde"
     for d in (T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"] if T else []):
         dep = (por_clave or {}).get((it["repo"].lower(), d))
-        if dep and dep["abierta"] and dep["estado"] not in (T.DONE, T.PRO):
+        if dep and (dep["abierta"] or d in con_pr) and dep["estado"] not in (T.DONE, T.PRO):
             return f"espera dependencia #{d} (en {dep['estado'] or 'sin estado'})"
         if dep is None and not fuera_lista(dep_lista, d):
             return f"espera dependencia #{d} (fuera del tablero y sin cerrar)"
@@ -235,12 +236,14 @@ def _cuenta(ruta: Path, hoy: str) -> dict:
             "avisos_tope": avisos_tope[-200:] if isinstance(avisos_tope, list) else []}
 
 
-def _guardar_cuenta(ruta: Path, d: dict) -> None:
+def _guardar_cuenta(ruta: Path, d: dict) -> bool:
     try:
         Path(ruta).parent.mkdir(parents=True, exist_ok=True)
         Path(ruta).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        return True
     except OSError as e:
         log(f"Gestión automática: no pude guardar {Path(ruta).name} ({e})")
+        return False
 
 
 def _avisar_a_mano(cola, it: dict, pr: dict, motivo_txt: str, cuenta: dict, mencion: str) -> None:
@@ -271,7 +274,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
     if not review:
         return []
     orden = ordenar(cola.items)
-    prs = T.prs_abiertas(cfg["repo"], cfg["gh_bin"])
+    prs = dict(T.prs_abiertas(cfg["repo"], cfg["gh_bin"]))
     cuenta, integradas = _cuenta(ruta_cuenta, hoy), []
     por_clave = {(it["repo"].lower(), it["numero"]): it for it in cola.items}
     for e in orden:
@@ -283,7 +286,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
         if not pr or pr["pr"] != e["pr"]:
             continue
         pend = pendientes(it["numero"])
-        m = motivo_integrar(it, pr, cfg, por_clave, T, cerrada_en_github(cola.gh), pend)
+        m = motivo_integrar(it, pr, cfg, por_clave, T, cerrada_en_github(cola.gh), pend, prs)
         if m and (pend or m.startswith("toca ")):
             resumen.setdefault("auto_pendientes" if pend else "auto_a_mano", []).append(it["numero"])
             _avisar_a_mano(cola, it, pr, m, cuenta, mencion)
@@ -300,15 +303,22 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
         if Path(parar).exists() or not leer(ruta_cfg)["activo"]:
             log("Gestión automática: parada; no integro más PR")
             break
-        try:
-            cola.gh.run("pr", "merge", str(e["pr"]), "--repo", cfg["repo"], "--merge")
+        cuenta["n"] += 1  # reserva el cupo en disco antes de fusionar: sin guardarlo, no se integra
+        if not _guardar_cuenta(ruta_cuenta, cuenta):
+            cuenta["n"] -= 1
+            log("Gestión automática: sin la cuenta diaria guardada no integro más PR")
+            break
+        try:  # se fusiona la misma PR cuyo CI, borrador y archivos se validaron
+            cola.gh.run("pr", "merge", str(pr["pr"]), "--repo", cfg["repo"], "--merge")
         except Exception as ex:  # noqa: BLE001 — se reintenta en la pasada siguiente
-            log(f"#{it['numero']}: Gestión automática: no pude integrar la PR #{e['pr']} ({str(ex)[:160]})")
+            cuenta["n"] -= 1
+            _guardar_cuenta(ruta_cuenta, cuenta)
+            log(f"#{it['numero']}: Gestión automática: no pude integrar la PR #{pr['pr']} ({str(ex)[:160]})")
             continue
         al_integrar(it["numero"])
-        cuenta["n"] += 1
         integradas.append(it["numero"])
-        log(f"#{it['numero']}: Gestión automática: PR #{e['pr']} integrada ({cuenta['n']}/{tope} hoy)")
+        prs.pop(it["numero"], None)
+        log(f"#{it['numero']}: Gestión automática: PR #{pr['pr']} integrada ({cuenta['n']}/{tope} hoy)")
         try:
             cola.t.mover(it["item_id"], T.DONE)
             it["estado"] = T.DONE
