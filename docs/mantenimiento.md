@@ -34,9 +34,21 @@ con evidencia nueva actualiza solo el bloque automático y comenta una vez. Si u
 demás y marca la revisión como PARCIAL. Registro consultable: issue «Registro de mantenimiento» (última
 ejecución y última correcta con enlace) + resumen del run.
 
-### Palabras de normativa propias de cada proyecto (BOE)
+### Filtro y palabras de normativa por proyecto (BOE)
 
-Sin tocar el código: la variable del repo `NORMATIVA_PALABRAS` (separadas por comas) se suma a las `palabras`
+En equipo-ia la vigilancia está desactivada. La plantilla la activa por defecto.
+Para cambiarlo, ajusta `categorias.normativa` en `.equipo-ia/mantenimiento.json`.
+
+Solo se evalúan títulos con identificador `BOE-A-`, lo que deja fuera los anuncios de
+contratación `BOE-B-`. Antes de buscar palabras clave, se descartan planes de estudios
+y nombramientos o designaciones. El filtro examina todo el título sin distinguir
+mayúsculas ni tildes, así que también descarta las correcciones que repiten esos actos.
+Para ajustar las expresiones excluidas, edita `_EXCLUSIONES_BOE` en `.equipo-ia/mantenimiento.py`.
+Una coincidencia requiere revisar la disposición para confirmar si crea obligaciones.
+
+En proyectos de la plantilla, puedes ampliar las palabras clave.
+
+La variable del repo `NORMATIVA_PALABRAS` (separadas por comas) se suma a las `palabras`
 de `mantenimiento.json`, sin duplicados (no distingue mayúsculas ni tildes) e ignorando espacios sobrantes. Sin
 la variable se usan solo las del JSON.
 
