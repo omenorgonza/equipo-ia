@@ -15,7 +15,7 @@
   "categorias": {
     "versiones": true,
     "seguridad": true,
-    "normativa": true,
+    "normativa": false,
     "deuda": true
   },
   "versiones": {

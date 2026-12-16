@@ -196,6 +196,12 @@ def _items_boe(nodo):
             yield from _items_boe(v)
 
 
+# Buscar en todo el título incluye las correcciones de errores del acto original.
+_EXCLUSIONES_BOE = re.compile(
+    r"\b(?:plan(?:es)? de estudios|nombramientos?|se (?:nombra|designa)n?)\b"
+)
+
+
 def fuente_normativa(_prod_sha) -> list[dict]:
     salida = []
     for f in CONFIG.get("normativa", {}).get("fuentes", []):
@@ -215,6 +221,8 @@ def fuente_normativa(_prod_sha) -> list[dict]:
             for it in _items_boe(datos):
                 titulo = it["titulo"]
                 t = _normalizar(titulo)
+                if not it["identificador"].startswith("BOE-A-") or _EXCLUSIONES_BOE.search(t):
+                    continue
                 hits = [orig for norm, orig in palabras if norm in t]
                 if not hits:
                     continue
