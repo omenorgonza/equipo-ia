@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Revisión de mantenimiento: detecta hallazgos con reglas y fuentes verificables y crea o actualiza
-UNA propuesta (issue + tarjeta en Planning) por hallazgo. Pensado para GitHub Actions (PC apagado).
+UNA propuesta (issue + tarjeta en Backlog) por hallazgo. Pensado para GitHub Actions (PC apagado).
 
 Uso:  python .equipo-ia/mantenimiento.py [--simulacion aviso|aviso-modificado] [--seco]
 Entorno: GH_TOKEN (token con repo + project), GITHUB_REPOSITORY, opcional GITHUB_RUN_ID/GITHUB_SERVER_URL.
@@ -408,7 +408,7 @@ def aplicar(hallazgos: list[dict], tablero: T.Tablero | None, seco: bool) -> dic
             if tablero:
                 nodo = json.loads(gh("issue", "view", str(numero), "--repo", REPO, "--json", "id"))["id"]
                 item = tablero.anadir(nodo)
-                tablero.mover(item, T.PLANNING)
+                tablero.mover(item, T.BACKLOG)  # #331: el TL la completa y la pasa a Planning
                 tablero.poner_opcion(item, T.CAMPO_PRIORIDAD, T.prioridad_por_codigo(h["prioridad"]))
             res["creadas"].append(numero)
             continue

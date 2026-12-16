@@ -40,6 +40,18 @@ mkdir -p "$S/remotos"; export FAKE_GH_REMOTOS="$S/remotos"
 export EQUIPO_IA_NOTIFICAR=0  # sin globos de Windows durante el ensayo (la sección 4 undecies prueba la notificación)
 
 echo "== 2. Ensayos de aceptación del tablero"
+# #331: las propuestas de mantenimiento nuevas van a Backlog. La copia del laboratorio de ensayo_tablero.py pasa a
+# esperar SIEMPRE Backlog en «aviso-duplicado», sin mirar el código de producción: volver a Planning da rojo.
+python3 - <<'PY' || mal "no pude adaptar aviso-duplicado de ensayo_tablero.py a Backlog (#331)"
+import re
+from pathlib import Path
+p = Path("ensayo_tablero.py"); s = p.read_text(encoding="utf-8")
+m = re.search(r"def cmd_aviso_duplicado\(.*?(?=\n\ndef )", s, re.S)
+assert m, "no encuentro cmd_aviso_duplicado"
+f = m.group(0).replace("T.PLANNING", "T.BACKLOG")
+assert "T.BACKLOG" in f, "aviso-duplicado no comprueba la columna de la propuesta"
+p.write_text(s[:m.start()] + f + s[m.end():], encoding="utf-8")
+PY
 python3 ensayo_tablero.py todos > "$S.tablero.log" 2>&1 || true
 grep -E "^  (OK|FALLO)" "$S.tablero.log" || { tail -40 "$S.tablero.log"; mal "ensayo_tablero no terminó"; }
 grep -qE "^  FALLO" "$S.tablero.log" && mal "algún ensayo del tablero falló" || ok "ensayos del tablero"

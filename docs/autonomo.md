@@ -29,6 +29,9 @@ pueden empezar, hasta llenar el hueco (`max_a_la_vez` menos las que ya hay en To
   si no se puede consultar, también espera);
 - es una **tarea madre** dividida en subtareas (la hacen sus hijas; tampoco ocupa hueco);
 - es una **épica** (etiqueta `épica`, `epica` o `epic`, o título que empieza así);
+- no tiene **exactamente una etiqueta de agente** (#331, caso #320: el coordinador la bloquearía nada más cogerla);
+- es una propuesta de **`mantenimiento` sin completar** (conserva «_A completar por el TL._» o no tiene archivos
+  permitidos). Las propuestas nuevas del mantenimiento nacen en **Backlog**; el TL las completa y las pasa a Planning;
 - tiene **Bloqueo**, su autor no está en `autores_autorizados` o su **agente** está desactivado;
 - su motor está **sin cuota** (la misma información que usa la cola).
 
@@ -89,6 +92,14 @@ opciones marcan el caso como pendiente de desbloqueo de nivel 2. El nivel 1 cons
 parada antes de actuar. Agotar las rondas de revisión «por 2.ª vez» tras la otra vuelta recomendada cuenta
 como el mismo fallo. Con la gestión apagada se mantiene el flujo habitual de respuesta desde la issue o el panel.
 
+Freno anti-bucle (#331, caso #320: 24 bloqueos en 27 minutos):
+
+- el nivel 1 **no reanuda** una pausa que solo arregla Óscar en la issue (sin una sola etiqueta de agente, autor no
+  autorizado): reanudar repetiría el bloqueo;
+- con la misma firma reanuda **como mucho 2 veces** en 24 h por tarea (`estado/autonomo-reanudadas.json`), aunque
+  el registro de intentos no distinga los fallos (bloqueos sin ejecución entre medias);
+- en ambos casos deja la pausa y comenta una sola vez «⭐ Gestión automática · Necesita a Óscar», con mención.
+
 ## Desatascador (nivel 2) y error no controlado (nivel 3)
 
 Cuando el caso queda pendiente de nivel 2 (#242), el coordinador lanza una sesión del **desatascador** en el
@@ -133,7 +144,7 @@ El código está en `iateam/autonomo.py` e `iateam/desatascador.py`. Las pruebas
 y `pruebas/test_desatascador.py`. En el ensayo, la cola se prueba en la sección 5f del grupo 6, y la integración y el reinicio del panel con
 `--sin-navegador`, en la 5g. El caso #282 se prueba en la 5g bis con el flujo real: freno de crecimiento, nivel 2,
 «demostrado» sin prueba y aceptación de Óscar. Las pausas y los
-niveles 2 y 3 se prueban en el grupo 9, con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.
+niveles 2 y 3 se prueban en el grupo 9 (también el caso #320, tarjeta sin agente), con el Claude simulado `pruebas-dobles/ensayo/desatascador_simulado.py`.
 
 ## Tarjetas de prevención
 

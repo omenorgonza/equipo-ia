@@ -39,6 +39,62 @@ class OpcionPausa(unittest.TestCase):
         self.assertTrue(A.pide_nivel_2(diag))
 
 
+SIN_AGENTE = "La issue no tiene exactamente una etiqueta de agente válida"
+
+
+def diag_reanudar(causa="Error inesperado: boom", firma="F"):
+    return {"causa": causa, "intento": {"firma": firma},
+            "opciones": [{"accion": {"tipo": "reanudar"}, "recomendada": True}]}
+
+
+class FrenoReanudar(unittest.TestCase):
+    """#331 (caso #320): A2 no reanuda lo que arregla Óscar y para a la tercera vez con la misma firma."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.estado, self.avisos = Path(self.dir.name), []
+
+    def reanudar(self, diag, numero=7):
+        return A.reanudar_sola(diag, self.estado, numero, self.avisos.append, "@oscar")
+
+    def test_sin_etiqueta_de_agente_no_aplica_la_recomendada(self):
+        diag = D.diagnosticar(SIN_AGENTE, 7, "", cfg={})
+        self.assertEqual(next(o for o in diag["opciones"] if o.get("recomendada"))["accion"]["tipo"], "reanudar")
+        diag["intento"] = {"firma": "F"}
+        self.assertIsNone(A.opcion_pausa(diag))
+        self.assertEqual([self.reanudar(diag) for _ in range(3)], [None] * 3)
+        self.assertEqual(len(self.avisos), 1)
+        self.assertIn(A.NECESITA_OSCAR, self.avisos[0])
+        self.assertIn("@oscar", self.avisos[0])
+
+    def test_la_tercera_vez_con_la_misma_firma_no_actua(self):
+        self.assertEqual([self.reanudar(diag_reanudar()) for _ in range(4)], [1, 1, None, None])
+        self.assertEqual(len(self.avisos), 1)
+        self.assertIn("2 veces", self.avisos[0])
+        self.assertIsNone(A.opcion_pausa(diag_reanudar(), veces=A.MAX_REANUDAR))
+        self.assertEqual(self.reanudar(diag_reanudar(firma="G")), 1)  # otra firma u otra tarea cuentan aparte
+        self.assertEqual(self.reanudar(diag_reanudar(), numero=8), 1)
+
+    def test_el_freno_caduca_y_sin_guardar_no_reanuda(self):
+        for _ in range(3):
+            self.reanudar(diag_reanudar())
+        with patch.object(A.time, "time", return_value=A.time.time() + A.FRENO_S + 1):
+            self.assertEqual(self.reanudar(diag_reanudar()), 1)
+        self.estado = self.estado / "no-existe" / A.REANUDADAS
+        self.estado.parent.mkdir()
+        self.estado.write_text("")  # `estado` es un archivo: no se puede guardar el contador
+        with patch.object(A, "log"):
+            self.assertIsNone(self.reanudar(diag_reanudar()))
+
+    def test_lo_que_no_es_reanudar_no_cuenta_ni_avisa(self):
+        diag = diag_reanudar()
+        diag["opciones"][0]["accion"]["tipo"] = "agente"
+        self.assertIsNone(self.reanudar(diag))
+        self.assertEqual(self.avisos, [])
+        self.assertFalse((self.estado / A.REANUDADAS).exists())
+
+
 class ConCoordinador(unittest.TestCase):
     def setUp(self):
         import coordinador
@@ -144,6 +200,21 @@ class DesbloqueoAutomatico(ConCoordinador):
         self.assertEqual(self.pausar()["estado"], "pendiente")
         self.assertEqual(self.pausar(evidencia="AssertionError: 7 != 9")["estado"], "pendiente")
         self.assertEqual(self.proc.cola.desbloquear.call_count, 2)
+
+    def test_caso_320_sin_agente_no_se_reanuda_y_avisa_a_oscar(self):
+        self.assertEqual(self.pausar(causa=SIN_AGENTE, evidencia="")["estado"], "bloqueada")
+        self.proc.cola.desbloquear.assert_not_called()
+        avisos = [c.args[1] for c in self.proc.gh.comentar.call_args_list if A.NECESITA_OSCAR in c.args[1]]
+        self.assertEqual(len(avisos), 1)
+
+    def test_bucle_sin_ejecucion_entre_medias_para_a_la_tercera(self):
+        """Caso #320: el mismo bloqueo sin trabajar entre medias no suma intentos; el freno corta igual."""
+        self.pausar(causa="Error inesperado: boom", evidencia="")
+        for _ in range(3):
+            self.proc._bloquear(self.con, 1, self.bloqueo)
+        self.assertEqual(self.C.obtener(self.con, R, 1)["estado"], "bloqueada")
+        self.assertEqual(self.proc.cola.desbloquear.call_count, A.MAX_REANUDAR)
+        self.assertEqual(sum(A.NECESITA_OSCAR in c.args[1] for c in self.proc.gh.comentar.call_args_list), 1)
 
     def test_apagado_conserva_la_pausa(self):
         self.assertEqual(self.pausar(activo=False)["estado"], "bloqueada")
@@ -374,6 +445,25 @@ class Limites(unittest.TestCase):
         self.assertEqual([it["numero"] for it in elegidas], [3])
         self.assertIn("épica", esperas[1])
         self.assertIn("épica", esperas[2])
+
+    def test_sin_una_sola_etiqueta_de_agente_no_se_mueve(self):
+        """#331 (caso #320): el cuerpo dice el agente, pero sin etiqueta el coordinador la bloquearía."""
+        items = [card(1, etiquetas=["normativa"]), card(2, etiquetas=["agent:local", "agent:claude"]), card(3)]
+        elegidas, esperas = elegir(items, auto={"activo": True, "max_a_la_vez": 5})
+        self.assertEqual([it["numero"] for it in elegidas], [3])
+        self.assertIn("etiqueta de agente", esperas[1])
+        self.assertIn("etiqueta de agente", esperas[2])
+
+    def test_mantenimiento_sin_completar_no_se_mueve(self):
+        sin_completar = card(1, etiquetas=["mantenimiento", "agent:local"])
+        sin_completar["cuerpo"] += "\n\n### Objetivo\n\n_A completar por el TL._\n"
+        sin_archivos = card(2, etiquetas=["mantenimiento", "agent:local"])
+        sin_archivos["cuerpo"] = sin_archivos["cuerpo"].replace("a2.py", "_No response_")
+        completa = card(3, etiquetas=["mantenimiento", "agent:local"])
+        elegidas, esperas = elegir([sin_completar, sin_archivos, completa], auto={"activo": True, "max_a_la_vez": 5})
+        self.assertEqual([it["numero"] for it in elegidas], [3])
+        self.assertIn("mantenimiento sin completar", esperas[1])
+        self.assertIn("mantenimiento sin completar", esperas[2])
 
     def test_dependencias_hasta_done(self):
         for estado, pasa in ((T.PLANNING, False), (T.TODO, False), (T.REVIEW, False), (T.DONE, True)):
