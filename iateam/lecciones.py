@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 from argparse import ArgumentParser
 from contextlib import closing
+from functools import wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -20,16 +21,53 @@ def carpeta(lab: Path) -> Path:
     return lab / "estado" / "lecciones"
 
 
-def _archivo(lab: Path, agente: str) -> Path:
-    local = carpeta(lab) / f"{agente}.md"
-    return local if local.is_file() else lab / "lecciones" / local.name
+def _fuentes(lab: Path, agente: str) -> list[Path]:
+    return [ruta for directorio in (carpeta(lab), lab / "lecciones")
+            if (ruta := directorio / f"{agente}.md").is_file()]
+
+
+def _lineas(texto: str) -> list[str]:
+    return [l[2:].strip() for l in texto.splitlines() if l.startswith("- ")]
+
+
+def _generales(lecciones: list[str]) -> list[str]:
+    return [l for l in lecciones if not _RUTA.match(l)]
+
+
+def _nuevas(locales: list[str], versionadas: list[str]) -> list[str]:
+    vistas = {_ORIGEN.sub("", l) for l in locales}
+    nuevas = []
+    for linea in _generales(versionadas):
+        clave = _ORIGEN.sub("", linea)
+        if clave not in vistas:
+            nuevas.append(linea)
+            vistas.add(clave)
+    return nuevas
+
+
+def _contenido(lab: Path, agente: str) -> str:
+    fuentes = _fuentes(lab, agente)
+    previo = fuentes[0].read_text(encoding="utf-8") if fuentes else ""
+    if len(fuentes) == 2:
+        versionadas = _lineas(fuentes[1].read_text(encoding="utf-8"))
+        nuevas = _nuevas(_lineas(previo), versionadas)
+        previo += "".join(f"\n- {l}" for l in nuevas)
+    return previo
 
 
 def leer(lab: Path, agente: str) -> list[str]:
-    ruta = _archivo(lab, agente)
-    if not ruta.is_file():
-        return []
-    return [l[2:].strip() for l in ruta.read_text(encoding="utf-8").splitlines() if l.startswith("- ")]
+    return _lineas(_contenido(lab, agente))
+
+
+def _serializar(funcion):
+    """Usa un bloqueo SQLite por agente, independiente del Markdown que se reemplaza."""
+    @wraps(funcion)
+    def ejecutar(lab, agente, *args, **kwargs):
+        carpeta(lab).mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(carpeta(lab) / f"{agente}.lock", timeout=30)) as con:
+            con.execute("BEGIN IMMEDIATE")
+            return funcion(lab, agente, *args, **kwargs)
+    return ejecutar
 
 
 def tope(cfg: dict | None) -> int:
@@ -39,7 +77,7 @@ def tope(cfg: dict | None) -> int:
 
 
 def inyectar(lecciones: list[str], max_inyectadas: int) -> str:
-    generales = [l for l in lecciones if not _RUTA.match(l)]
+    generales = _generales(lecciones)
     return "".join(f"- {l}\n" for l in generales[-max_inyectadas:]) if max_inyectadas else ""
 
 
@@ -55,6 +93,7 @@ def _guardar(ruta: Path, texto: str) -> None:
             copia.unlink(missing_ok=True)
 
 
+@_serializar
 def generar_skill(lab: Path, agente: str, max_inyectadas: int) -> Path:
     ruta = lab / ".opencode" / "skills" / f"equipo-lecciones-{agente}" / "SKILL.md"
     _guardar(ruta, f"---\nname: equipo-lecciones-{agente}\n"
@@ -63,14 +102,14 @@ def generar_skill(lab: Path, agente: str, max_inyectadas: int) -> Path:
     return ruta
 
 
+@_serializar
 def promover(lab: Path, agente: str, texto: str, issue: int | None = None) -> bool:
     texto = " ".join(texto.split())
     if not texto or _RUTA.match(texto):
         raise ValueError("Escribe una regla general sin un prefijo de ruta.")
-    if texto in [_ORIGEN.sub("", l) for l in leer(lab, agente)]:
+    previo = _contenido(lab, agente) or f"# Lecciones del agente {agente}\n"
+    if any(texto == _ORIGEN.sub("", l) for l in _lineas(previo)):
         return False
-    origen = _archivo(lab, agente)
-    previo = origen.read_text(encoding="utf-8") if origen.is_file() else f"# Lecciones del agente {agente}\n"
     linea = f"- {texto}" + (f" (aprendida en #{issue})" if issue else "")
     _guardar(carpeta(lab) / f"{agente}.md", previo.rstrip() + "\n\n" + linea + "\n")
     return True
@@ -101,6 +140,7 @@ def candidatas(lab: Path, agente: str) -> list[tuple[str, int, str]]:
             GROUP BY clave ORDER BY 2 DESC, 1""", (agente,)).fetchall()
 
 
+@_serializar
 def limpiar(lab: Path, agente: str, repo: str = "", git: tuple[str, ...] = ("git",)) -> tuple[list[Path], int]:
     """Migra al estado local y repone la copia versionada desde el índice."""
     legado = lab / "lecciones" / f"{agente}.md"
@@ -142,10 +182,12 @@ def diagnostico(lab: Path, cfg: dict | None) -> None:
     maximo = tope(cfg)
     print(f"\nLecciones (tope de {maximo} por prompt)")
     for agente in sorted(agentes):
-        todas = leer(lab, agente)
+        todas = _generales(leer(lab, agente))
+        fuentes = ", ".join(str(p.relative_to(lab)) for p in _fuentes(lab, agente))
         bloque = inyectar(todas, maximo)
         aviso = " — supera el tope" if len(todas) > maximo else ""
-        print(f"  {agente}: {len(todas)} lecciones, {len(bloque.encode('utf-8')) / 1024:.2f} KiB inyectados{aviso}")
+        print(f"  {agente}: {len(todas)} lecciones, {len(bloque.encode('utf-8')) / 1024:.2f} KiB inyectados{aviso}"
+              f" ({fuentes or 'sin archivo'})")
 
 
 def comando(lab: Path, args, cfg: dict | None) -> None:
