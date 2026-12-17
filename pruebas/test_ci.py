@@ -1,8 +1,10 @@
 """Pruebas de iateam/ci.py (#259)."""
 import json
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
+import coordinador as C
 from iateam import ci as CI, niveles as NV
 
 
@@ -105,6 +107,79 @@ class TestEstadoRollup(unittest.TestCase):
     def test_sin_ci_no_es_verde(self):  # misma regla que tablero_lib: sin_ci/ambiguo nunca verde
         self.assertEqual(NV.estado_ci(NV.checks_vigentes([], set()), set()), "pendiente")
         self.assertEqual(NV.estado_ci({}, self.REQ), "pendiente")
+
+
+class TestEsperarCi(unittest.TestCase):
+    def setUp(self):
+        self.p = Mock(repo="o/r", cfg={"ci": {"checks": ["ensayos", "unitarias"], "timeout_s": -1}})
+        self.p.log_ci.return_value = "fallo"
+        self.runs = {"100": {"status": "completed", "conclusion": "cancelled", "head_sha": "abc"},
+                     "101": {"status": "completed", "conclusion": "success", "head_sha": "abc"}}
+        self.checks = [ejec(100, "FAILURE"), ejec(101, "SUCCESS"), ejec(101, "SUCCESS", nombre="unitarias")]
+        self.p.gh.run.side_effect = self.gh
+        for nombre in ("log", "progreso_actividad", "obtener", "actualizar"):
+            parche = patch.object(C, nombre, return_value={"tiempos": "{}"})
+            setattr(self, nombre, parche.start())
+            self.addCleanup(parche.stop)
+
+    def gh(self, comando, ruta, *args):
+        if comando == "pr":
+            return json.dumps({"headRefOid": "abc", "statusCheckRollup": self.checks})
+        if "/pulls/" in ruta:
+            return "{}"
+        return json.dumps(self.runs[ruta.split("/")[-1]])
+
+    def esperar(self):
+        C.Procesador.esperar_ci(self.p, None, 1, 2, "abc")
+
+    def comprobar_espera(self):
+        with self.assertRaisesRegex(C.Bloqueo, "no terminó a tiempo") as error:
+            self.esperar()
+        self.assertNotIn("Reintentar con el agente", error.exception.recuperacion)
+        self.actualizar.assert_not_called()
+
+    def test_cancelada_y_verde(self):
+        self.esperar()
+        self.assertIn("verde", json.loads(self.actualizar.call_args.kwargs["tiempos"])["pruebas"])
+        self.assertEqual(self.p.gh.run.call_count, 4)
+
+    def test_reemplazo_pendiente(self):
+        self.checks[1] = ejec(101, "", "IN_PROGRESS")
+        self.runs["101"].update(status="in_progress", conclusion=None)
+        self.comprobar_espera()
+
+    def test_unitarias_rojo(self):
+        self.checks[2]["conclusion"] = "FAILURE"
+        self.runs["101"]["conclusion"] = "failure"
+        with self.assertRaisesRegex(C.Bloqueo, "CI en rojo.*unitarias.*runs/101"):
+            self.esperar()
+
+    def test_otro_sha(self):
+        self.runs["101"]["head_sha"] = "def"
+        for valor in ("SUCCESS", "FAILURE"):
+            self.checks[2]["conclusion"] = valor
+            self.comprobar_espera()
+
+    def test_empate_y_sin_ci(self):
+        self.checks.append(ejec(101, "FAILURE"))
+        self.comprobar_espera()
+        self.checks.clear()
+        self.comprobar_espera()
+
+    def test_reconsulta_tras_fallo_y_reutiliza_cancelada(self):
+        cache = {}
+        datos = self.runs.pop("101")
+        args = self.p.gh, self.p.repo, self.checks, "abc", {"ensayos", "unitarias"}, cache
+        self.assertEqual(CI.estado_ci(*args)["estado"], "ambiguo")
+        self.runs["101"] = datos
+        self.assertEqual(CI.estado_ci(*args)["estado"], "verde")
+        self.assertEqual(self.p.gh.run.call_count, 3)
+
+    def test_fallo_api(self):
+        del self.runs["101"]
+        self.comprobar_espera()
+        self.p.gh.run.side_effect = RuntimeError("red")
+        self.comprobar_espera()
 
 
 class TestWorkflow(unittest.TestCase):
