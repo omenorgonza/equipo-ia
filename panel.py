@@ -797,9 +797,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 pass
         its = t.items() if its is None else its
         try:
-            escribir = parado and T.CAMPO_SIGUIENTE in t.campos
-            rec = t.siguiente(repos, escribir=escribir, items=its, solapes=T.respetar_solapes(cfg),
-                              requeridos_por_repo=T.checks_por_repo(cfg))
+            rec = t.siguiente(repos, escribir=parado and T.CAMPO_SIGUIENTE in t.campos, items=its,
+                              solapes=T.respetar_solapes(cfg), requeridos_por_repo=T.checks_por_repo(cfg))
         except Exception as e:  # noqa: BLE001 — sin recomendación, el resto del panel sigue
             rec = {"error": str(e)[:300]}
         try:
