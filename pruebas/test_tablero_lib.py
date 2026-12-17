@@ -92,6 +92,11 @@ class EstadoCI(unittest.TestCase):
                               sha_de=lambda c: "abc123" if "/runs/100/" in c["detailsUrl"] else "otro")
         self.assertEqual(por_api["estado"], "verde")
 
+    def test_sha_desconocido_no_es_verde(self):
+        r = self.estado([chk(100, sha=None)], sha_de=lambda c: None)
+        self.assertEqual((r["estado"], r["motivo"]), ("ambiguo", "SHA desconocido en ensayos"))
+        self.assertEqual(self.estado([chk(100), chk(101, sha=None)])["estado"], "verde")  # decide el del SHA actual
+
     def test_sin_ci_y_ambiguo_no_son_verde(self):
         self.assertEqual(self.estado([])["estado"], "sin_ci")
         self.assertEqual(self.estado(None)["estado"], "sin_ci")

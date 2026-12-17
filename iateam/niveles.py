@@ -77,7 +77,8 @@ def checks_vigentes(rollup: list | None, requeridos, cancelada=lambda c: False, 
 
 
 def estado_ci(checks: dict, requeridos) -> str:
-    """«pendiente» (falta algún requerido, sigue en curso o es ambiguo), «verde» o «rojo»."""
-    if not set(requeridos) <= set(checks) or not all(t for t, _, _ in checks.values()):
-        return "pendiente"
-    return "verde" if all(e in VERDES for _, e, _ in checks.values()) else "rojo"
+    """«verde» o «rojo» según tablero_lib.estado_ci; lo demás (en curso, sin_ci, ambiguo) es «pendiente»."""
+    rollup = [{"name": n, "status": "COMPLETED" if t else "IN_PROGRESS", "conclusion": e, "detailsUrl": u}
+              for n, (t, e, u) in checks.items()]
+    estado = T.estado_ci(rollup, requeridos=set(requeridos))["estado"]
+    return estado if estado in ("verde", "rojo") else "pendiente"

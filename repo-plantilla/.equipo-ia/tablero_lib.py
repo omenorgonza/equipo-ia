@@ -470,20 +470,20 @@ def _resultado(c: dict) -> tuple:
 
 
 def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, requeridos=None) -> dict:
-    """statusCheckRollup → {estado: verde|rojo|pendiente|sin_ci|ambiguo, motivo, ejecucion, checks}.
-    Por nombre cuenta solo el check vigente: del SHA `sha`, de la ejecución más nueva y no cancelada."""
+    """Rollup → {estado: verde|rojo|pendiente|sin_ci|ambiguo, motivo, ejecucion, checks} con los checks vigentes."""
     if not rollup or not isinstance(rollup, list) or not all(isinstance(c, dict) and (c.get("name") or c.get("context"))
                                                               for c in rollup):  # sin checks o ilegibles
         return {"estado": "ambiguo" if rollup else "sin_ci", "motivo": "checks ilegibles" if rollup else
                 "la PR no tiene checks", "ejecucion": None, "checks": {}}
-    sha_de = sha_de or (lambda c: c.get("headSha") or c.get("sha"))
-    elegidos, empates, cancelados = {}, set(), set()
+    elegidos, empates, cancelados, sin_sha = {}, set(), set(), set()
     for c in rollup:
         nombre = c.get("name") or c.get("context")
-        s = sha_de(c) if sha else None
+        s = (sha_de(c) if sha_de else c.get("headSha") or c.get("sha")) if sha else None
         if requeridos is not None and nombre not in requeridos or s and not (s.startswith(sha) or sha.startswith(s)):
             continue
-        if _resultado(c)[1] == "CANCELLED" or (cancelada and cancelada(c)):
+        if sha and not s:  # SHA desconocido: no puede contar como del commit actual
+            sin_sha.add(nombre)
+        elif _resultado(c)[1] == "CANCELLED" or (cancelada and cancelada(c)):
             cancelados.add(nombre)
         elif nombre not in elegidos or _orden_check(c) > _orden_check(elegidos[nombre]):
             elegidos[nombre] = c
@@ -497,8 +497,9 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     ref = elegidos.get((rojos or [None])[0]) or max(elegidos.values(), key=_orden_check, default=None)
     m = _RE_RUN.match(_resultado(ref)[2]) if ref else None
     ejecucion = {"id": int(m.group(2)), "url": m.group(1)} if m else ref and {"id": None, "url": _resultado(ref)[2]}
-    if empates:
-        estado, motivo = "ambiguo", f"resultados contradictorios en {', '.join(sorted(empates))}"
+    if (sin_sha := sin_sha - set(checks)) or empates:
+        estado, motivo = "ambiguo", "; ".join(f"{k} {', '.join(sorted(v))}" for k, v in (
+            ("resultados contradictorios en", empates), ("SHA desconocido en", sin_sha)) if v)
     elif curso or faltan:
         estado, motivo = "pendiente", "; ".join(x for x in (curso and f"en curso: {', '.join(curso)}",
                                                             faltan and f"sin resultado aún: {', '.join(faltan)}",

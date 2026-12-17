@@ -93,6 +93,10 @@ class TestEstadoRollup(unittest.TestCase):
         rollup = [ejec(101, "SUCCESS"), ejec(101, "FAILURE"), ejec(101, "SUCCESS", nombre="unitarias")]
         self.assertEqual(self.estado(rollup), "pendiente")
 
+    def test_sin_ci_no_es_verde(self):  # misma regla que tablero_lib: sin_ci/ambiguo nunca verde
+        self.assertEqual(NV.estado_ci(NV.checks_vigentes([], set()), set()), "pendiente")
+        self.assertEqual(NV.estado_ci({}, self.REQ), "pendiente")
+
 
 class TestWorkflow(unittest.TestCase):
     def test_ensayos_con_not_cancelled_y_falla_si_falla_un_grupo(self):
