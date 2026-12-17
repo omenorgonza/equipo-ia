@@ -1,20 +1,4 @@
-"""Diagnósticos del equipo (#58): avisa solo cuando una tarea tiene problemas, con la causa en lenguaje claro y un
-árbol de soluciones con la opción recomendada (⭐). Los comentarios mencionan al dueño y no se repiten mientras la
-causa no cambie (huella). Arreglos solos (coordinador.py, `Procesador.arreglos_automaticos` y la subida de la rama):
-conflictos (merge limpio con la base, sin el agente), index-lock (un `index.lock` viejo sin git en su worktree se
-retira), push (la rama ya está en GitHub pese a «fatal error in commit_refs») y cuota (se reanuda al renovarse).
-
-Móvil (#59): `/opcion N` o `/agente X` en la issue; el coordinador lo aplica en el ciclo siguiente (`ordenes_movil`).
-Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor solo local (`diagnosticos.traductor`) o usa la
-plantilla; `registrar_intento`/`aplicar_intento` guardan la firma del fallo en estado/intentos.json y ponen «2.º
-intento · mismo fallo». `preparar_aviso` hace ambas y `guardar_opciones` la llama al pausar (`_bloquear`). Todo pasa
-por `filtrar_secretos`.
-
-Avisos del equipo en estado/avisos.json (los lee el panel): codigo-sin-cargar (falta `git pull` o reiniciar),
-bloqueo-mutuo (cola 🟡 tras una pausa; primero la raíz) y equipo-parado (To Do sin nadie que lo recoja).
-
-Solo biblioteca estándar. No importa coordinador.py (lo importa él).
-"""
+"""Diagnósticos, opciones de recuperación y avisos del equipo para el panel y GitHub."""
 from __future__ import annotations
 
 import hashlib
@@ -113,6 +97,8 @@ PLANTILLAS_AVISO = {
                      "La espera no borra trabajo."),
     "pruebas": ("Una comprobación de la tarea falló en el equipo que hizo los cambios.",
                 "El fallo de la comprobación no borra los cambios."),
+    "motor-local": ("Ollama no responde o no ha podido cargar el modelo.",
+                    "Los cambios guardados siguen en el equipo."),
     "desborde": ("El asistente se quedó sin espacio: los archivos que leyó y su respuesta no le cabían en la "
                  "memoria y se cortó antes de terminar.",
                  "Lo ya guardado sigue ahí. Lo que el asistente estaba escribiendo al cortarse se ha descartado."),
@@ -195,6 +181,8 @@ def _clasificar_causa(c: str) -> str:
         return "dependencias"
     if c.startswith("Pruebas fallidas"):
         return "pruebas"
+    if c.startswith(("Motor local no disponible", "Ollama no disponible", "Ollama dejó de responder")):
+        return "motor-local"
     if c.startswith("Agente desbordado") or (c.startswith("Planificación") and "Agente desbordado" in c):
         return "desborde"
     # Sin prefijo conocido (p. ej. «Error inesperado: git add -A falló: … index.lock …»): lo que cite la causa
@@ -517,6 +505,15 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "Tiempo para revisar cómo se ejecutan.",
                        "Las pruebas pueden seguir fallando si el problema está en el cambio.")),
         ]
+    elif caso == "motor-local":
+        explicacion = "Comprueba que Ollama está en marcha y que hay memoria suficiente para el modelo."
+        opciones = [
+            _op("Cambiar de agente", f"Elige otro agente y reanuda la tarea {n}.", True,
+                "Si no hay otro agente, pasa a B", AGENTE,
+                aviso=("Elige otro asistente.", "Usará parte de su cuota.", "Empezará desde cero.")),
+            _op("Reanudar", f"Arranca Ollama, libera memoria y ejecuta `reanudar {n}`.", accion=_reanudar(),
+                aviso=("Comprueba el motor local y reanuda.", "Tiempo de preparación.", "Puede volver a fallar.")),
+        ]
     elif caso == "desborde":
         # #187: contexto lleno (olvida la tarea) o respuesta cortada por el límite de salida. Con escalar_fallos el
         # coordinador ya la pasa solo al siguiente agente; si llega aquí es que no quedaba nadie más en la cadena.
@@ -573,6 +570,7 @@ def recomendacion_pausa(caso: str, reintentar: bool) -> tuple[str, str]:
 
 
 TITULOS = {
+    "motor-local": "Motor local no disponible",
     "ci-rojo": "CI en rojo", "conflictos": "Conflictos con la rama base", "rondas-agotadas": "Rondas de revisión agotadas",
     "index-lock": "index.lock olvidado", "push": "Error al subir la rama", "cuota": "Cuota agotada",
     "red": "Error de red", "dependencias": "Dependencias pendientes", "pruebas": "Pruebas fallidas",

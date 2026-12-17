@@ -172,7 +172,7 @@ equipo no se para a la primera ni hace falta tocar etiquetas, worktrees ni el re
 
 Cuenta como culpa del agente: terminar con código ≠ 0 o por tiempo máximo, no modificar nada, el diff fuera de
 «Archivos permitidos» y las pruebas de la issue en rojo. **No** se reintenta ni se escala (Bloqueo como hasta ahora):
-cuota agotada, Ollama caído, ejecutable no encontrado, permisos, red, pruebas que no llegan a ejecutarse (código
+cuota agotada, ejecutable no encontrado, permisos, red, pruebas que no llegan a ejecutarse (código
 126/127, tiempo de pruebas agotado o clave no declarada) o fallos de la revisión entre agentes (que tiene
 su propio escalado). Un agente **desbordado** (contexto lleno o salida cortada) no repite: escala al primer fallo
 ([Qué tareas dar a los agentes locales](#qué-tareas-dar-a-los-agentes-locales)). Cada fallo del junior anota una
@@ -260,6 +260,17 @@ Para que el trabajo de Claude lo mire otro modelo (y repartir la cuota), en `rev
   con Claude. `reanudar N` cuando se renueve.
 
 ### Añadir un segundo agente local
+
+Si Ollama no responde en HTTP local por el puerto 11434, el coordinador intenta arrancar
+`ollama serve` una vez por invocación. Si sigue apagado o el modelo falla al cargar por CUDA o memoria,
+con `escalar_fallos` activo la tarea pasa directamente al siguiente agente disponible. El comentario
+indica el motivo. Si no queda otro agente, se pausa con el diagnóstico **Motor local no disponible**.
+
+Desde WSL se arranca `ollama.exe` de Windows y se consulta la RAM de Windows con `powershell.exe`.
+Si el ejecutable de Ollama no está en el PATH, PowerShell busca la instalación en `%LOCALAPPDATA%\Programs\Ollama`.
+
+En Windows, WSL y Linux puedes fijar `"ram_minima_gb": 21` en el agente para saltarlo si hay menos de
+21 GiB disponibles antes de arrancar. Con cero, sin dato de memoria o con un servidor remoto se omite la comprobación.
 
 Para tareas medianas sin coste, un modelo de Ollama más grande (por ejemplo `gpt-oss:20b` con 32k de contexto):
 

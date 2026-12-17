@@ -384,6 +384,35 @@ assert any("pasa a `local-plus`" in c and "Agente desbordado" in c for c in issu
 assert any("pasa a `claude`" in c and "Agente desbordado" in c for c in issue["comments"]), issue["comments"]
 assert not any("terminó sin modificar archivos" in c for c in issue["comments"]), issue["comments"]
 PY
+# #351: puerto sin servidor y OpenCode que falla al cargar el modelo.
+cp proyectos/demo/config.json "$S.motor-351.json"
+for caso in apagado memoria; do
+  cp "$S.motor-351.json" proyectos/demo/config.json
+  python3 - "$caso" <<'PY351'
+import json, sys
+ruta = "proyectos/demo/config.json"
+c = json.load(open(ruta))
+if sys.argv[1] == "apagado":
+    c["ollama_url"] = "http://127.0.0.1:1"
+else:
+    c["agentes"]["local-plus"]["bin"] = ["python3", "-c", "import sys; sys.exit('CUDA error: out of memory')"]
+json.dump(c, open(ruta, "w"))
+PY351
+  N=$(nueva_motor "motor-$caso" local-plus "")
+  python3 equipo.py demo una-vez > "$S.motor-$caso.log" 2>&1 || true
+  export LOGU="$S.motor-$caso.log"
+  CASO="$caso" comprobar_rev "$N" "#351: $caso → claude sin pausa" <<'PY351' || cat "$S.motor-$caso.log"
+from revlib import *
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"] and logs_agente("claude") == 1, issue
+motivo = "Ollama no responde" if os.environ["CASO"] == "apagado" else "CUDA error"
+assert logs_agente("local-plus") == 1
+assert any("pasa a `claude`" in c and "Motor local no disponible" in c and motivo in c
+           for c in issue["comments"]), issue["comments"]
+PY351
+done
+cp "$S.motor-351.json" proyectos/demo/config.json
+
 # Deja un archivo permitido a medias, se corta y sale con código 0: lo que dejó no se entrega; escala a claude
 N=$(nueva_motor motor-desbordep local-plus "[FALLO:desbordeparcial]")
 python3 equipo.py demo una-vez > "$S.motor-desbordep.log" 2>&1 || true
