@@ -95,7 +95,9 @@ class EstadoCI(unittest.TestCase):
     def test_sha_desconocido_no_es_verde(self):
         r = self.estado([chk(100, sha=None)], sha_de=lambda c: None)
         self.assertEqual((r["estado"], r["motivo"]), ("ambiguo", "SHA desconocido en ensayos"))
-        self.assertEqual(self.estado([chk(100), chk(101, sha=None)])["estado"], "verde")  # decide el del SHA actual
+        self.assertEqual(self.estado([chk(101), chk(100, sha=None)])["estado"], "verde")  # el desconocido es anterior
+        nuevo = self.estado([chk(100), chk(101, "FAILURE", sha=None)])  # el más nuevo podría ser el vigente
+        self.assertEqual((nuevo["estado"], nuevo["motivo"]), ("ambiguo", "SHA desconocido en ensayos"))
 
     def test_sin_ci_y_ambiguo_no_son_verde(self):
         self.assertEqual(self.estado([])["estado"], "sin_ci")

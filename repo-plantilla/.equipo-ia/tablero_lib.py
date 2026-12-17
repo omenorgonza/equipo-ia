@@ -475,14 +475,14 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
                                                               for c in rollup):  # sin checks o ilegibles
         return {"estado": "ambiguo" if rollup else "sin_ci", "motivo": "checks ilegibles" if rollup else
                 "la PR no tiene checks", "ejecucion": None, "checks": {}}
-    elegidos, empates, cancelados, sin_sha = {}, set(), set(), set()
+    elegidos, empates, cancelados, sin_sha = {}, set(), set(), {}
     for c in rollup:
         nombre = c.get("name") or c.get("context")
         s = (sha_de(c) if sha_de else c.get("headSha") or c.get("sha")) if sha else None
         if requeridos is not None and nombre not in requeridos or s and not (s.startswith(sha) or sha.startswith(s)):
             continue
-        if sha and not s:  # SHA desconocido: no puede contar como del commit actual
-            sin_sha.add(nombre)
+        if sha and not s:  # SHA desconocido: guarda su ejecución más nueva por nombre
+            sin_sha[nombre] = max(sin_sha.get(nombre, (0, "")), _orden_check(c))
         elif _resultado(c)[1] == "CANCELLED" or (cancelada and cancelada(c)):
             cancelados.add(nombre)
         elif nombre not in elegidos or _orden_check(c) > _orden_check(elegidos[nombre]):
@@ -497,7 +497,9 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     ref = elegidos.get((rojos or [None])[0]) or max(elegidos.values(), key=_orden_check, default=None)
     m = _RE_RUN.match(_resultado(ref)[2]) if ref else None
     ejecucion = {"id": int(m.group(2)), "url": m.group(1)} if m else ref and {"id": None, "url": _resultado(ref)[2]}
-    if (sin_sha := sin_sha - set(checks)) or empates:
+    # Ambiguo si la ejecución de SHA desconocido no es más antigua que la vigente: podría serlo ella.
+    sin_sha = {n for n, o in sin_sha.items() if n not in checks or o >= _orden_check(elegidos[n])}
+    if sin_sha or empates:
         estado, motivo = "ambiguo", "; ".join(f"{k} {', '.join(sorted(v))}" for k, v in (
             ("resultados contradictorios en", empates), ("SHA desconocido en", sin_sha)) if v)
     elif curso or faltan:
