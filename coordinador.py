@@ -5602,20 +5602,19 @@ class Procesador:
         aceptados = {head}
         avisado = ""
         consultas = 0
+        terminadas = {}
         log(f"#{numero}: esperando la CI ({', '.join(sorted(requeridos))}) en la PR #{pr}")
         while True:
-            datos = json.loads(self.gh.run("pr", "view", str(pr), "--repo", self.repo,
-                                           "--json", "headRefOid,statusCheckRollup"))
+            datos, rest = CI.leer_pr(self.gh, self.repo, pr)
             remoto = datos.get("headRefOid") or ""
             if wt is not None and rama:
                 valido = self._head_de_la_pr(wt, rama, head, remoto, aceptados)
             else:
                 valido = remoto == head
-            rest = json.loads(self.gh.run("api", f"repos/{self.repo}/pulls/{pr}") or "{}")
             base_pr = ((rest.get("base") or {}).get("ref")) or base or "la rama base"
             sha_rest = (rest.get("head") or {}).get("sha")
-            if valido and sha_rest in (None, remoto) and \
-                    (rest.get("mergeable") is False or rest.get("mergeable_state") == "dirty"):
+            valido = valido and sha_rest in (None, remoto)
+            if valido and (rest.get("mergeable") is False or rest.get("mergeable_state") == "dirty"):
                 archivos = self.conflictos_con_base(wt, base_pr, remoto) if wt else []
                 tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
                 tiempos["conflicto"] = {"base": base_pr, "archivos": archivos, "pr": pr}
@@ -5625,35 +5624,33 @@ class Procesador:
                               "GitHub no lanza la CI mientras haya conflictos. «Reintentar con el agente» en el panel "
                               f"o `reanudar {numero} --desde agente`: el agente parte de {base_pr} actualizada y "
                               "recibe los archivos en conflicto.")
-            checks = {}
             if valido and remoto != head and avisado != remoto:
                 avisado = remoto
                 log(f"#{numero}: la rama de la PR tiene commits nuevos ({remoto[:10]}); cuenta la CI de ese commit")
-            if valido:  # #259: de cada check, solo la ejecución más nueva no cancelada
-                checks = NV.checks_vigentes(datos.get("statusCheckRollup"), requeridos,
-                                            lambda c: CI.de_ejecucion_cancelada(self.gh, self.repo, c))
+            rollup = datos.get("statusCheckRollup") if valido and remoto else None
+            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, terminadas, sha_rest)
             consultas += 1
-            progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · "
-                               + (", ".join(f"{n}={v[1] or 'en curso'}" for n, v in sorted(checks.items()))
-                                  or "checks aún sin resultados"))
-            if NV.estado_ci(checks, requeridos) != "pendiente":
-                rojos = {n: v for n, v in checks.items() if v[1] not in NV.VERDES}
-                if not rojos:  # sigue en borrador hasta que la revisión entre agentes la apruebe
-                    tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
-                    tiempos.pop("ci_fallo", None)
-                    tiempos.pop("conflicto", None)
-                    tiempos["pruebas"] = f"CI del proyecto en verde: {', '.join(sorted(requeridos))} sobre `{remoto[:10]}`"
-                    actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
-                    if wt is not None and rama and remoto != head:  # deja el worktree igual que la PR
-                        self.git.run("pull", "--ff-only", "origin", rama, cwd=wt, comprobar=False)
-                    log(f"#{numero}: CI en verde")
-                    return
+            progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · {resultado['motivo']}")
+            if resultado["estado"] == "verde":
+                tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
+                tiempos.pop("ci_fallo", None)
+                tiempos.pop("conflicto", None)
+                tiempos["pruebas"] = f"CI del proyecto en verde: {', '.join(sorted(requeridos))} sobre `{remoto[:10]}`"
+                actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
+                if wt is not None and rama and remoto != head:  # deja el worktree igual que la PR
+                    self.git.run("pull", "--ff-only", "origin", rama, cwd=wt, comprobar=False)
+                log(f"#{numero}: CI en verde")
+                return
+            if resultado["estado"] == "rojo":
+                rojos = {n: v for n, v in resultado["checks"].items() if v[1] not in NV.VERDES}
+                ejecucion = resultado["ejecucion"] or {}
+                enlace = ejecucion.get("url") or ejecucion.get("id") or "sin enlace"
                 extracto = self.log_ci(rojos)
                 tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
                 tiempos["ci_fallo"] = extracto
                 actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
                 logp = self._log_archivo(numero, "ci", extracto)
-                raise Bloqueo(f"CI en rojo: {', '.join(f'{n}={v[1]}' for n, v in rojos.items())} (PR #{pr})",
+                raise Bloqueo(f"CI {resultado['motivo']} (PR #{pr}, ejecución {enlace})",
                               "Para que el agente lo corrija con el log del CI: «Reintentar con el agente» en el panel "
                               f"o `reanudar {numero} --desde agente`.", f"Log: {logp}")
             if time.time() > limite:
