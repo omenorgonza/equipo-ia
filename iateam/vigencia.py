@@ -15,24 +15,10 @@ _proxima_revision = {}
 
 def limpiar_pausas(estado, numeros) -> None:
     """Quita la pausa y las opciones sin perder los comentarios atendidos."""
-    ruta = estado / D.MOVIL
-    claves = {f"issue-{n}" for n in numeros}
-    if not claves:
-        return
-    with D._lock:
-        datos = D._leer(ruta)
-        cambio = False
-        for campo in ("pausas", "opciones"):
-            entradas = datos.get(campo)
-            if isinstance(entradas, dict):
-                for clave in claves & entradas.keys():
-                    del entradas[clave]
-                    cambio = True
-        if cambio:
-            try:
-                D._escribir(ruta, datos)
-            except OSError as e:
-                log(f"No pude limpiar las pausas de las tareas terminadas ({str(e)[:160]})")
+    try:
+        D.olvidar_pausas(estado, numeros)
+    except OSError as e:
+        log(f"No pude limpiar las pausas de las tareas terminadas ({str(e)[:160]})")
 
 
 def _pasar_a_done(t, it, T) -> None:

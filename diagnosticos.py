@@ -1076,6 +1076,25 @@ def leer_pausa(estado: Path, numero: int) -> dict:
     return p if isinstance(p, dict) else {}
 
 
+def olvidar_pausas(estado: Path, numeros) -> None:
+    """Borra las pausas y opciones indicadas y conserva los comentarios atendidos y el cursor."""
+    ruta = estado / MOVIL
+    claves = {f"issue-{n}" for n in numeros}
+    if not claves:
+        return
+    with _lock:
+        datos = _leer(ruta)
+        cambio = False
+        for campo in ("pausas", "opciones"):
+            entradas = datos.get(campo)
+            if isinstance(entradas, dict):
+                for clave in claves & entradas.keys():
+                    del entradas[clave]
+                    cambio = True
+        if cambio:
+            _escribir(ruta, datos)
+
+
 def cursor_movil(estado: Path, repo: str) -> dict:
     """Hasta dónde se han mirado los comentarios del repo: {"desde": fecha ISO de GitHub, "vistos": ids con esa
     fecha, "por_revisar": issues pendientes de leer}. Vacío la primera vez."""

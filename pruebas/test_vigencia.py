@@ -43,6 +43,23 @@ class ReconciliarTablero(unittest.TestCase):
                          [(f"item-{n}", C.T.DONE) for n in (1, 2, 3, 6)])
         self.tablero.poner_texto.assert_not_called()
 
+    def test_limpiar_pausas_conserva_atendidos_y_cursor(self):
+        D.guardar_cursor_movil(self.estado, self.proc.repo, "2026-01-01T00:00:00Z", [12], [1])
+        cursor = D.cursor_movil(self.estado, self.proc.repo)
+        D.anotar_atendidos(self.estado, 1, [12])
+        with patch.object(D, "preparar_aviso"):
+            for n in (1, 2):
+                D.marcar_pausa(self.estado, n, corte=12)
+                D.guardar_opciones(self.estado, n, {"opciones": [{"titulo": "Reintentar"}]})
+
+        V.limpiar_pausas(self.estado, [1, 2])
+
+        for n in (1, 2):
+            self.assertEqual(D.leer_pausa(self.estado, n), {})
+            self.assertIsNone(D.leer_opciones(self.estado, n))
+        self.assertEqual(D.comentarios_atendidos(self.estado, 1), {"12"})
+        self.assertEqual(D.cursor_movil(self.estado, self.proc.repo), cursor)
+
     def test_integrada_limpia_pausa_y_opciones_y_sale_de_atencion_del_panel(self):
         it = self.tarjeta(1, C.T.REVIEW, abierta=True, bloqueo="CI en rojo")
         self.con.execute("INSERT INTO tareas VALUES (?, 1, 'bloqueada', 123, 'CI en rojo', 'reintentar', NULL)",
