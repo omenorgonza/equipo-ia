@@ -462,7 +462,7 @@ def _orden_check(c: dict) -> tuple:
 def _comparar(a: dict, b: dict):
     """1 si a es más nuevo, -1 si más viejo, 0 si igual; None si no hay datos para ordenarlos."""
     (ia, fa, _), (ib, fb, _) = _orden_check(a), _orden_check(b)
-    x, y = ((ia, fa), (ib, fb)) if ia and ib else (fa, fb) if fa and fb else (None, None)
+    x, y = (ia, ib) if ia and ib and ia != ib else (fa, fb) if fa and fb else (None, None)  # a igual id, fechas
     return None if x is None else (x > y) - (x < y)
 
 

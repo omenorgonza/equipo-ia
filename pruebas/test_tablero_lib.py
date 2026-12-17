@@ -108,6 +108,8 @@ class EstadoCI(unittest.TestCase):
         r = self.estado([chk(100), sin_datos])
         self.assertEqual((r["estado"], r["motivo"]), ("ambiguo", "resultados contradictorios en ensayos"))
         self.assertEqual(self.estado([chk(100), dict(sin_datos, conclusion="SUCCESS")])["estado"], "verde")
+        sin_fecha = dict(chk(100, "", status="IN_PROGRESS"), startedAt=None)  # misma ejecución, intento sin fecha
+        self.assertEqual(self.estado([chk(100), sin_fecha])["estado"], "ambiguo")
 
     def test_sin_ci_y_ambiguo_no_son_verde(self):
         self.assertEqual(self.estado([])["estado"], "sin_ci")
