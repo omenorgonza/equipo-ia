@@ -169,7 +169,7 @@ assert op[0]["recomendada"] and op[0]["titulo"] == "Primero, desbloquea #10 (tar
 assert D.bloqueos_mutuos({"5": {"tras": 6}, "6": {"tras": 5}}, {}) == []  # cola circular sin pausas: sin aviso
 PY
 
-python3 - <<'PY' && ok "aviso sencillo para los once diagnósticos" || mal "aviso sencillo"
+python3 - <<'PY' && ok "aviso sencillo para todos los diagnósticos" || mal "aviso sencillo"
 import re
 import diagnosticos as D
 
@@ -184,6 +184,7 @@ casos = {
     "dependencias": "Dependencias pendientes",
     "pruebas": "Pruebas fallidas",
     "desborde": "Agente desbordado (contexto o salida): Response still truncated",  # #187
+    "motor-local": "Motor local no disponible: Ollama no responde",
     "otro": "Fallo imprevisto",
 }
 assert set(casos) == set(D.PLANTILLAS_AVISO), set(casos) ^ set(D.PLANTILLAS_AVISO)

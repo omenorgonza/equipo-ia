@@ -63,11 +63,12 @@ N=$(nueva_fallo fallo-ollama local ok)
 python3 equipo.py demo una-vez > "$S.fallo-ollama.log" 2>&1 || true
 export LOGU="$S.fallo-ollama.log"
 config_demo restaurar
-comprobar_rev "$N" "Ollama caído: Bloqueo como hoy, sin reintento ni escalado" <<'PY' || cat "$S.fallo-ollama.log"
+comprobar_rev "$N" "Ollama caído: pasa directamente al senior y termina sin pausa" <<'PY' || cat "$S.fallo-ollama.log"
 from revlib import *
-b = campos.get("Bloqueo") or ""
-assert campos["Estado"] == "To Do" and "Ollama no disponible" in b and "intento(s)" not in b, campos
-assert issue["labels"] == ["agent:local"] and logs_agente("claude") == 0, issue["labels"]
+assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
+assert issue["labels"] == ["agent:claude"], issue["labels"]
+assert (logs_agente("local"), logs_agente("claude")) == (1, 1)
+assert any("pasa a `claude`" in c and "Ollama no responde" in c for c in issue["comments"]), issue["comments"]
 PY
 
 N=$(nueva_fallo fallo-todos local todos)

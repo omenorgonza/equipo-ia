@@ -400,11 +400,15 @@ json.dump(c, open(ruta, "w"))
 PY351
   N=$(nueva_motor "motor-$caso" local-plus "")
   python3 equipo.py demo una-vez > "$S.motor-$caso.log" 2>&1 || true
-  comprobar_rev "$N" "#351: $caso → claude sin pausa" <<'PY351' || cat "$S.motor-$caso.log"
+  export LOGU="$S.motor-$caso.log"
+  CASO="$caso" comprobar_rev "$N" "#351: $caso → claude sin pausa" <<'PY351' || cat "$S.motor-$caso.log"
 from revlib import *
 assert campos["Estado"] == "Testing / Review" and not campos.get("Bloqueo"), campos
 assert issue["labels"] == ["agent:claude"] and logs_agente("claude") == 1, issue
-assert any("pasa a `claude`" in c and "Motor local no disponible" in c for c in issue["comments"]), issue["comments"]
+motivo = "Ollama no responde" if os.environ["CASO"] == "apagado" else "CUDA error"
+assert logs_agente("local-plus") == 1
+assert any("pasa a `claude`" in c and "Motor local no disponible" in c and motivo in c
+           for c in issue["comments"]), issue["comments"]
 PY351
 done
 cp "$S.motor-351.json" proyectos/demo/config.json
