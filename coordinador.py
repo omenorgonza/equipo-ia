@@ -5605,14 +5605,7 @@ class Procesador:
         terminadas = {}
         log(f"#{numero}: esperando la CI ({', '.join(sorted(requeridos))}) en la PR #{pr}")
         while True:
-            try:
-                datos = json.loads(self.gh.run("pr", "view", str(pr), "--repo", self.repo,
-                                               "--json", "headRefOid,statusCheckRollup"))
-                rest = json.loads(self.gh.run("api", f"repos/{self.repo}/pulls/{pr}") or "{}")
-                if not isinstance(datos, dict) or not isinstance(rest, dict):
-                    datos, rest = {}, {}
-            except Exception:  # noqa: BLE001 — sin lectura fiable se espera al siguiente sondeo
-                datos, rest = {}, {}
+            datos, rest = CI.leer_pr(self.gh, self.repo, pr)
             remoto = datos.get("headRefOid") or ""
             if wt is not None and rama:
                 valido = self._head_de_la_pr(wt, rama, head, remoto, aceptados)
@@ -5620,8 +5613,8 @@ class Procesador:
                 valido = remoto == head
             base_pr = ((rest.get("base") or {}).get("ref")) or base or "la rama base"
             sha_rest = (rest.get("head") or {}).get("sha")
-            if valido and sha_rest in (None, remoto) and \
-                    (rest.get("mergeable") is False or rest.get("mergeable_state") == "dirty"):
+            valido = valido and sha_rest in (None, remoto)
+            if valido and (rest.get("mergeable") is False or rest.get("mergeable_state") == "dirty"):
                 archivos = self.conflictos_con_base(wt, base_pr, remoto) if wt else []
                 tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
                 tiempos["conflicto"] = {"base": base_pr, "archivos": archivos, "pr": pr}
@@ -5635,7 +5628,7 @@ class Procesador:
                 avisado = remoto
                 log(f"#{numero}: la rama de la PR tiene commits nuevos ({remoto[:10]}); cuenta la CI de ese commit")
             rollup = datos.get("statusCheckRollup") if valido and remoto else None
-            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, terminadas)
+            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, terminadas, sha_rest)
             consultas += 1
             progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · {resultado['motivo']}")
             if resultado["estado"] == "verde":
