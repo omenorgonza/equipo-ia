@@ -83,6 +83,16 @@ class TestEstadoRollup(unittest.TestCase):
     def test_falta_un_requerido_es_pendiente(self):
         self.assertEqual(self.estado([ejec(100, "SUCCESS")]), "pendiente")
 
+    def test_checks_de_otro_sha_no_cuentan(self):  # #340: delega en tablero_lib.estado_ci
+        rollup = [ejec(101, "SUCCESS"), ejec(101, "SUCCESS", nombre="unitarias"), ejec(102, "FAILURE")]
+        sha_de = lambda c: "nuevo" if "/runs/101/" in c["detailsUrl"] else "viejo"  # noqa: E731
+        checks = NV.checks_vigentes(rollup, self.REQ, sha="nuevo", sha_de=sha_de)
+        self.assertEqual(NV.estado_ci(checks, self.REQ), "verde")
+
+    def test_empate_contradictorio_es_pendiente(self):
+        rollup = [ejec(101, "SUCCESS"), ejec(101, "FAILURE"), ejec(101, "SUCCESS", nombre="unitarias")]
+        self.assertEqual(self.estado(rollup), "pendiente")
+
 
 class TestWorkflow(unittest.TestCase):
     def test_ensayos_con_not_cancelled_y_falla_si_falla_un_grupo(self):

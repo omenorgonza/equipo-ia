@@ -53,5 +53,62 @@ class ArchivosCompartidos(unittest.TestCase):
         self.assertEqual(T.archivos_de_codigo(["README.md", "a.py", "", "docs/x.md"]), ["a.py"])
 
 
+def chk(run_id, conclusion="SUCCESS", nombre="ensayos", status="COMPLETED", sha="abc123"):
+    return {"name": nombre, "status": status, "conclusion": conclusion, "headSha": sha,
+            "startedAt": f"2026-12-14T00:00:{run_id % 60:02d}Z",
+            "detailsUrl": f"https://github.com/o/r/actions/runs/{run_id}/job/9"}
+
+
+class EstadoCI(unittest.TestCase):
+    """#340: regla única del estado de la CI (vigente = SHA actual, ejecución más nueva y no cancelada)."""
+
+    def estado(self, rollup, **kw):
+        return T.estado_ci(rollup, "abc123", **kw)
+
+    def test_cancelado_y_despues_verde_es_verde(self):
+        r = self.estado([chk(100, "CANCELLED"), chk(101), chk(100, "CANCELLED", "unitarias"),
+                         chk(101, nombre="unitarias")])
+        self.assertEqual(r["estado"], "verde")
+        self.assertEqual(r["ejecucion"], {"id": 101, "url": "https://github.com/o/r/actions/runs/101"})
+
+    def test_cancelado_detectado_por_callback_y_reemplazo_pendiente(self):
+        rollup = [chk(100, "FAILURE"), chk(101, "", status="IN_PROGRESS")]
+        r = self.estado(rollup, cancelada=lambda c: "/runs/100/" in c["detailsUrl"])
+        self.assertEqual((r["estado"], r["motivo"]), ("pendiente", "en curso: ensayos"))
+        self.assertEqual(self.estado([chk(100, "CANCELLED")])["estado"], "pendiente")
+
+    def test_unitarias_en_rojo_y_ensayos_en_verde_es_rojo(self):
+        r = self.estado([chk(100), chk(100, "FAILURE", "unitarias"), chk(99, nombre="unitarias")])
+        self.assertEqual(r["estado"], "rojo")
+        self.assertIn("unitarias", r["motivo"])
+        self.assertNotIn("ensayos", r["motivo"])
+        self.assertEqual(r["ejecucion"]["id"], 100)
+
+    def test_check_de_otro_sha_no_cuenta(self):
+        rollup = [chk(100), chk(105, "FAILURE", sha="viejo99")]
+        self.assertEqual(self.estado(rollup)["estado"], "verde")
+        self.assertEqual(self.estado([chk(105, sha="viejo99")])["estado"], "pendiente")
+        por_api = self.estado([chk(100, sha=None), chk(105, "FAILURE", sha=None)],
+                              sha_de=lambda c: "abc123" if "/runs/100/" in c["detailsUrl"] else "otro")
+        self.assertEqual(por_api["estado"], "verde")
+
+    def test_sin_ci_y_ambiguo_no_son_verde(self):
+        self.assertEqual(self.estado([])["estado"], "sin_ci")
+        self.assertEqual(self.estado(None)["estado"], "sin_ci")
+        self.assertEqual(self.estado([{"status": "COMPLETED"}])["estado"], "ambiguo")
+        self.assertEqual(self.estado("roto")["estado"], "ambiguo")
+        empate = self.estado([chk(100), chk(100, "FAILURE"), chk(100, nombre="unitarias")])
+        self.assertEqual((empate["estado"], list(empate["checks"])), ("ambiguo", ["unitarias"]))
+
+    def test_requeridos_que_faltan_dejan_pendiente(self):
+        r = self.estado([chk(100)], requeridos={"ensayos", "unitarias"})
+        self.assertEqual((r["estado"], r["motivo"]), ("pendiente", "sin resultado aún: unitarias"))
+
+    def test_no_depende_del_orden(self):
+        rollup = [chk(100, "FAILURE"), chk(101), chk(101, "FAILURE", "unitarias"), chk(102, nombre="unitarias")]
+        self.assertEqual(self.estado(rollup), self.estado(list(reversed(rollup))))
+        self.assertEqual(self.estado(rollup)["estado"], "verde")
+
+
 if __name__ == "__main__":
     unittest.main()
