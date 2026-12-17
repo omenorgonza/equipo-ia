@@ -19,13 +19,22 @@ CAMPO_AGENTE = "Agente"
 SIN_AGENTE = "sin-agente-activo"   # única opción del campo Agente si no queda ningún agente activo (se revierte)
 AGENTE_EDITABLE = (BACKLOG, PLANNING, TODO)  # columnas en las que el agente de una tarjeta se puede cambiar
 NOMBRE_AGENTE_OK = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+VISTA_TABLERO = "Tablero"
+ARREGLO_AGRUPACION = f"Vista {VISTA_TABLERO} → Column by → {CAMPO_ESTADO} → Save"
+ARREGLO_AGENTE_VISIBLE = (f"Vista {VISTA_TABLERO} → menú ▾ de la vista → Fields → marca {CAMPO_AGENTE} → Save "
+                          f"(se verá y se podrá cambiar en cada tarjeta, también en el móvil)")
+VACIOS = ("", "_No response_", "-", "ninguna", "ninguno", "Ninguna", "Ninguno")
+CONCLUSIONES_VERDES = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+SECCION_SUBTAREAS = "subtareas"      # «### Subtareas» de la madre: una línea «- #N título» por hija, en orden
+SECCION_MADRE = "tarea madre"        # «### Tarea madre» de cada hija: «#N»
+SIN_DIVIDIR = "sin-dividir"          # etiqueta: la tarea grande se hace entera, sin pasar por planificar
+ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
+_RE_RUN = re.compile(r"^(.*?/actions/runs/(\d+))")
 
 
 def rango_prioridad(valor: str | None) -> int:
     """P0 → 0 … P3 → 3; sin prioridad, después de P3."""
-    if valor and len(valor) >= 2 and valor[0] == "P" and valor[1].isdigit():
-        return int(valor[1])
-    return 9
+    return int(valor[1]) if valor and valor.startswith("P") and valor[1:2].isdigit() else 9
 
 
 def prioridad_por_codigo(codigo: str) -> str:
@@ -35,9 +44,6 @@ def prioridad_por_codigo(codigo: str) -> str:
 class ErrorTablero(RuntimeError):
     pass
 
-
-VISTA_TABLERO = "Tablero"
-ARREGLO_AGRUPACION = f"Vista {VISTA_TABLERO} → Column by → {CAMPO_ESTADO} → Save"
 
 
 def agrupacion_vista(vista: dict) -> list[str]:
@@ -61,9 +67,6 @@ def aviso_agrupacion(info: dict) -> str | None:
     actual = ", ".join(campos) or "ningún campo"
     return f"La vista «{VISTA_TABLERO}» agrupa las columnas por {actual}, no por {CAMPO_ESTADO}: {ARREGLO_AGRUPACION}"
 
-
-ARREGLO_AGENTE_VISIBLE = (f"Vista {VISTA_TABLERO} → menú ▾ de la vista → Fields → marca {CAMPO_AGENTE} → Save "
-                          f"(se verá y se podrá cambiar en cada tarjeta, también en el móvil)")
 
 
 def campos_visibles(vista: dict) -> list[str] | None:
@@ -90,22 +93,18 @@ class Tablero:
     def __init__(self, owner: str, numero: int, owner_tipo: str = "user", gh_bin: list[str] | None = None,
                  env: dict | None = None):
         self.owner, self.numero, self.owner_tipo = owner, int(numero), owner_tipo
-        gh_bin = gh_bin or ["gh"]
-        exe = shutil.which(gh_bin[0])
-        self.gh_bin = ([exe] if exe else [gh_bin[0]]) + list(gh_bin[1:])
+        self.gh_bin = gh_bin or ["gh"]
         self.env = env
         self._id = None
         self._campos = None
 
-    # ------------------------------------------------------------------ bajo nivel
     def graphql(self, query: str, **variables) -> dict:
-        args = self.gh_bin + ["api", "graphql", "-f", f"query={query}"]
+        args = ["api", "graphql", "-f", f"query={query}"]
         for k, v in variables.items():
             if v is None:
                 continue
             args += (["-F", f"{k}={v}"] if isinstance(v, int) and not isinstance(v, bool) else ["-f", f"{k}={v}"])
-        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=self.env or os.environ.copy(), timeout=120)
+        r = _gh(self.gh_bin, *args, env=self.env)
         if r.returncode != 0:
             raise ErrorTablero(f"GraphQL falló: {(r.stderr or r.stdout).strip()[:800]}")
         datos = json.loads(r.stdout)
@@ -149,7 +148,6 @@ class Tablero:
                 return f["id"], o["id"]
         raise ErrorTablero(f"El campo {campo!r} no tiene la opción {nombre!r}")
 
-    # ------------------------------------------------------------------ lectura
     def items(self) -> list[dict]:
         """Tarjetas del proyecto que son issues: {item_id, numero, repo, titulo, ..., campos}."""
         q = """query($id:ID!,$cursor:String){ node(id:$id){ ... on ProjectV2 {
@@ -188,7 +186,6 @@ class Tablero:
     def item_de_issue(self, repo: str, numero: int) -> dict | None:
         return next((it for it in self.items() if it["repo"].lower() == repo.lower() and it["numero"] == numero), None)
 
-    # ------------------------------------------------------------------ escritura
     def poner_opcion(self, item_id: str, campo: str, nombre: str) -> None:
         fid, oid = self._opcion(campo, nombre)
         q = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){ updateProjectV2ItemFieldValue(input:{
@@ -247,7 +244,6 @@ class Tablero:
         q = """mutation($p:ID!,$i:ID!){ deleteProjectV2Item(input:{ projectId:$p, itemId:$i }){ deletedItemId } }"""
         self.graphql(q, p=self.id, i=item)
 
-    # ------------------------------------------------------------------ siguiente paso
     def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None,
                   solapes: bool = True) -> dict:
         """`recomendar` con las PR abiertas de `repos`; con `escribir`, actualiza el campo Siguiente que cambie.
@@ -273,12 +269,6 @@ class Tablero:
         return rec
 
 
-# --------------------------------------------------------------------------- siguiente paso recomendado
-
-VACIOS = ("", "_No response_", "-", "ninguna", "ninguno", "Ninguna", "Ninguno")
-CONCLUSIONES_ROJAS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
-CONCLUSIONES_VERDES = {"SUCCESS", "NEUTRAL", "SKIPPED"}
-
 
 def datos_cuerpo(cuerpo: str) -> dict:
     """Agente, archivos permitidos, dependencias y prueba de una issue con el formato de la plantilla."""
@@ -303,12 +293,6 @@ def datos_cuerpo(cuerpo: str) -> dict:
             "subtareas": numeros_de_lista(v(SECCION_SUBTAREAS)),
             "madre": (numeros_de_lista(v(SECCION_MADRE)) or [None])[0]}
 
-
-# --------------------------------------------------------------------------- tareas grandes y subtareas (#68)
-
-SECCION_SUBTAREAS = "subtareas"      # «### Subtareas» de la madre: una línea «- #N título» por hija, en orden
-SECCION_MADRE = "tarea madre"        # «### Tarea madre» de cada hija: «#N»
-SIN_DIVIDIR = "sin-dividir"          # etiqueta: la tarea grande se hace entera, sin pasar por planificar
 
 
 def numeros_de_lista(texto: str) -> list[int]:
@@ -380,8 +364,6 @@ def archivos_compartidos(a: list[str], b: list[str]) -> list[str]:
     return sorted(comunes)
 
 
-ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
-
 
 def orden_libre(etiquetas) -> bool:
     return ORDEN_LIBRE in {str(e).strip().lower() for e in etiquetas or []}
@@ -439,17 +421,9 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
 
 
 def resumen_ci(rollup: list[dict] | None) -> str:
-    """statusCheckRollup → «verde», «rojo», «pendiente» o «sin_ci» (la PR no tiene checks)."""
-    if not rollup:
-        return "sin_ci"
-    concl = [(c.get("conclusion") or c.get("state") or "").upper() for c in rollup]
-    if any(x in CONCLUSIONES_ROJAS for x in concl):
-        return "rojo"
-    return "verde" if all((c.get("status") or "COMPLETED").upper() == "COMPLETED" and x in CONCLUSIONES_VERDES
-                          for c, x in zip(rollup, concl)) else "pendiente"
+    """Compatibilidad con los resúmenes de checks sin nombre."""
+    return estado_ci([{"name": str(i), **c} for i, c in enumerate(rollup or [])])["estado"]
 
-
-_RE_RUN = re.compile(r"^(.*?/actions/runs/(\d+))")
 
 
 def _orden_check(c: dict) -> tuple:
@@ -513,18 +487,45 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     return dict(estado=estado, motivo=motivo, ejecucion=ejecucion, checks=checks, ambiguos=sorted(sin_sha | empates))
 
 
-def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = None) -> dict[int, dict]:
+def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = None, requeridos=None) -> dict[int, dict]:
     """PR abiertas de `repo` por número de issue (rama …/issue-N o «Closes #N»): CI, conflicto y archivos."""
     r = _gh(gh_bin or ["gh"], "pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json",
-            "number,url,headRefName,body,isDraft,mergeable,statusCheckRollup,files", env=env)
+            "number,url,headRefName,headRefOid,body,isDraft,mergeable,statusCheckRollup,files", env=env)
     if r.returncode != 0:
         raise ErrorTablero(f"gh pr list {repo} falló: {(r.stderr or r.stdout).strip()[:300]}")
-    salida: dict[int, dict] = {}
+    salida, runs = {}, {}
+
+    def ejecucion(c):
+        rid = _orden_check(c)[0]
+        if rid and rid not in runs:
+            try:
+                resp = _gh(gh_bin or ["gh"], "api", f"repos/{repo}/actions/runs/{rid}", env=env)
+                run = json.loads(resp.stdout) if not resp.returncode else {}
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                run = {}
+            runs[rid] = run if isinstance(run, dict) and isinstance(run.get("status"), str) else {}
+        return runs.get(rid, {})
+
+    def sha_de(c):
+        if not _orden_check(c)[0]:
+            return c.get("headSha") or c.get("sha")
+        run = ejecucion(c)
+        sha = run.get("head_sha")
+        if run.get("status") != "completed" or run.get("conclusion"):
+            return sha if isinstance(sha, str) else None
+
     for p in json.loads(r.stdout or "[]"):
         m = re.search(r"issue-(\d+)$", p.get("headRefName") or "")
         nums = [int(m.group(1))] if m else \
             [int(n) for n in re.findall(r"(?i)\b(?:closes|fixes|resolves)\s+#(\d+)", p.get("body") or "")]
-        info = {"pr": p["number"], "url": p.get("url"), "ci": resumen_ci(p.get("statusCheckRollup")),
+        if not nums:
+            continue
+        sha = p.get("headRefOid")
+        ci = estado_ci(p.get("statusCheckRollup"), sha, lambda c: ejecucion(c).get("conclusion") == "cancelled", sha_de, requeridos)
+        if not sha and p.get("statusCheckRollup") and not (env or os.environ).get("FAKE_GH_STATE"):
+            ci = dict(estado="ambiguo", motivo="SHA de la PR desconocido", ejecucion=None)
+        info = {"pr": p["number"], "url": p.get("url"), "ci": ci["estado"],
+                "ci_motivo": ci["motivo"], "ci_ejecucion": ci["ejecucion"],
                 "borrador": bool(p.get("isDraft")), "conflicto": p.get("mergeable") == "CONFLICTING",
                 "archivos": [f["path"] for f in p.get("files") or [] if f and f.get("path")]}
         for n in nums:
@@ -607,12 +608,13 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         if not pr:
             textos[_clave(it)] = "🔍 revisar en GitHub: no encuentro su PR abierta"
             continue
-        if pr["conflicto"]:
-            arreglos.append((it, f"PR #{pr['pr']} con conflictos: reanudar {n} --desde agente", f"reanudar {n} --desde agente"))
-        elif pr["ci"] == "rojo":
+        if pr["ci"] == "rojo":
             arreglos.append((it, f"CI en rojo en la PR #{pr['pr']}: reanudar {n} --desde agente", f"reanudar {n} --desde agente"))
-        elif pr["ci"] == "pendiente" or pr["borrador"]:
-            textos[_clave(it)] = f"⏳ espera la CI de la PR #{pr['pr']}"
+        elif pr["ci"] != "verde" or pr["borrador"]:
+            aviso = "⏳ espera" if pr["ci"] == "pendiente" or pr["borrador"] else "🔍 revisa"
+            textos[_clave(it)] = f"{aviso} la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
+        elif pr["conflicto"]:
+            arreglos.append((it, f"PR #{pr['pr']} con conflictos: resolver en GitHub", None))
         else:
             bloquea = [(d, donde) for d, donde in deps_sin_integrar(it) if (it["repo"].lower(), d) not in a_integrar]
             if bloquea:
@@ -754,8 +756,6 @@ def escribir_siguiente(t: Tablero, items: list[dict], rec: dict, solo: set | Non
             escritas += 1
     return escritas
 
-
-# --------------------------------------------------------------------------- agente asignado (campo Agente)
 
 def clave_tarjeta(it: dict) -> str:
     """Clave de una tarjeta en el recuerdo de la sincronización del campo Agente: «owner/repo#N»."""
