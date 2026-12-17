@@ -16,6 +16,10 @@ PR, en la issue o en `docs/`, no en el código. En la #134 la CI
 falló por el trinquete de tamaño: un módulo creció 59 líneas casi
 todo en docstrings y comentarios largos que hubo que compactar a mano.
 
+COM-01 queda fuera de `bloquea:` a propósito: es una recomendación,
+porque el tope de líneas de la CI ya frena el exceso y medir «breve»
+es subjetivo.
+
 Bueno:
 
 ```python
