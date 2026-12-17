@@ -54,7 +54,7 @@ from iateam.sistema import (  # noqa: E402,F401
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
-from iateam import vigilante as SV  # noqa: E402
+from iateam import motor_local as ML, vigilante as SV  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -2842,6 +2842,9 @@ def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_promp
     r = evid = None
     try:
         r, evid = _invocar_con_cocina(cfg, nombre, cwd, prompt, archivo_prompt, al_linea, solo_lectura, cocina)
+    except ML.NoDisponible as fallo:
+        fallo.autor = bool(cocina and cocina[1] == "autor")
+        raise
     finally:
         quitar_estandares(cfg, cwd)
         tocadas, diff = vigia.revisar()
@@ -2882,11 +2885,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     archivo_prompt.write_text(prompt, encoding="utf-8")
     evidencia: dict = {}
     if ag["proveedor"] == "ollama":
-        ok, detalle = ollama_disponible(cfg)
-        if not ok:
-            raise Bloqueo(f"Ollama no disponible en {cfg['ollama_url']}: {detalle}",
-                          "Arranca Ollama y ejecuta `python coordinador.py reanudar <issue>`. "
-                          "No se usa ningún proveedor alternativo.")
+        ML.preparar(cfg, ag, ollama_disponible)
         modelo = ag["modelo"]
         extra = ag.get("args_extra", [])
         # `opencode run --standalone`: cada ejecución por su cuenta, sin compartir sesión con otro agente local.
@@ -2898,10 +2897,9 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], env=entorno_opencode(),
                                 al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
-        ok2, detalle2 = ollama_disponible(cfg)
-        if not ok2:
-            raise Bloqueo(f"Ollama dejó de responder durante la tarea: {detalle2}",
-                          "Arranca Ollama y ejecuta `python coordinador.py reanudar <issue>`. Los cambios parciales siguen en el worktree.")
+        ML.comprobar_carga(r, _ultima_linea)
+        if not ollama_disponible(cfg)[0]:
+            raise ML.NoDisponible("Ollama dejó de responder durante la tarea")
     elif ag["proveedor"] == "anthropic":
         args = ag.get("args", [])
         cmd = ag["bin"] + args_claude_en_directo(args_claude_solo_lectura(args) if solo_lectura else args)
@@ -2955,13 +2953,7 @@ def _ultima_linea(texto: str | None) -> str:
 
 
 def bloqueo_desborde(r: subprocess.CompletedProcess) -> Bloqueo | None:
-    """Bloqueo de desbordamiento (#187) si el final de la salida del agente dice que se quedó sin contexto o sin
-    salida (p. ej. OpenCode: «Response still truncated after two output token limit continuations»). Solo se mira
-    el final: un agente que edita este mismo patrón lo imprime a mitad de su trabajo.
-
-    Con código 0 la exigencia es mayor: la última línea de stdout o de stderr tiene que SER el error (empezar por él,
-    con «Error:» delante o sin él). Un resumen de una entrega válida que lo cite («Documenté el error Response still
-    truncated…») no es un desborde y no se descarta."""
+    """Con código cero solo cuenta el error al inicio de la última línea, para descartar citas."""
     if r.returncode == 0:
         linea = next((l for l in (_ultima_linea(r.stderr), _ultima_linea(r.stdout))
                       if PATRONES_DESBORDE.match(re.sub(r"^error\b[:\s]*", "", l, flags=re.I))), "")
@@ -4815,11 +4807,20 @@ class Procesador:
     def _procesar_reintentando(self, con, issue_gh: dict, intentos: list[dict]) -> str:
         """Fallo del agente por su culpa (código ≠ 0, sin cambios, fuera de alcance, pruebas en rojo): el junior repite
         desde un worktree limpio hasta gastar `fallos_para_escalar` intentos y después la tarea pasa al senior.
-        Cuota, Ollama, red… no. Los intentos gastados se guardan en el registro: Bloqueo y `reanudar` no los reponen."""
+        El motor local no disponible escala directamente. Los intentos gastados se guardan en el registro: Bloqueo y `reanudar` no los reponen."""
         self._escalar_si_agotado(con, issue_gh, intentos)
         while True:
             try:
                 return self._procesar(con, issue_gh)
+            except ML.NoDisponible as fallo:
+                if not fallo.autor or not self.cfg["escalar_fallos"]:
+                    raise
+                n = issue_gh["number"]
+                agente = obtener(con, self.repo, n)["agente"]
+                siguiente = self._siguiente_escalon(agente, self._tiempos(con, n).get("kb_archivos"))
+                if not siguiente:
+                    raise
+                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, 0, fallo.causa)
             except Bloqueo as b:
                 if not (b.culpa and self.cfg["escalar_fallos"]) or len(intentos) > self._max_intentos():
                     raise
