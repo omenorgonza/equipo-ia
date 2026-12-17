@@ -464,9 +464,8 @@ def _orden_check(c: dict) -> tuple:
 
 def _resultado(c: dict) -> tuple:
     estado = (c.get("conclusion") or c.get("state") or "").upper()
-    terminado = (c.get("status") or "COMPLETED").upper() == "COMPLETED" and \
-        estado not in ("", "PENDING", "EXPECTED", "CANCELLED")
-    return terminado, estado, c.get("detailsUrl") or c.get("targetUrl") or ""
+    fin = (c.get("status") or "COMPLETED").upper() == "COMPLETED" and estado not in ("", "PENDING", "EXPECTED", "CANCELLED")
+    return fin, estado, c.get("detailsUrl") or c.get("targetUrl") or ""
 
 
 def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, requeridos=None) -> dict:
@@ -481,7 +480,7 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
         s = (sha_de(c) if sha_de else c.get("headSha") or c.get("sha")) if sha else None
         if requeridos is not None and nombre not in requeridos or s and not (s.startswith(sha) or sha.startswith(s)):
             continue
-        if sha and not s:  # SHA desconocido: guarda su ejecución más nueva por nombre
+        if sha and not s:  # SHA desconocido: si no es anterior a la vigente, podría serlo → ambiguo
             sin_sha[nombre] = max(sin_sha.get(nombre, (0, "")), _orden_check(c))
         elif _resultado(c)[1] == "CANCELLED" or (cancelada and cancelada(c)):
             cancelados.add(nombre)
@@ -497,7 +496,6 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     ref = elegidos.get((rojos or [None])[0]) or max(elegidos.values(), key=_orden_check, default=None)
     m = _RE_RUN.match(_resultado(ref)[2]) if ref else None
     ejecucion = {"id": int(m.group(2)), "url": m.group(1)} if m else ref and {"id": None, "url": _resultado(ref)[2]}
-    # Ambiguo si la ejecución de SHA desconocido no es más antigua que la vigente: podría serlo ella.
     sin_sha = {n for n, o in sin_sha.items() if n not in checks or o >= _orden_check(elegidos[n])}
     if sin_sha or empates:
         estado, motivo = "ambiguo", "; ".join(f"{k} {', '.join(sorted(v))}" for k, v in (
