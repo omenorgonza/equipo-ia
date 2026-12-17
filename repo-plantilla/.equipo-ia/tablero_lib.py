@@ -510,8 +510,7 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
         estado, motivo = "verde", f"en verde: {', '.join(sorted(checks))}"
     else:
         estado, motivo = "pendiente", "ningún check del commit actual aún"
-    return {"estado": estado, "motivo": motivo, "ejecucion": ejecucion, "checks": checks,
-            "ambiguos": sorted(sin_sha | empates)}
+    return dict(estado=estado, motivo=motivo, ejecucion=ejecucion, checks=checks, ambiguos=sorted(sin_sha | empates))
 
 
 def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = None) -> dict[int, dict]:
