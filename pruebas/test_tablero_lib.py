@@ -1,8 +1,10 @@
 """Pruebas unitarias rápidas de funciones puras de repo-plantilla/.equipo-ia/tablero_lib.py."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 PLANTILLA = Path(__file__).resolve().parents[1] / "repo-plantilla" / ".equipo-ia"
 if str(PLANTILLA) not in sys.path:
@@ -127,6 +129,75 @@ class EstadoCI(unittest.TestCase):
         rollup = [chk(100, "FAILURE"), chk(101), chk(101, "FAILURE", "unitarias"), chk(102, nombre="unitarias")]
         self.assertEqual(self.estado(rollup), self.estado(list(reversed(rollup))))
         self.assertEqual(self.estado(rollup)["estado"], "verde")
+
+
+class PanelCI(unittest.TestCase):
+    def test_coincide_con_esperar_ci(self):
+        import coordinador as C
+
+        item = dict(repo="o/r", numero=1, estado=T.REVIEW, abierta=True, titulo="CI", etiquetas=[], bloqueo="")
+        runs = {100: dict(status="completed", conclusion="success", head_sha="abc123"),
+                101: dict(status="completed", conclusion="cancelled", head_sha="abc123"),
+                102: dict(status="completed", conclusion="failure", head_sha="otro"),
+                103: dict(status="completed", conclusion="failure", head_sha="abc123")}
+        casos = [
+            ("verde", [chk(100), chk(101, "FAILURE"), chk(102, "FAILURE")]),
+            ("rojo", [chk(103), chk(103, "FAILURE", "unitarias")]),
+            ("pendiente", [chk(101, "FAILURE")]),
+            ("pendiente", [chk(102, "FAILURE")]),
+            ("ambiguo", [chk(104, "FAILURE", sha=None)]),
+            ("sin_ci", []),
+        ]
+        for estado, checks in casos:
+            with self.subTest(estado=estado, checks=checks):
+                pr = dict(number=2, headRefName="fix/issue-1", headRefOid="abc123", statusCheckRollup=checks)
+                requeridos = {c["name"] for c in checks}
+
+                def gh(cmd, ruta, *args):
+                    if cmd == "pr":
+                        return json.dumps([pr] if ruta == "list" else pr)
+                    if "/pulls/" in ruta:
+                        return json.dumps({"head": {"sha": "abc123"}})
+                    return json.dumps(runs.get(int(ruta.split("/")[-1]), {}))
+
+                def panel(binario, *args, **kw):
+                    return Mock(returncode=0, stdout=gh(*args))
+
+                with patch.object(T, "_gh", side_effect=panel) as consulta:
+                    info = T.prs_abiertas("o/r", requeridos=requeridos)[1]
+                self.assertIn("headRefOid", consulta.call_args_list[0].args[-1])
+                self.assertEqual(consulta.call_count, 1 + len({c["detailsUrl"] for c in checks}))
+                procesador = Mock(repo="o/r", cfg={"ci": {"checks": requeridos, "timeout_s": -1}})
+                procesador.gh.run.side_effect = gh
+                procesador.log_ci.return_value = "fallo"
+                evaluar = C.CI.estado_ci
+                resultado = {}
+
+                def capturar(*args):
+                    resultado.update(evaluar(*args))
+                    return resultado
+
+                with patch.object(C.CI, "estado_ci", side_effect=capturar), patch.object(C, "log"), \
+                        patch.object(C, "progreso_actividad"), patch.object(C, "actualizar"), \
+                        patch.object(C, "obtener", return_value={"tiempos": "{}"}):
+                    if estado == "verde":
+                        C.Procesador.esperar_ci(procesador, None, 1, 2, "abc123")
+                    else:
+                        with self.assertRaises(C.Bloqueo):
+                            C.Procesador.esperar_ci(procesador, None, 1, 2, "abc123")
+                self.assertEqual(info["ci"], estado)
+                self.assertEqual((info["ci"], info["ci_motivo"], info["ci_ejecucion"]),
+                                 (resultado["estado"], resultado["motivo"], resultado["ejecucion"]))
+                rec = T.recomendar([item], {("o/r", 1): info})
+                acciones = rec["acciones"]
+                if estado == "verde":
+                    self.assertEqual(acciones[0]["tipo"], "integrar")
+                elif estado == "rojo":
+                    self.assertIn("unitarias", info["ci_motivo"])
+                    self.assertEqual(acciones[0]["comando"], "reanudar 1 --desde agente")
+                else:
+                    self.assertFalse(acciones)
+                    self.assertIn(info["ci_motivo"], rec["tarjetas"][("o/r", 1)])
 
 
 if __name__ == "__main__":
