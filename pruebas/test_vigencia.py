@@ -47,11 +47,11 @@ class ReconciliarTablero(unittest.TestCase):
         it = self.tarjeta(1, C.T.REVIEW, abierta=True, bloqueo="CI en rojo")
         self.con.execute("INSERT INTO tareas VALUES (?, 1, 'bloqueada', 123, 'CI en rojo', 'reintentar', NULL)",
                          (self.proc.repo,))
-        D._escribir(self.estado / D.MOVIL, {
-            "pausas": {"issue-1": {"corte": 12}, "issue-2": {"corte": 21}},
-            "opciones": {"issue-1": {"opciones": [{"titulo": "Reintentar"}]}},
-            "atendidos": {"issue-1": [12]},
-        })
+        D.marcar_pausa(self.estado, 1, corte=12)
+        D.marcar_pausa(self.estado, 2, corte=21)
+        with patch.object(D, "preparar_aviso"):
+            D.guardar_opciones(self.estado, 1, {"opciones": [{"titulo": "Reintentar"}]})
+        D.anotar_atendidos(self.estado, 1, [12])
         self.tablero.poner_texto.side_effect = lambda _id, _campo, valor: it.update(bloqueo=valor)
         self.tablero.mover.side_effect = lambda _id, estado: it.update(estado=estado)
         it["abierta"] = False  # GitHub cerró la issue al integrar su PR.
@@ -60,7 +60,7 @@ class ReconciliarTablero(unittest.TestCase):
         self.assertEqual(D.leer_pausa(self.estado, 1), {})
         self.assertIsNone(D.leer_opciones(self.estado, 1))
         self.assertEqual(D.leer_pausa(self.estado, 2), {"corte": 21})
-        self.assertEqual(D._leer(self.estado / D.MOVIL)["atendidos"], {"issue-1": [12]})
+        self.assertEqual(D.comentarios_atendidos(self.estado, 1), {"12"})
         self.assertEqual(self.con.execute("SELECT estado, pid, causa, recuperacion FROM tareas").fetchone(),
                          ("cerrada", 0, None, None))
 
@@ -74,6 +74,37 @@ class ReconciliarTablero(unittest.TestCase):
                 panel = P.estado_proyecto("demo", forzar=True)
         self.assertEqual(panel["tarjetas"][C.T.DONE][0]["bloqueo"], "")
         self.assertEqual(panel["atencion"], [])
+
+    def test_integracion_automatica_limpia_solo_las_integradas_sin_reconciliar(self):
+        with patch.object(D, "preparar_aviso"):
+            for n in (1, 2):
+                D.marcar_pausa(self.estado, n, corte=12)
+                D.guardar_opciones(self.estado, n, {"opciones": [{"titulo": "Reintentar"}]})
+        opciones = D.leer_opciones(self.estado, 2)
+        self.assertTrue(opciones)
+        D.anotar_atendidos(self.estado, 1, [12])
+        with patch.multiple(C, ESTADO=self.estado, db=Mock(return_value=sqlite3.connect(":memory:"))), \
+                patch.object(C.A, "integrar", return_value=[1]):
+            C.integracion_automatica({"repo": self.proc.repo}, self.proc.cola, {})
+        self.assertEqual(D.leer_pausa(self.estado, 1), {})
+        self.assertIsNone(D.leer_opciones(self.estado, 1))
+        self.assertEqual(D.leer_pausa(self.estado, 2), {"corte": 12})
+        self.assertEqual(D.leer_opciones(self.estado, 2), opciones)
+        self.assertEqual(D.comentarios_atendidos(self.estado, 1), {"12"})
+
+    def test_espacia_lecturas_y_detecta_cierres_al_vencer_el_intervalo(self):
+        with patch.object(V.time, "monotonic", side_effect=[0, 60, 300]):
+            self.reconciliar()
+            self.tarjeta(1, C.T.REVIEW)
+            self.reconciliar()
+            self.tablero.items.assert_called_once()
+            self.assertEqual(self.reconciliar()["reconciliadas_done"], [1])
+
+    def test_una_pausa_fuerza_lectura_antes_de_atender_ordenes(self):
+        self.reconciliar()
+        self.con.execute("INSERT INTO tareas (repo, issue, estado) VALUES (?, 1, 'bloqueada')", (self.proc.repo,))
+        self.tarjeta(1, C.T.REVIEW)
+        self.assertEqual(self.reconciliar()["reconciliadas_done"], [1])
 
     def test_reintenta_en_la_siguiente_vuelta_si_falla_el_movimiento(self):
         it = self.tarjeta(1, C.T.REVIEW)
