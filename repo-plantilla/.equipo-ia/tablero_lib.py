@@ -473,7 +473,7 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     if not rollup or not isinstance(rollup, list) or not all(isinstance(c, dict) and (c.get("name") or c.get("context"))
                                                               for c in rollup):  # sin checks o ilegibles
         return {"estado": "ambiguo" if rollup else "sin_ci", "motivo": "checks ilegibles" if rollup else
-                "la PR no tiene checks", "ejecucion": None, "checks": {}}
+                "la PR no tiene checks", "ejecucion": None, "checks": {}, "ambiguos": []}
     elegidos, empates, cancelados, sin_sha = {}, set(), set(), {}
     for c in rollup:
         nombre = c.get("name") or c.get("context")
@@ -510,7 +510,8 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
         estado, motivo = "verde", f"en verde: {', '.join(sorted(checks))}"
     else:
         estado, motivo = "pendiente", "ningún check del commit actual aún"
-    return {"estado": estado, "motivo": motivo, "ejecucion": ejecucion, "checks": checks}
+    return {"estado": estado, "motivo": motivo, "ejecucion": ejecucion, "checks": checks,
+            "ambiguos": sorted(sin_sha | empates)}
 
 
 def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = None) -> dict[int, dict]:

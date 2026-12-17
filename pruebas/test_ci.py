@@ -93,6 +93,12 @@ class TestEstadoRollup(unittest.TestCase):
         rollup = [ejec(101, "SUCCESS"), ejec(101, "FAILURE"), ejec(101, "SUCCESS", nombre="unitarias")]
         self.assertEqual(self.estado(rollup), "pendiente")
 
+    def test_sha_desconocido_mas_nuevo_no_es_verde(self):  # revisión #340: ambiguo nunca verde
+        rollup = [ejec(100, "SUCCESS"), ejec(101, "FAILURE")]
+        sha_de = lambda c: "abc123" if "/runs/100/" in c["detailsUrl"] else None  # noqa: E731
+        checks = NV.checks_vigentes(rollup, {"ensayos"}, sha="abc123", sha_de=sha_de)
+        self.assertEqual(NV.estado_ci(checks, {"ensayos"}), "pendiente")
+
     def test_sin_ci_no_es_verde(self):  # misma regla que tablero_lib: sin_ci/ambiguo nunca verde
         self.assertEqual(NV.estado_ci(NV.checks_vigentes([], set()), set()), "pendiente")
         self.assertEqual(NV.estado_ci({}, self.REQ), "pendiente")

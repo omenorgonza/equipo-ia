@@ -73,7 +73,9 @@ VERDES = ("SUCCESS", "NEUTRAL", "SKIPPED")
 
 def checks_vigentes(rollup: list | None, requeridos, cancelada=lambda c: False, sha=None, sha_de=None) -> dict:
     """statusCheckRollup → {nombre: (terminado, estado, url)} de los checks requeridos vigentes."""
-    return T.estado_ci(rollup, sha, cancelada, sha_de, set(requeridos))["checks"]
+    r = T.estado_ci(rollup, sha, cancelada, sha_de, set(requeridos))
+    # Un check ambiguo (SHA desconocido, empate) queda sin terminar: así estado_ci nunca lo da por verde.
+    return {**r["checks"], **{n: (False, "AMBIGUO", r["checks"].get(n, (0, 0, ""))[2]) for n in r["ambiguos"]}}
 
 
 def estado_ci(checks: dict, requeridos) -> str:
