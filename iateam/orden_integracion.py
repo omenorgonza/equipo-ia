@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from itertools import combinations
+import re
 
 import tablero_lib as T
 
@@ -91,11 +92,22 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
     return orden
 
 
-def consultar(items: list[dict], gh_bin: list[str], github) -> list[dict]:
+def consultar(items: list[dict], gh_bin: list[str], github, *, prs=None, cacheado=None, forzar=False) -> list[dict]:
     """Lee las PR y dependencias de Review sin modificar el tablero ni GitHub."""
     review = [it for it in items if it["abierta"] and it["estado"] == T.REVIEW]
-    repos = {it["repo"] for it in review}
-    prs = {(repo.lower(), n): pr for repo in sorted(repos) for n, pr in T.prs_abiertas(repo, gh_bin).items()}
+    if prs is None:
+        repos = {it["repo"] for it in review}
+        prs = {(repo.lower(), n): pr for repo in sorted(repos) for n, pr in T.prs_abiertas(repo, gh_bin).items()}
+    consultas = {}
+
+    def leer(clave_cache, ttl, fn):
+        if clave_cache not in consultas:
+            valor = cacheado(clave_cache, ttl, fn, forzar) if cacheado else fn()
+            if isinstance(valor, dict) and "error" in valor:
+                raise RuntimeError(valor["error"])
+            consultas[clave_cache] = valor
+        return consultas[clave_cache]
+
     indice = {clave(it): it for it in items}
     bloqueos = {}
     for it in review:
@@ -103,11 +115,14 @@ def consultar(items: list[dict], gh_bin: list[str], github) -> list[dict]:
         if k not in prs or prs[k]["ci"] not in ("verde", "sin_ci") or prs[k]["borrador"] or T.es_madre(it):
             continue
         gh = github({"repo": it["repo"], "gh_bin": gh_bin})
-        deps = {(d["repo"].lower(), d["numero"]) for d in gh.bloqueada_por(k[1]) if d["abierta"]}
+        relaciones = leer(f"bloqueo:{it['repo']}#{k[1]}", 120, lambda gh=gh, k=k: gh.bloqueada_por(k[1]))
+        deps = {(d["repo"].lower(), d["numero"]) for d in relaciones if d["abierta"]}
         for n in T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"]:
             d = (k[0], n)
-            if d not in indice and d not in deps and gh.issue(n)["state"] != "CLOSED":
-                deps.add(d)
+            if d not in indice and d not in deps:
+                estado = leer(f"orden-issue:{k[0]}#{n}", 300, lambda gh=gh, n=n: gh.issue(n)["state"])
+                if estado != "CLOSED":
+                    deps.add(d)
         bloqueos[k] = {d for d in deps if d not in indice or pendiente(indice[d])}
     return calcular(items, prs, bloqueos)
 
@@ -154,6 +169,45 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) ->
     return {**rec, "acciones": acciones, "tarjetas": tarjetas, "resumen": resumen}
 
 
+def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar):
+    """Calcula y publica una única recomendación con las mismas PR que usa el orden."""
+    prs, errores = {}, {}
+    rec, orden = {}, None
+    try:
+        por_repo = {repo.lower(): repo for repo in repos}
+        for it in items:
+            if it["abierta"] and it["estado"] == T.REVIEW:
+                por_repo.setdefault(it["repo"].lower(), it["repo"])
+        for nombre, repo in por_repo.items():
+            try:
+                for n, pr in T.prs_abiertas(repo, t.gh_bin, t.env).items():
+                    prs[nombre, n] = pr
+            except T.ErrorTablero as e:
+                errores[nombre] = str(e)
+        rec = T.recomendar(items, prs, solapes=solapes, repos_sin_prs=set(errores))
+        escribir = parado and T.CAMPO_SIGUIENTE in t.campos
+        rec["escritas"] = None
+        if errores:
+            rec["error_prs"] = " · ".join(errores.values())
+            orden = {"error": rec["error_prs"]}
+            if escribir and solapes:
+                # Como Tablero.siguiente, solo refresca To Do sin numeración si faltan PR.
+                todo = {clave(it) for it in items if it["abierta"] and it["estado"] == T.TODO}
+                tarjetas = {k: re.sub(r"^▶ \d+ · ", "▶ ", v) for k, v in rec["tarjetas"].items()}
+                rec["escritas"] = T.escribir_siguiente(t, items, {**rec, "tarjetas": tarjetas},
+                                                       solo=todo | set(rec["distintivos"]))
+        else:
+            orden = consultar(items, t.gh_bin, github, prs=prs, cacheado=cacheado, forzar=forzar)
+            rec = actualizar_recomendacion(rec, orden, items)
+            if escribir:
+                rec["escritas"] = T.escribir_siguiente(t, items, rec)
+    except Exception as e:  # noqa: BLE001 — conserva las tarjetas aunque falle GitHub
+        rec["error"] = str(e)[:300]
+        if orden is None:
+            orden = {"error": rec["error"]}
+    return {"items": items, "siguiente": rec, "orden_integracion": orden}
+
+
 def comando(cargar_config, github):
     """Prepara el comando de lectura para el coordinador."""
     def mostrar(_args):
@@ -164,7 +218,7 @@ def comando(cargar_config, github):
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
         try:
             orden = consultar(t.items(), cfg["gh_bin"], github)
-        except (RuntimeError, Transitorio) as e:
+        except (RuntimeError, Transitorio, T.ErrorTablero) as e:
             raise SystemExit(f"No se pudo calcular el orden de integración: {e}") from e
         print(linea(orden))
     return mostrar
