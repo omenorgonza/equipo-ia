@@ -442,24 +442,28 @@ def resumen_ci(rollup: list[dict] | None) -> str:
     """statusCheckRollup → «verde», «rojo», «pendiente» o «sin_ci» (la PR no tiene checks)."""
     if not rollup:
         return "sin_ci"
-    pendiente = False
-    for c in rollup:
-        concl = (c.get("conclusion") or c.get("state") or "").upper()
-        if concl in CONCLUSIONES_ROJAS:
-            return "rojo"
-        estado = (c.get("status") or "COMPLETED").upper()
-        if estado != "COMPLETED" or concl not in CONCLUSIONES_VERDES:
-            pendiente = True
-    return "pendiente" if pendiente else "verde"
+    concl = [(c.get("conclusion") or c.get("state") or "").upper() for c in rollup]
+    if any(x in CONCLUSIONES_ROJAS for x in concl):
+        return "rojo"
+    return "verde" if all((c.get("status") or "COMPLETED").upper() == "COMPLETED" and x in CONCLUSIONES_VERDES
+                          for c, x in zip(rollup, concl)) else "pendiente"
 
 
 _RE_RUN = re.compile(r"^(.*?/actions/runs/(\d+))")
 
 
 def _orden_check(c: dict) -> tuple:
-    """Más nuevo = id de ejecución mayor (GitHub los da crecientes); a igual id, el que empezó después."""
-    m = _RE_RUN.match(c.get("detailsUrl") or c.get("targetUrl") or "")
-    return int(m.group(2)) if m else 0, c.get("startedAt") or c.get("createdAt") or ""
+    """(id de ejecución o 0, fecha o "", url): GitHub da ids crecientes; a igual id manda la fecha."""
+    url = c.get("detailsUrl") or c.get("targetUrl") or ""
+    m = _RE_RUN.match(url)
+    return int(m.group(2)) if m else 0, c.get("startedAt") or c.get("createdAt") or "", url
+
+
+def _comparar(a: dict, b: dict):
+    """1 si a es más nuevo, -1 si más viejo, 0 si igual; None si no hay datos para ordenarlos."""
+    (ia, fa, _), (ib, fb, _) = _orden_check(a), _orden_check(b)
+    x, y = ((ia, fa), (ib, fb)) if ia and ib else (fa, fb) if fa and fb else (None, None)
+    return None if x is None else (x > y) - (x < y)
 
 
 def _resultado(c: dict) -> tuple:
@@ -474,42 +478,38 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
                                                               for c in rollup):  # sin checks o ilegibles
         return {"estado": "ambiguo" if rollup else "sin_ci", "motivo": "checks ilegibles" if rollup else
                 "la PR no tiene checks", "ejecucion": None, "checks": {}, "ambiguos": []}
-    elegidos, empates, cancelados, sin_sha = {}, set(), set(), {}
+    candidatos, cancelados, sin_sha, elegidos = {}, {}, {}, {}
     for c in rollup:
         nombre = c.get("name") or c.get("context")
         s = (sha_de(c) if sha_de else c.get("headSha") or c.get("sha")) if sha else None
         if requeridos is not None and nombre not in requeridos or s and not (s.startswith(sha) or sha.startswith(s)):
             continue
-        if sha and not s:  # SHA desconocido: si no es anterior a la vigente, podría serlo → ambiguo
-            sin_sha[nombre] = max(sin_sha.get(nombre, (0, "")), _orden_check(c))
-        elif _resultado(c)[1] == "CANCELLED" or (cancelada and cancelada(c)):
-            cancelados.add(nombre)
-        elif nombre not in elegidos or _orden_check(c) > _orden_check(elegidos[nombre]):
-            elegidos[nombre] = c
-            empates.discard(nombre)
-        elif _orden_check(c) == _orden_check(elegidos[nombre]) and _resultado(c) != _resultado(elegidos[nombre]):
-            empates.add(nombre)
-    checks = {n: _resultado(c) for n, c in elegidos.items() if n not in empates}  # empatado: no hay vigente
+        cancelado = _resultado(c)[1] == "CANCELLED" or (cancelada and cancelada(c))  # descartable aunque falte su SHA
+        (cancelados if cancelado else sin_sha if sha and not s else candidatos).setdefault(nombre, []).append(c)
+    for nombre, cs in candidatos.items():  # vigente: el que no consta como anterior a ningún otro
+        cima = [c for c in cs if all(_comparar(c, d) != -1 for d in cs if d is not c)]
+        if len({_resultado(c)[:2] for c in cima}) == 1:  # mismo desenlace: da igual cuál
+            elegidos[nombre] = max(cima, key=_orden_check)
+    empates = set(candidatos) - set(elegidos)  # resultados distintos sin orden conocido: no hay vigente
+    checks = {n: _resultado(c) for n, c in elegidos.items()}
     rojos = sorted(n for n, (t, e, _) in checks.items() if t and e not in CONCLUSIONES_VERDES)
     curso = sorted(n for n, (t, _, _) in checks.items() if not t)
-    faltan = sorted(set(requeridos or cancelados) - set(checks))
+    faltan = sorted(set(requeridos or cancelados) - set(checks) - empates)
     ref = elegidos.get((rojos or [None])[0]) or max(elegidos.values(), key=_orden_check, default=None)
     m = _RE_RUN.match(_resultado(ref)[2]) if ref else None
     ejecucion = {"id": int(m.group(2)), "url": m.group(1)} if m else ref and {"id": None, "url": _resultado(ref)[2]}
-    sin_sha = {n for n, o in sin_sha.items() if n not in checks or o >= _orden_check(elegidos[n])}
+    # SHA desconocido: solo se ignora si consta que es anterior a la vigente
+    sin_sha = {n for n, us in sin_sha.items() if n not in checks or any(_comparar(u, elegidos[n]) != -1 for u in us)}
+    une = lambda *ps: "; ".join(f"{k} {', '.join(sorted(v))}" for k, v in ps if v)  # noqa: E731
     if sin_sha or empates:
-        estado, motivo = "ambiguo", "; ".join(f"{k} {', '.join(sorted(v))}" for k, v in (
-            ("resultados contradictorios en", empates), ("SHA desconocido en", sin_sha)) if v)
+        estado, motivo = "ambiguo", une(("resultados contradictorios en", empates), ("SHA desconocido en", sin_sha))
     elif curso or faltan:
-        estado, motivo = "pendiente", "; ".join(x for x in (curso and f"en curso: {', '.join(curso)}",
-                                                            faltan and f"sin resultado aún: {', '.join(faltan)}",
-                                                            rojos and f"ya en rojo: {', '.join(rojos)}") if x)
+        estado, motivo = "pendiente", une(("en curso:", curso), ("sin resultado aún:", faltan), ("ya en rojo:", rojos))
     elif rojos:
         estado, motivo = "rojo", "en rojo: " + ", ".join(f"{n} ({checks[n][1]})" for n in rojos)
-    elif checks:
-        estado, motivo = "verde", f"en verde: {', '.join(sorted(checks))}"
     else:
-        estado, motivo = "pendiente", "ningún check del commit actual aún"
+        estado, motivo = ("verde", f"en verde: {', '.join(sorted(checks))}") if checks else (
+            "pendiente", "ningún check del commit actual aún")
     return dict(estado=estado, motivo=motivo, ejecucion=ejecucion, checks=checks, ambiguos=sorted(sin_sha | empates))
 
 

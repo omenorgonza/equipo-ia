@@ -99,6 +99,16 @@ class EstadoCI(unittest.TestCase):
         nuevo = self.estado([chk(100), chk(101, "FAILURE", sha=None)])  # el más nuevo podría ser el vigente
         self.assertEqual((nuevo["estado"], nuevo["motivo"]), ("ambiguo", "SHA desconocido en ensayos"))
 
+    def test_cancelado_sin_sha_no_vuelve_ambiguo(self):
+        r = self.estado([chk(100), chk(101, "CANCELLED", sha=None)])
+        self.assertEqual((r["estado"], r["ejecucion"]["id"]), ("verde", 100))
+
+    def test_orden_desconocido_no_es_verde(self):
+        sin_datos = {"name": "ensayos", "status": "COMPLETED", "conclusion": "FAILURE", "headSha": "abc123"}
+        r = self.estado([chk(100), sin_datos])
+        self.assertEqual((r["estado"], r["motivo"]), ("ambiguo", "resultados contradictorios en ensayos"))
+        self.assertEqual(self.estado([chk(100), dict(sin_datos, conclusion="SUCCESS")])["estado"], "verde")
+
     def test_sin_ci_y_ambiguo_no_son_verde(self):
         self.assertEqual(self.estado([])["estado"], "sin_ci")
         self.assertEqual(self.estado(None)["estado"], "sin_ci")
