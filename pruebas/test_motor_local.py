@@ -93,3 +93,40 @@ class MotorLocal(unittest.TestCase):
         self.sondeo.return_value = False, ""
         self.comprobar_escalado("Ollama no responde")
         self.arranque.assert_not_called()
+
+
+@patch.dict(ML.os.environ, {"WSL_DISTRO_NAME": "Ubuntu"})
+@unittest.skipUnless(ML.os.name == "posix", "Simula WSL sobre POSIX")
+class MotorWSL(unittest.TestCase):
+    cfg = {"ollama_url": "http://127.0.0.1:11434"}
+
+    def test_arranca_windows_y_continua(self):
+        comprobar = Mock(side_effect=[(False, ""), (True, "")])
+        with patch.object(ML.shutil, "which", return_value="/mnt/c/ollama.exe") as buscar, \
+                patch.object(ML.subprocess, "Popen") as lanzar, patch.object(ML.time, "sleep"):
+            ML.preparar(self.cfg, {}, comprobar)
+        buscar.assert_called_once_with("ollama.exe")
+        lanzar.assert_called_once()
+        self.assertEqual(lanzar.call_args.args[0], ["/mnt/c/ollama.exe", "serve"])
+
+    def test_instalacion_fuera_del_path(self):
+        with patch.object(ML.shutil, "which", return_value=None), patch.object(ML.subprocess, "Popen") as lanzar:
+            ML.arrancar()
+        comando = lanzar.call_args.args[0]
+        self.assertEqual(comando[0], "powershell.exe")
+        self.assertIn("LOCALAPPDATA", comando[-1])
+        self.assertIn("ollama.exe", comando[-1])
+
+    def test_ram_del_anfitrion(self):
+        comprobar = Mock(return_value=(True, ""))
+        agente = {"ram_minima_gb": 21}
+        with patch.object(ML.subprocess, "check_output", side_effect=[b"4718592", b"26214400", OSError()]) as ps, \
+                patch.object(Path, "read_text", side_effect=AssertionError):
+            with self.assertRaisesRegex(ML.NoDisponible, "RAM libre 4.5"):
+                ML.preparar(self.cfg, agente, comprobar)
+            comprobar.assert_not_called()
+            ML.preparar(self.cfg, agente, comprobar)
+            comprobar.assert_called_once()
+            self.assertIsNone(ML.ram_libre_gb())
+        self.assertEqual(ps.call_args.args[0][0], "powershell.exe")
+        self.assertIn("FreePhysicalMemory", ps.call_args.args[0][-1])

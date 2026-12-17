@@ -266,7 +266,10 @@ Si Ollama no responde en HTTP local por el puerto 11434, el coordinador intenta 
 con `escalar_fallos` activo la tarea pasa directamente al siguiente agente disponible. El comentario
 indica el motivo. Si no queda otro agente, se pausa con el diagnóstico **Motor local no disponible**.
 
-En Windows y Linux puedes fijar `"ram_minima_gb": 21` en el agente para saltarlo si hay menos de
+Desde WSL se arranca `ollama.exe` de Windows y se consulta la RAM de Windows con `powershell.exe`.
+Si el ejecutable de Ollama no está en el PATH, PowerShell busca la instalación en `%LOCALAPPDATA%\Programs\Ollama`.
+
+En Windows, WSL y Linux puedes fijar `"ram_minima_gb": 21` en el agente para saltarlo si hay menos de
 21 GiB disponibles antes de arrancar. Con cero, sin dato de memoria o con un servidor remoto se omite la comprobación.
 
 Para tareas medianas sin coste, un modelo de Ollama más grande (por ejemplo `gpt-oss:20b` con 32k de contexto):

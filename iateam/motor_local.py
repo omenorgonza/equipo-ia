@@ -2,7 +2,9 @@
 import ctypes
 import os
 from pathlib import Path
+import platform
 import re
+import shutil
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -18,9 +20,21 @@ class NoDisponible(Bloqueo):
                          "Comprueba Ollama y la memoria libre o cambia de agente y reanuda.")
 
 
+def en_wsl():
+    return os.name == "posix" and ("WSL_DISTRO_NAME" in os.environ or "microsoft" in platform.release().lower())
+
+
+def powershell(comando):
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", comando]
+
+
 def ram_libre_gb():
     """Memoria disponible en GiB, o None si el sistema no la ofrece."""
     try:
+        if en_wsl():
+            consulta = powershell("(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory")
+            kib = subprocess.check_output(consulta, timeout=5, stderr=subprocess.DEVNULL)
+            return int(kib) / 2**20
         if os.name == "nt":
             # MEMORYSTATUSEX: longitud, carga y siete contadores de 64 bits.
             datos = (ctypes.c_uint64 * 8)()
@@ -31,18 +45,22 @@ def ram_libre_gb():
             for linea in Path("/proc/meminfo").read_text().splitlines():
                 if linea.startswith("MemAvailable:"):
                     return int(linea.split()[1]) / 2**20
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
     return None
 
 
 def arrancar():
-    binario = "ollama"
-    if os.name == "nt":
+    comando = ["ollama", "serve"]
+    if en_wsl():
+        exe = shutil.which("ollama.exe")
+        comando = [exe, "serve"] if exe else powershell(
+            r'& "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve')
+    elif os.name == "nt":
         exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe"
         if exe.is_file():
-            binario = str(exe)
-    return subprocess.Popen([binario, "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            comando[0] = str(exe)
+    return subprocess.Popen(comando, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
