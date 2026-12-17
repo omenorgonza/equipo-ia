@@ -4,6 +4,7 @@
 Recoge issues preparadas por el Team Leader (Codex) en GitHub, invoca al
 desarrollador asignado (Claude Code, Codex u OpenCode + Ollama) en un git worktree
 propio y devuelve una PR con pruebas.
+Solo usa la biblioteca estándar de Python.
 
 Operaciones principales:
   diagnostico          Comprueba entorno, versiones, GitHub y Ollama.
@@ -47,6 +48,7 @@ sys.path.insert(0, str(LAB / "repo-plantilla" / ".equipo-ia"))
 import tablero_lib as T  # noqa: E402
 from iateam import evaluacion as E, lecciones as L, orden_integracion  # noqa: E402  — E: reparto de local-plus (#282)
 import diagnosticos as D  # noqa: E402  — #58: diagnóstico claro, árbol de soluciones y arreglos automáticos
+# R3 (#198) Reexportamos las utilidades de sistema para conservar la interfaz del coordinador.
 from iateam.sistema import (  # noqa: E402,F401
     ENV_PREFIJOS_PROHIBIDOS, IS_WIN, _paginas_json, _print_lock, ahora, ejecutar, ejecutar_en_directo,
     entorno_limpio, env_con_pwd, expandir, fusionar, log, matar_arbol, pid_vivo, redactar, reloj, resolver_bin,
