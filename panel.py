@@ -798,11 +798,12 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         its = t.items() if its is None else its
         try:
             escribir = parado and T.CAMPO_SIGUIENTE in t.campos
-            rec = t.siguiente(repos, escribir=escribir, items=its, solapes=T.respetar_solapes(cfg))
+            rec = t.siguiente(repos, escribir=escribir, items=its, solapes=T.respetar_solapes(cfg),
+                              requeridos_por_repo=T.checks_por_repo(cfg))
         except Exception as e:  # noqa: BLE001 — sin recomendación, el resto del panel sigue
             rec = {"error": str(e)[:300]}
         try:
-            orden = C.orden_integracion.consultar(its, E.gh_bin(), C.GH)
+            orden = C.orden_integracion.consultar(its, E.gh_bin(), C.GH, T.checks_por_repo(cfg))
             rec = C.orden_integracion.actualizar_recomendacion(rec, orden, its)
         except Exception as e:  # noqa: BLE001 — conserva las tarjetas si falla la lectura del orden
             orden = {"error": str(e)[:300]}

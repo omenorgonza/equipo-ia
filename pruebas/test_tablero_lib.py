@@ -200,5 +200,39 @@ class PanelCI(unittest.TestCase):
                     self.assertIn(info["ci_motivo"], rec["tarjetas"][("o/r", 1)])
 
 
+    def test_tablero_y_orden_usan_la_configuracion_real(self):
+        from iateam import orden_integracion as O
+
+        cfg = {"repo": "O/R", "ci": {"checks": ["ensayos", "unitarias"]}}
+        requeridos = T.checks_por_repo(cfg)
+        tablero = T.Tablero("o", 1)
+        item = dict(repo="o/r", numero=1, estado=T.REVIEW, abierta=True, titulo="CI", etiquetas=[], bloqueo="")
+        casos = [
+            ([], False, False),
+            ([chk(100)], False, False),
+            ([chk(100), chk(100, nombre="unitarias"), chk(103, "FAILURE", "opcional")], False, True),
+            ([], True, False),
+        ]
+        for checks, conflicto, integrar in casos:
+            with self.subTest(checks=checks, conflicto=conflicto):
+                pr = dict(number=2, headRefName="fix/issue-1", headRefOid="abc123", statusCheckRollup=checks, url="https://github.com/o/r/pull/2",
+                          mergeable="CONFLICTING" if conflicto else "MERGEABLE")
+
+                def gh(_bin, *args, **_kw):
+                    payload = [pr] if args[0] == "pr" else dict(
+                        status="completed", conclusion="success", head_sha="abc123")
+                    return Mock(returncode=0, stdout=json.dumps(payload))
+
+                github = Mock()
+                github.return_value.bloqueada_por.return_value = []
+                with patch.object(T, "_gh", side_effect=gh):
+                    rec = tablero.siguiente(["o/r"], items=[item], requeridos_por_repo=requeridos)
+                    orden = O.consultar([item], ["gh"], github, requeridos)
+                rec = O.actualizar_recomendacion(rec, orden, [item])
+                self.assertEqual(any(a["tipo"] == "integrar" for a in rec["acciones"]), integrar)
+                if conflicto:
+                    self.assertIn("conflictos", rec["tarjetas"][("o/r", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

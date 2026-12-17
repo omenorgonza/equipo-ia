@@ -339,7 +339,7 @@ def integrar(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, ordenar, ruta_cuen
     if not review:
         return []
     orden = ordenar(cola.items)
-    prs = dict(T.prs_abiertas(cfg["repo"], cfg["gh_bin"]))
+    prs = dict(T.prs_abiertas(cfg["repo"], cfg["gh_bin"], requeridos=T.checks_por_repo(cfg).get(repo)))
     cuenta, integradas = _cuenta(ruta_cuenta, hoy), []
     por_clave = {(it["repo"].lower(), it["numero"]): it for it in cola.items}
     for e in orden:

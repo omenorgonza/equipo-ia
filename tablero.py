@@ -335,7 +335,8 @@ def cmd_siguiente(a) -> None:
            "--data-type", "TEXT")
         print(f"Campo {T.CAMPO_SIGUIENTE}: creado")
         t._campos = None
-    rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=escribir, solapes=cfg["solapes"]["respetar"])
+    rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=escribir, solapes=cfg["solapes"]["respetar"],
+                      requeridos_por_repo=T.checks_por_repo(cfg))
     print(rec["resumen"])
     for i, ac in enumerate(rec["acciones"], 1):
         print(f"  {i}. {ac['texto']}" + (f"   → python3 equipo.py {C.PROYECTO} {ac['comando']}"

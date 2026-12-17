@@ -1283,7 +1283,8 @@ def actualizar_siguiente(cfg: dict) -> dict | None:
     try:
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
         rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=True,
-                          solapes=(cfg.get("solapes") or {}).get("respetar", True))
+                          solapes=(cfg.get("solapes") or {}).get("respetar", True),
+                          requeridos_por_repo=T.checks_por_repo(cfg))
     except Exception as e:  # noqa: BLE001
         log(f"Siguiente paso: no pude actualizarlo ({str(e)[:200]})")
         return None
@@ -3953,7 +3954,8 @@ class Procesador:
     def prs_abiertas(self) -> dict | None:
         """PR abiertas del repo por (repo, issue) con sus archivos cambiados; None si GitHub no responde."""
         try:
-            return {(self.repo.lower(), n): info for n, info in T.prs_abiertas(self.repo, self.cfg["gh_bin"]).items()}
+            prs = T.prs_abiertas(self.repo, self.cfg["gh_bin"], requeridos=T.checks_por_repo(self.cfg).get(self.repo.lower()))
+            return {(self.repo.lower(), n): info for n, info in prs.items()}
         except T.ErrorTablero as e:
             log(f"Cola: no pude leer las PR abiertas ({_corto(str(e), 200)}); las tarjetas que no son «orden:libre» "
                 "esperan a la próxima vuelta para no arrancar a ciegas")
@@ -7121,7 +7123,7 @@ def integracion_automatica(cfg: dict, cola, resumen: dict) -> list[int]:
     with contextlib.closing(db()) as con:  # #293: las aceptadas con hallazgos pendientes las integra Óscar
         integradas = A.integrar(
             cfg, cola, PD / "config.json", STOP_PATH, T,
-            lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH),
+            lambda items: orden_integracion.consultar(items, cfg["gh_bin"], GH, T.checks_por_repo(cfg)),
             ESTADO / "integraciones.json", resumen, pedir_actualizacion, time.strftime("%Y-%m-%d"), D.mencion(cfg),
             al_integrar=lambda n: A.anotar_integrada(con, cfg["repo"], n),
             pendientes=lambda n: A.aceptada_con_pendientes(

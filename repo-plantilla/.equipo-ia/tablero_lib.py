@@ -245,14 +245,15 @@ class Tablero:
         self.graphql(q, p=self.id, i=item)
 
     def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None,
-                  solapes: bool = True) -> dict:
+                  solapes: bool = True, requeridos_por_repo: dict | None = None) -> dict:
         """`recomendar` con las PR abiertas de `repos`; con `escribir`, actualiza el campo Siguiente que cambie.
         Añade `escritas` (None si no se escribió) y `error_prs`; `solapes` activa el distintivo 🟢/🟡 de To Do."""
         items = self.items() if items is None else items
         prs, error, sin_prs = {}, None, set()
         for repo in repos:
             try:
-                for n, info in prs_abiertas(repo, self.gh_bin, self.env).items():
+                requeridos = (requeridos_por_repo or {}).get(repo.lower())
+                for n, info in prs_abiertas(repo, self.gh_bin, self.env, requeridos=requeridos).items():
                     prs[(repo.lower(), n)] = info
             except ErrorTablero as e:
                 error = str(e)
@@ -446,8 +447,18 @@ def _resultado(c: dict) -> tuple:
     return fin, estado, c.get("detailsUrl") or c.get("targetUrl") or ""
 
 
+def checks_por_repo(cfg: dict) -> dict:
+    """Checks del repo gestionado por esta configuración, no de otros proyectos del tablero."""
+    repo = cfg.get("repo")
+    checks = (cfg.get("ci") or {}).get("checks")
+    return {repo.lower(): checks} if repo and checks else {}
+
+
 def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, requeridos=None) -> dict:
     """Rollup → {estado: verde|rojo|pendiente|sin_ci|ambiguo, motivo, ejecucion, checks} con los checks vigentes."""
+    if not rollup and requeridos:
+        return dict(estado="pendiente", motivo="sin resultado aún: " + ", ".join(sorted(requeridos)),
+                    ejecucion=None, checks={}, ambiguos=[])
     if not rollup or not isinstance(rollup, list) or not all(isinstance(c, dict) and (c.get("name") or c.get("context"))
                                                               for c in rollup):  # sin checks o ilegibles
         return {"estado": "ambiguo" if rollup else "sin_ci", "motivo": "checks ilegibles" if rollup else
@@ -608,13 +619,13 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         if not pr:
             textos[_clave(it)] = "🔍 revisar en GitHub: no encuentro su PR abierta"
             continue
-        if pr["ci"] == "rojo":
+        if pr["conflicto"]:
+            arreglos.append((it, f"PR #{pr['pr']} con conflictos: resolver en GitHub", None))
+        elif pr["ci"] == "rojo":
             arreglos.append((it, f"CI en rojo en la PR #{pr['pr']}: reanudar {n} --desde agente", f"reanudar {n} --desde agente"))
         elif pr["ci"] != "verde" or pr["borrador"]:
             aviso = "⏳ espera" if pr["ci"] == "pendiente" or pr["borrador"] else "🔍 revisa"
             textos[_clave(it)] = f"{aviso} la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
-        elif pr["conflicto"]:
-            arreglos.append((it, f"PR #{pr['pr']} con conflictos: resolver en GitHub", None))
         else:
             bloquea = [(d, donde) for d, donde in deps_sin_integrar(it) if (it["repo"].lower(), d) not in a_integrar]
             if bloquea:

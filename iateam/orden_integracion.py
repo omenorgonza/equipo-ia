@@ -91,11 +91,11 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
     return orden
 
 
-def consultar(items: list[dict], gh_bin: list[str], github) -> list[dict]:
+def consultar(items: list[dict], gh_bin: list[str], github, requeridos_por_repo=None) -> list[dict]:
     """Lee las PR y dependencias de Review sin modificar el tablero ni GitHub."""
     review = [it for it in items if it["abierta"] and it["estado"] == T.REVIEW]
     repos = {it["repo"] for it in review}
-    prs = {(repo.lower(), n): pr for repo in sorted(repos) for n, pr in T.prs_abiertas(repo, gh_bin).items()}
+    prs = {(repo.lower(), n): pr for repo in sorted(repos) for n, pr in T.prs_abiertas(repo, gh_bin, requeridos=(requeridos_por_repo or {}).get(repo.lower())).items()}
     indice = {clave(it): it for it in items}
     bloqueos = {}
     for it in review:
@@ -163,7 +163,7 @@ def comando(cargar_config, github):
             raise SystemExit("El proyecto no tiene tablero configurado.")
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
         try:
-            orden = consultar(t.items(), cfg["gh_bin"], github)
+            orden = consultar(t.items(), cfg["gh_bin"], github, T.checks_por_repo(cfg))
         except (RuntimeError, Transitorio) as e:
             raise SystemExit(f"No se pudo calcular el orden de integración: {e}") from e
         print(linea(orden))
