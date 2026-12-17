@@ -13,8 +13,15 @@ Solo biblioteca estándar; este módulo no importa coordinador.py (recibe lo que
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 
 from iateam.sistema import log
+
+_PLANTILLA = str(Path(__file__).resolve().parents[1] / "repo-plantilla" / ".equipo-ia")
+if _PLANTILLA not in sys.path:
+    sys.path.insert(0, _PLANTILLA)
+import tablero_lib as T  # noqa: E402
 
 ETIQUETA_COMPLETO = "ensayo:completo"
 # Línea que `cuerpo_subtarea` escribe en cada hija: «_Subtarea 2 de 3 de #40 (…)._»
@@ -60,37 +67,20 @@ def marcar_nivel(gh, parsear, numero: int, datos: dict, cuerpo: str, pr: int) ->
 
 
 # --- La CI de la PR (#259) ---------------------------------------------------------------------------------------
-# Con `ensayo:completo` la PR lanza dos ejecuciones (`opened` y `labeled`) y la concurrencia cancela la primera: sus
-# checks siguen en el rollup. Por cada check requerido cuenta solo el de la ejecución más nueva no cancelada.
+# La regla vive en tablero_lib.estado_ci (#340): por check, el del SHA actual, ejecución más nueva y no cancelada.
 VERDES = ("SUCCESS", "NEUTRAL", "SKIPPED")
-_RE_RUN = re.compile(r"/actions/runs/(\d+)")
 
 
-def _orden(c: dict) -> tuple:
-    """Más nueva = id de ejecución mayor (GitHub los da crecientes); a igual id, la que empezó después."""
-    m = _RE_RUN.search(c.get("detailsUrl") or c.get("targetUrl") or "")
-    return int(m.group(1)) if m else 0, c.get("startedAt") or c.get("createdAt") or ""
-
-
-def checks_vigentes(rollup: list | None, requeridos, cancelada=lambda c: False) -> dict:
+def checks_vigentes(rollup: list | None, requeridos, cancelada=lambda c: False, sha=None, sha_de=None) -> dict:
     """statusCheckRollup → {nombre: (terminado, estado, url)} de los checks requeridos vigentes."""
-    elegidos: dict[str, dict] = {}
-    for c in rollup or []:
-        nombre = c.get("name") or c.get("context")
-        if nombre in requeridos and not cancelada(c) and \
-                (nombre not in elegidos or _orden(c) >= _orden(elegidos[nombre])):
-            elegidos[nombre] = c
-    res = {}
-    for nombre, c in elegidos.items():
-        estado = (c.get("conclusion") or c.get("state") or "").upper()
-        terminado = (c.get("status") or "COMPLETED").upper() == "COMPLETED" and \
-            estado not in ("", "PENDING", "EXPECTED", "CANCELLED")
-        res[nombre] = (terminado, estado, c.get("detailsUrl") or c.get("targetUrl") or "")
-    return res
+    r = T.estado_ci(rollup, sha, cancelada, sha_de, set(requeridos))
+    # Un check ambiguo (SHA desconocido, empate) queda sin terminar: así estado_ci nunca lo da por verde.
+    return {**r["checks"], **{n: (False, "AMBIGUO", r["checks"].get(n, (0, 0, ""))[2]) for n in r["ambiguos"]}}
 
 
 def estado_ci(checks: dict, requeridos) -> str:
-    """«pendiente» (falta algún requerido o sigue en curso), «verde» o «rojo»."""
-    if not set(requeridos) <= set(checks) or not all(t for t, _, _ in checks.values()):
-        return "pendiente"
-    return "verde" if all(e in VERDES for _, e, _ in checks.values()) else "rojo"
+    """«verde» o «rojo» según tablero_lib.estado_ci; lo demás (en curso, sin_ci, ambiguo) es «pendiente»."""
+    rollup = [{"name": n, "status": "COMPLETED" if t else "IN_PROGRESS", "conclusion": e, "detailsUrl": u}
+              for n, (t, e, u) in checks.items()]
+    estado = T.estado_ci(rollup, requeridos=set(requeridos))["estado"]
+    return estado if estado in ("verde", "rojo") else "pendiente"
