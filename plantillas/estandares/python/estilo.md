@@ -10,15 +10,18 @@ usa hasta 79 caracteres por línea y 72 en comentarios y docstrings.
 
 ## COM-01
 
-Comenta en breve: una o dos líneas por docstring y comentario,
-diciendo el porqué y no el cómo; el detalle que sobra va en la
-PR, en la issue o en `docs/`, no en el código. En la #134 la CI
-falló por el trinquete de tamaño: un módulo creció 59 líneas casi
-todo en docstrings y comentarios largos que hubo que compactar a mano.
+Comenta en breve. Dedica una o dos líneas a cada docstring o comentario.
+Explica por qué se tomó una decisión y evita repetir lo que hace el
+código. Deja el contexto del cambio en la PR o en la issue y guarda
+las explicaciones de consulta habitual en `docs/`.
 
-COM-01 queda fuera de `bloquea:` a propósito: es una recomendación,
-porque el tope de líneas de la CI ya frena el exceso y medir «breve»
-es subjetivo.
+COM-01 es orientativa y por eso queda fuera de `bloquea:`. El revisor
+puede sugerir que se acorte un comentario o docstring, pero la extensión
+por sí sola no bloquea la revisión.
+
+La CI ya limita el crecimiento de los módulos. En la #134, un módulo
+creció 59 líneas, casi todas de docstrings y comentarios largos. Hubo
+que acortarlos para superar el trinquete de tamaño de la CI.
 
 Bueno:
 
