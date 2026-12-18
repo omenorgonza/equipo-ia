@@ -396,19 +396,22 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
     """Por qué espera una tarjeta de To Do ({tras, pr, archivos, texto}; None si puede arrancar): comparte archivos
     con una PR abierta, una tarea en curso o una de `por_delante` ([{repo, numero, archivos}])."""
     repo = repo.lower()
+    coincidencias = []
     for o in ocupado:  # solo el trabajo del mismo repo: un archivo con igual nombre en otro repo no es solape
         if o["repo"].lower() != repo or o["numero"] == numero:
             continue
         c = archivos_compartidos(archivos, o["archivos"])
         if not c:
             continue
-        lista = ", ".join(c[:3])
-        if o["donde"] == "pr":
-            texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con su PR #{o['pr']} (arranca al integrarla)"
-        else:
-            texto = f"🟡 en cola tras #{o['numero']}: comparte {lista} con esa tarea en curso"
-        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "texto": texto,
-                "donde": "pr" if o["donde"] == "pr" else "doing"}
+        coincidencias.append((o, c))
+    if coincidencias:
+        o, c = coincidencias[0]
+        detalles = []
+        for otra, comunes in coincidencias:
+            con = f"su PR #{otra['pr']}" if otra["donde"] == "pr" else "esa tarea en curso"
+            detalles.append(f"tras #{otra['numero']}: comparte {', '.join(comunes[:3])} con {con}")
+        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "donde": o["donde"],
+                "texto": "🟡 en cola " + " · ".join(detalles)}
     for o in por_delante:
         if o["repo"].lower() != repo or o["numero"] == numero:
             continue
@@ -515,6 +518,13 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 faltan.append((d, "en review, sin integrar" if dep["estado"] == REVIEW else f"en {dep['estado'] or 'sin estado'}"))
         return faltan
 
+    def dependencia(repo, numero, nombre):
+        pr = prs.get((repo.lower(), numero))
+        return f"{nombre} (PR #{pr['pr']})" if pr else nombre
+
+    def describir(it, deps):
+        return ", ".join(f"{dependencia(it['repo'], n, f'#{n}')} ({estado})" for n, estado in deps)
+
     def titulo(it):
         t = it.get("titulo") or ""
         return t if len(t) <= 60 else t[:59] + "…"
@@ -563,7 +573,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         else:
             bloquea = [(d, donde) for d, donde in deps_sin_integrar(it) if (it["repo"].lower(), d) not in a_integrar]
             if bloquea:
-                espera(it, f"espera dependencia #{bloquea[0][0]} ({bloquea[0][1]}) antes de integrar", "dependencia")
+                espera(it, f"espera dependencia {describir(it, bloquea)} antes de integrar", "dependencia")
             else:
                 motivos[k] = "pr_por_integrar"
                 a_integrar.add(_clave(it))
@@ -601,12 +611,20 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             if externas or bloquean:
                 dep = externas[0] if externas else None
                 numero = dep["numero"] if dep else bloquean[0][0]
+                if externas:
+                    nombres = []
+                    for d in externas:
+                        ref = dependencia(d["repo"], d["numero"], d["texto"])
+                        donde = f"en {d['estado']}" if d["estado"] else "fuera del tablero"
+                        nombres.append(f"{ref} ({donde})")
+                    detalle = ", ".join(nombres)
+                else:
+                    detalle = describir(it, bloquean)
                 nombre = dep["texto"] if dep else f"#{numero}"
-                donde = (f"en {dep['estado']}" if dep["estado"] else "fuera del tablero") if dep else bloquean[0][1]
                 motivos[k] = "dependencia"
                 prefijo = "🟡" if solapes else "⏳"
                 texto = f"{prefijo} espera dependencia {nombre}"
-                motivo = textos[k] = f"{texto} ({donde})"
+                motivo = textos[k] = f"{prefijo} espera dependencia {detalle}"
                 if solapes:
                     distintivos[k] = {"tipo": "en_cola", "texto": texto, "motivo": motivo, "tras": numero}
                 en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": numero,
@@ -661,12 +679,12 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             continue
         deps = deps_sin_integrar(it)
         if deps:
-            espera(it, f"espera dependencia #{deps[0][0]} ({deps[0][1]})", "dependencia")
+            espera(it, f"espera dependencia {describir(it, deps)}", "dependencia")
             continue
-        choque = next(((desc, c) for otra, archivos, desc in ocupados if otra is not it
-                       for c in [archivos_compartidos(d["archivos"], archivos)] if c), None)
-        if choque:
-            espera(it, f"espera: comparte {', '.join(choque[1][:3])} con {choque[0]}")
+        choques = [f"comparte {', '.join(c[:3])} con {desc}" for otra, archivos, desc in ocupados
+                   if otra is not it and (c := archivos_compartidos(d["archivos"], archivos))]
+        if choques:
+            espera(it, "espera: " + " · ".join(choques))
             continue
         previa = next(((otra, c) for otra, archivos in recomendadas
                        for c in [archivos_compartidos(d["archivos"], archivos)] if c), None)

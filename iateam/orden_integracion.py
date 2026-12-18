@@ -79,9 +79,10 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
             k = min(listas, key=lambda x: (T.rango_prioridad(candidatas[x].get("prioridad")), edad(x)))
             conflicto = prs[k]["conflicto"]
             notas = [
-                f"comparte {', '.join(comunes)} con #{anterior['numero']}"
+                f"comparte {', '.join(comunes)} con #{anterior['numero']} (PR #{anterior['pr']})"
                 for anterior in orden if (comunes := solapes.get(frozenset((clave(anterior), k))))
             ]
+            notas.extend(f"depende de #{a['numero']} (PR #{a['pr']})" for a in orden if clave(a) in deps[k])
             if conflicto:
                 notas.append("resolver conflictos antes de integrar")
             orden.append({"repo": candidatas[k]["repo"], "numero": k[1], "pr": prs[k]["pr"],
@@ -156,6 +157,8 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) ->
         if len(titulo) > 60:
             titulo = titulo[:59] + "…"
         texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {titulo})"
+        if entrada.get("nota"):
+            texto += f" · {entrada['nota']}"
         integraciones.append({"tipo": "integrar", "numero": it["numero"], "repo": it["repo"], "texto": texto,
                               "comando": None, "url": entrada["url"] or it["url"]})
     acciones = integraciones + otras
