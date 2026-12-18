@@ -1,0 +1,117 @@
+"""Motivo de cada tarjeta y publicación de Siguiente con GitHub simulado."""
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import coordinador as C
+from iateam import orden_integracion as O
+
+T = C.T
+K = ("o/r", 1)
+
+
+def tarjeta(n=1, estado=T.REVIEW, deps=""):
+    return dict(numero=n, repo="O/R", estado=estado, titulo="Cambio", abierta=True,
+                etiquetas=[], bloqueo="", item_id=str(n), url="issue", prioridad="P2",
+                cuerpo=f"### Archivos permitidos\na.py\n### Dependencias\n{deps}")
+
+
+def pr(ci="verde"):
+    return dict(pr=11, ci=ci, conflicto=False, borrador=False, archivos=["a.py"], url="pr")
+
+
+class Espera(unittest.TestCase):
+    def test_motivos(self):
+        otra = tarjeta(2, T.DOING)
+        casos = [
+            ("en_curso", [tarjeta(1, T.DOING)], {}, ()),
+            ("pr_por_integrar", [tarjeta()], {K: pr()}, ()),
+            ("tope", [tarjeta()], {K: pr()}, {"o/r#11"}),
+            ("solape", [tarjeta(1, T.TODO), otra], {}, ()),
+            ("dependencia", [tarjeta(1, T.TODO, "#2"), otra], {}, ()),
+            ("ci_pendiente", [tarjeta()], {K: pr("pendiente")}, ()),
+            ("fallo_real", [tarjeta()], {K: pr("rojo")}, ()),
+        ]
+        for motivo, items, prs, topes in casos:
+            with self.subTest(motivo=motivo):
+                rec = T.recomendar(items, prs, topes=topes)
+                self.assertEqual(rec["motivos"][K], motivo)
+                self.assertTrue(rec["tarjetas"][K])
+                self.assertEqual(any("--desde agente" in (a["comando"] or "") for a in rec["acciones"]),
+                                 motivo == "fallo_real")
+
+    def test_cancelada_sustituida(self):
+        checks = [dict(name="test", conclusion=c, headSha="abc") for c in ("CANCELLED", "SUCCESS")]
+        ci = T.estado_ci(checks, "abc")
+        it = dict(tarjeta(), bloqueo="CI en rojo")
+        rec = T.recomendar([it], {K: pr(ci["estado"])})
+        self.assertEqual(rec["motivos"][K], "pr_por_integrar")
+        self.assertEqual([a["tipo"] for a in rec["acciones"]], ["integrar"])
+
+    def test_bloqueo_antiguo_en_doing(self):
+        it = dict(tarjeta(1, T.DOING), bloqueo="CI en rojo: test")
+        for ci, motivo in (("verde", "pr_por_integrar"), ("pendiente", "ci_pendiente")):
+            rec = T.recomendar([it], {K: pr(ci)})
+            self.assertEqual(rec["motivos"][K], motivo)
+            self.assertFalse(rec["acciones"])
+
+    def test_tope_caduca_al_cambiar_de_dia(self):
+        cuenta = '{"fecha":"2026-01-01","n":1,"avisos_tope":["o/r#11"]}'
+        with patch.object(C.A, "leer", return_value={"activo": True}), \
+                patch.object(C.A, "max_integraciones", return_value=1), \
+                patch.object(Path, "read_text", return_value=cuenta), \
+                patch.object(C.A.time, "strftime", side_effect=["2026-01-01", "2026-01-02"]):
+            self.assertEqual(C.A.topes_hoy(Path(".")), {"o/r#11"})
+            self.assertEqual(C.A.topes_hoy(Path(".")), set())
+
+    def test_dependencia_nativa_precede_al_solape(self):
+        gh = Mock()
+        gh.return_value.bloqueada_por.return_value = [dict(repo="o/s", numero=3, abierta=True, url="dep")]
+        items = [tarjeta(1, T.TODO), tarjeta(2, T.DOING)]
+        t = Mock(campos={T.CAMPO_SIGUIENTE: {}})
+        with patch.object(T, "prs_abiertas", return_value={}):
+            rec = O.lectura_panel(t, items, ["O/R"], True, True, gh, None, False)["siguiente"]
+        self.assertEqual(rec["motivos"][K], "dependencia")
+        self.assertIn("o/s#3", items[0]["siguiente"])
+        self.assertEqual(items[0]["siguiente"], rec["tarjetas"][K])
+        self.assertEqual(len(rec["en_cola"]), 1)
+
+    def test_panel_y_coordinador_escriben_el_mismo_texto(self):
+        gh = Mock()
+        gh.return_value.bloqueada_por.return_value = []
+        cfg = dict(fuente_cola="tablero", tablero=dict(owner="o", numero=1), repo="O/R", gh_bin=["gh"])
+        for ci, topes in (("verde", set()), ("verde", {"o/r#11"}), ("pendiente", set()), ("rojo", set())):
+            with self.subTest(ci=ci, topes=topes), patch.object(T, "prs_abiertas", return_value={1: pr(ci)}), \
+                    patch.object(T, "Tablero") as tablero, patch.object(C, "GH", gh), patch.object(C, "log"), \
+                    patch.object(C.A, "topes_hoy", return_value=topes):
+                t = tablero.return_value
+                t.campos = {T.CAMPO_SIGUIENTE: {}}
+                t.items.return_value = [tarjeta()]
+                panel = O.lectura_panel(t, [tarjeta()], ["O/R"], False, True, gh, None, False, topes=topes)
+                rec = C.actualizar_siguiente(cfg)
+                texto = panel["siguiente"]["tarjetas"][K]
+                self.assertEqual(rec["tarjetas"][K], texto)
+                t.poner_texto.assert_called_once_with("1", T.CAMPO_SIGUIENTE, texto)
+                if topes:
+                    self.assertIn("tope", texto)
+                    self.assertFalse(rec["acciones"])
+
+    def test_dependencia_sin_distintivo_de_solapes(self):
+        items = [tarjeta(1, T.TODO, "#2"), tarjeta(2, T.BACKLOG)]
+        rec = T.recomendar(items, {}, solapes=False)
+        self.assertEqual(rec["motivos"][K], "dependencia")
+        self.assertIn("dependencia #2", rec["tarjetas"][K])
+        self.assertIn("dependencia", rec["resumen"])
+        self.assertFalse(rec["distintivos"])
+        self.assertFalse(rec["acciones"])
+
+    def test_lectura_parcial_comparte_el_texto_sin_numeracion(self):
+        gh = Mock()
+        gh.return_value.bloqueada_por.return_value = []
+        t = Mock(campos={T.CAMPO_SIGUIENTE: {}})
+        with patch.object(T, "prs_abiertas", side_effect=T.ErrorTablero("sin PR")):
+            for escribir in (True, False):
+                it = dict(tarjeta(1, T.TODO), bloqueo="Pruebas fallidas")
+                rec = O.lectura_panel(t, [it], ["O/R"], escribir, True, gh, None, False)["siguiente"]
+                self.assertTrue(rec["tarjetas"][K].startswith("▶ reanudar 1"))
+                t.poner_texto.assert_called_once_with("1", T.CAMPO_SIGUIENTE, rec["tarjetas"][K])

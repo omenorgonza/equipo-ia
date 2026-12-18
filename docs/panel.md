@@ -14,6 +14,11 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
 
 ## Qué muestra
 
+El panel y el coordinador usan el mismo texto que el campo **Siguiente**. Cada tarjeta indica si hay trabajo
+en curso, una PR por integrar, un tope diario alcanzado, un solape, una dependencia, CI pendiente o un fallo real.
+Una dependencia que impide arrancar tiene prioridad sobre el solape. Si una ejecución cancelada ya tiene
+sustituta en verde, cuenta la nueva. Solo una CI en rojo vigente propone `--desde agente` en Siguiente.
+
 - **¿Qué hago ahora?**: el siguiente paso de cada proyecto (ver [Guía de uso](guia-uso.md#qué-hago-ahora)).
 - **Requiere tu atención**: PR por revisar, tarjetas bloqueadas, avisos de seguridad críticos/altos y CI en rojo
   en la rama principal, de todos los proyectos a la vez. También avisa cuando una tarea de To Do espera a otra

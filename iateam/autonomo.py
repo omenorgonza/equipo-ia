@@ -301,6 +301,15 @@ def _cuenta(ruta: Path, hoy: str) -> dict:
             "avisos_tope": avisos_tope[-200:] if isinstance(avisos_tope, list) else []}
 
 
+def topes_hoy(proyecto: Path) -> set[str]:
+    """PR aplazadas por el coordinador mientras siga agotado el cupo de hoy."""
+    ruta = proyecto / "config.json"
+    if not leer(ruta)["activo"] or not (tope := max_integraciones(ruta)):
+        return set()
+    cuenta = _cuenta(proyecto / "estado" / "integraciones.json", time.strftime("%Y-%m-%d"))
+    return set(cuenta["avisos_tope"]) if cuenta["n"] >= tope else set()
+
+
 def _guardar_cuenta(ruta: Path, d: dict) -> bool:
     try:
         Path(ruta).parent.mkdir(parents=True, exist_ok=True)

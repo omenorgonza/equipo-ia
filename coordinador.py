@@ -1275,17 +1275,16 @@ _ultimo_siguiente: dict[str, str] = {}
 
 
 def actualizar_siguiente(cfg: dict) -> dict | None:
-    """Recalcula el siguiente paso y rellena/vacía el campo Siguiente del tablero (solo lo que cambia).
-
-    Nunca interrumpe la cola: un fallo (sin campo, sin red) solo se anota en el log. El resumen se registra
-    cuando cambia, para que `vigilar` no repita la misma línea en cada ciclo."""
+    """Actualiza Siguiente como el panel y registra los cambios sin interrumpir la cola."""
     if cfg.get("fuente_cola") != "tablero" or not (cfg.get("tablero") or {}).get("numero"):
         return None
     tb = cfg["tablero"]
     try:
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
-        rec = t.siguiente(cfg.get("repos") or [cfg["repo"]], escribir=True,
-                          solapes=(cfg.get("solapes") or {}).get("respetar", True), requeridos_por_repo=T.checks_por_repo(cfg))
+        rec = orden_integracion.lectura_panel(t, t.items(), cfg.get("repos") or [cfg["repo"]], True,
+            T.respetar_solapes(cfg), GH, None, False, T.checks_por_repo(cfg), A.topes_hoy(PD))["siguiente"]
+        if rec.get("error"):
+            raise T.ErrorTablero(rec["error"])
     except Exception as e:  # noqa: BLE001
         log(f"Siguiente paso: no pude actualizarlo ({str(e)[:200]})")
         return None

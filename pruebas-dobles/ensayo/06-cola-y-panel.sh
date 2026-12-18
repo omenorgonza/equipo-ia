@@ -589,15 +589,17 @@ assert any(t['siguiente'].startswith('▶ 1 · integrar') for t in ts), ts
 assert all(t['siguiente'] for t in d['demo']['tarjetas'].get('Testing / Review', [])), ts" \
   && grep -q 'id="siguiente"' panel.html && grep -q "¿Qué hago ahora?" panel.html && grep -q "t.siguiente" panel.html \
   && ok "panel: banner «¿Qué hago ahora?» y siguiente paso por tarjeta" || mal "panel: banner del siguiente paso"
-curl -sf "http://127.0.0.1:$PUERTO/api/estado" | QC="$QC" QF="$QF" python3 -c "
+curl -sf "http://127.0.0.1:$PUERTO/api/estado" | QC="$QC" QF="$QF" NR="$NR" NS="$NS" ND="$ND" python3 -c "
 import json,os,sys; d={p['nombre']: p for p in json.load(sys.stdin)['proyectos']}
 qc, qf = int(os.environ['QC']), int(os.environ['QF'])
 todo = d['demo']['tarjetas'].get('To Do', [])
 f = next(t for t in todo if t['numero'] == qf)
 assert f['distintivo']['tipo'] == 'en_cola' and f['distintivo']['texto'] == f'🟡 en cola tras #{qc}', f
 assert 'otro.py' in f['distintivo']['motivo'] and f['siguiente'].startswith(f'🟡 en cola tras #{qc}'), f
-assert any((t.get('distintivo') or {}).get('tipo') == 'independiente' and t['distintivo']['texto'] == '🟢 independiente'
-           for t in todo), todo
+for n in (int(os.environ['NR']), int(os.environ['NS'])):
+    t = next(t for t in todo if t['numero'] == n)
+    assert t['motivo'] == 'dependencia' and t['distintivo']['tras'] == int(os.environ['ND']), t
+    assert t['distintivo']['motivo'] == t['siguiente'] and 'reanudar' not in t['siguiente'], t
 assert all(not t.get('distintivo') for g, ts in d['demo']['tarjetas'].items() if g != 'To Do' for t in ts)
 assert any(e['numero'] == qf for e in d['demo']['siguiente']['en_cola']), d['demo']['siguiente']" \
   && grep -q "htmlDistintivo(t)" panel.html && grep -q "En cola de To Do" panel.html \
@@ -1189,7 +1191,7 @@ dep_panel Backlog && ok "panel: «espera a #N» en To Do y aviso con la dependen
 mover_dep Planning && dep_panel Planning && ok "panel: aviso con la dependencia en Planning" || mal "panel: dependencia en Planning"
 mover_dep Doing && dep_panel vivo && ok "panel: dependencia en curso → espera sin aviso" || mal "panel: dependencia en curso"
 mover_dep Backlog
-grep -q "espera a" panel.html && grep -q "t.espera" panel.html && ok "panel.html pinta «espera a #N» con enlace" || mal "panel.html: espera a"
+grep -Fq 'href="${esc(t.espera[0].url)}"' panel.html && grep -Fq '>${esc(t.siguiente)}</a>' panel.html && ok "panel.html pinta «espera a #N» con enlace" || mal "panel.html: espera a"
 
 echo "== 5b. Guardar TABLERO_TOKEN desde el panel (tokens falsos; el valor no debe tocar disco ni respuestas)"
 XTOK=$(curl -s "http://127.0.0.1:$PUERTO/" | sed -n 's/.*const TOKEN = "\([^"]*\)".*/\1/p')
