@@ -21,9 +21,14 @@
 [10:40:00] #8: invocando agente 'claude'
 [10:44:00] #8: esperando la CI (test) en la PR #18
 [10:46:00] #8: la rama de la PR tiene commits nuevos (8a8a8a8a8a); cuenta la CI de ese commit
+[10:47:00] #8: ejecución 8001 de la CI cancelada (la sustituye la del commit 8a8a8a8a8a)
 [10:55:00] #8: CI en verde
 [11:00:00] #9: invocando agente 'claude'
 [11:10:00] #10: invocando agente 'local-plus'
 [11:15:00] #10: 'local-plus' falló (tests en rojo); intento 2/3 desde un worktree limpio
 [11:20:00] #11: invocando agente 'local-plus'
 [11:25:00] #11: esperando la CI (test) en la PR #21
+[11:30:00] #12: invocando agente 'claude'
+[11:34:00] #12: esperando la CI (test) en la PR #22
+[11:36:00] #12: la rama de la PR tiene commits nuevos (12c12c12c1); cuenta la CI de ese commit
+[11:45:00] #12: CI en verde

@@ -89,14 +89,16 @@ def _eventos(ruta: Path, autores, revisores):
 
 MUESTRA_MINIMA = 5  # tareas por agente (o del equipo) para concluir algo distinto de «más datos»
 CI_ESTADOS = {"rojo": "CI en rojo", "verde": "CI en verde", "sustituida": "CI cancelada y sustituida en verde",
+              "relanzada": "CI relanzada en verde sin constancia de cancelación",
               "pendiente": "CI pendiente"}  # último desenlace de cada tarea en el log
+CANCELADA = re.compile(r"ejecución \d+ de la CI cancelada\b")  # única prueba de cancelación que se acepta
 ATASCOS = (("PR con conflictos", "conflicto entre tareas"), ("Revisión entre agentes", "revisión sin acuerdo"))
 
 
 def _evidencias(ruta: Path) -> dict:
     """Separa por tarea los fallos propios del autor, los atascos entre roles y el desenlace de la CI."""
     tareas, propios, actual = defaultdict(set), defaultdict(Counter), {}
-    atascos, ci, relanzada = defaultdict(set), {}, set()
+    atascos, ci, relanzada, cancelada = defaultdict(set), {}, set(), set()
     try:
         lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -118,11 +120,18 @@ def _evidencias(ruta: Path) -> dict:
                 propios[actual[n]][(n, "CI en rojo")] += 1
         elif texto.startswith("esperando la CI ("):
             ci[n] = "pendiente"
+            relanzada -= {n}
+            cancelada -= {n}
         elif texto == "CI en verde":
-            ci[n] = "sustituida" if n in relanzada else "verde"
-            relanzada.discard(n)
+            # Un relanzamiento no prueba que se cancelara nada: hace falta la línea de la cancelación.
+            ci[n] = "sustituida" if n in cancelada else "relanzada" if n in relanzada else "verde"
+            relanzada -= {n}
+            cancelada -= {n}
+        elif CANCELADA.search(texto):
+            if ci.get(n) == "pendiente":
+                cancelada.add(n)
         elif re.match(r"PR #\d+ con «ensayo:completo»|la rama de la PR tiene commits nuevos", texto):
-            if ci.get(n) == "pendiente":  # solo cancela algo si ya corría una CI anterior
+            if ci.get(n) == "pendiente":  # solo pudo relanzar algo si ya corría una CI anterior
                 relanzada.add(n)
         elif texto.startswith("escala de '"):
             atascos["revisión sin acuerdo"].add(n)

@@ -33,11 +33,14 @@ el informe no cambia agentes, configuración ni tablero.
 - **Atasco entre roles**: conflicto entre tareas (PR con conflictos) o revisión sin acuerdo entre
   autor y revisor (escalado o rondas agotadas). Se cuenta para el equipo y no en contra del autor.
 - **CI**: cuenta el último desenlace de cada tarea. Solo el bloqueo por CI en rojo es un fallo real.
-  «CI cancelada y sustituida en verde» indica que la etiqueta `ensayo:completo` o un commit nuevo
-  relanzó la CI mientras ya había una en marcha. La ejecución nueva cancela la anterior y acaba en
-  verde. Si la etiqueta llega antes de la primera CI, no hay nada cancelado y cuenta como «CI en
-  verde». «CI pendiente» indica que
-  la tarea espera a la CI y aún no hay resultado.
+  «CI cancelada y sustituida en verde» exige que el log acredite la cancelación con una línea
+  `#N: ejecución <id> de la CI cancelada` durante la espera y que la CI acabe en verde. Un commit
+  nuevo o la etiqueta `ensayo:completo` con la CI en marcha no prueban que se cancelara nada: si
+  luego hay verde, cuenta como «CI relanzada en verde sin constancia de cancelación». Hoy el
+  coordinador descarta las ejecuciones canceladas sin anotarlo, así que en logs reales verás esa
+  segunda categoría. Si la etiqueta llega antes de la primera CI, cuenta como «CI en verde».
+  «CI pendiente» indica que la tarea espera a la CI y aún no hay resultado. Ninguna de estas, salvo
+  el rojo, cuenta como fallo.
 
 Cada autor recibe uno de estos veredictos según cuántas tareas suyas del log tuvieron algún fallo propio:
 
@@ -57,8 +60,10 @@ El equipo necesita también 5 tareas. Con dos o más tareas atascadas entre role
 [`pruebas-dobles/historial/vigilar.txt`](../pruebas-dobles/historial/vigilar.txt). No lanza agentes ni
 procesos, y comprueba que no cambia ningún archivo. En la demo, `claude` tiene dos atascos entre roles
 (#6 y #7) y aun así se mantiene. `local` falla en 3 de 5 tareas, así que la conclusión es probar
-sustituto. `local-plus` solo tiene 2 tareas, así que hay que recopilar más datos. En #8, un commit nuevo
-llegó con la primera CI en marcha, la canceló y la sustituta acabó en verde. No cuenta como fallo, y el rojo real de #3 sí.
+sustituto. `local-plus` solo tiene 2 tareas, así que hay que recopilar más datos. En #8, el log
+anota que la primera ejecución quedó cancelada y la sustituta acabó en verde. En #12 llega un commit
+nuevo con la CI en marcha, pero nada acredita una cancelación, así que el informe no la afirma.
+Ninguna de las dos cuenta como fallo, y el rojo real de #3 sí.
 La CI de #11 sigue pendiente y no se presenta como resuelta.
 El grupo 11 del ensayo lanza esta demo.
 

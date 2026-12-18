@@ -89,11 +89,16 @@ class Historial(unittest.TestCase):
         (self.estado / "vigilar.log").write_text(
             "#1: esperando la CI (test) en la PR #11\n#2: esperando la CI (test) en la PR #12\n#2: CI en verde\n"
             "#3: esperando la CI (test) en la PR #13\n#3: PR #13 con «ensayo:completo» (tarjeta suelta)\n"
+            "#3: ejecución 31 de la CI cancelada\n"
             "#3: CI en verde\n#4: PR #14 con «ensayo:completo» (tarjeta suelta)\n"
-            "#4: esperando la CI (test) en la PR #14\n#4: CI en verde\n", encoding="utf-8")
+            "#4: esperando la CI (test) en la PR #14\n#4: CI en verde\n"
+            "#5: esperando la CI (test) en la PR #15\n"
+            "#5: la rama de la PR tiene commits nuevos (5a5a5a5a5a); cuenta la CI de ese commit\n#5: CI en verde\n",
+            encoding="utf-8")
         equipo_ = historial.conclusiones(self.estado)[0]
-        # #4: etiqueta antes de la primera CI, así que no hubo ejecución cancelada
-        self.assertIn("CI en verde (#2, #4), CI cancelada y sustituida en verde (#3), CI pendiente (#1)", equipo_)
+        # #4: etiqueta antes de la primera CI; #5: commit nuevo sin constancia de que se cancelara la anterior
+        self.assertIn("CI en verde (#2, #4), CI cancelada y sustituida en verde (#3), "
+                      "CI relanzada en verde sin constancia de cancelación (#5), CI pendiente (#1)", equipo_)
 
     def test_muestra_pequena_pide_mas_datos(self):
         (self.estado / "vigilar.log").write_text(
