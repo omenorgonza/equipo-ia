@@ -1,20 +1,4 @@
-"""Diagnósticos del equipo (#58): avisa solo cuando una tarea tiene problemas, con la causa en lenguaje claro y un
-árbol de soluciones con la opción recomendada (⭐). Los comentarios mencionan al dueño y no se repiten mientras la
-causa no cambie (huella). Arreglos solos (coordinador.py, `Procesador.arreglos_automaticos` y la subida de la rama):
-conflictos (merge limpio con la base, sin el agente), index-lock (un `index.lock` viejo sin git en su worktree se
-retira), push (la rama ya está en GitHub pese a «fatal error in commit_refs») y cuota (se reanuda al renovarse).
-
-Móvil (#59): `/opcion N` o `/agente X` en la issue; el coordinador lo aplica en el ciclo siguiente (`ordenes_movil`).
-Aviso sencillo (#136): `traducir` pide «Qué ha pasado» a un traductor solo local (`diagnosticos.traductor`) o usa la
-plantilla; `registrar_intento`/`aplicar_intento` guardan la firma del fallo en estado/intentos.json y ponen «2.º
-intento · mismo fallo». `preparar_aviso` hace ambas y `guardar_opciones` la llama al pausar (`_bloquear`). Todo pasa
-por `filtrar_secretos`.
-
-Avisos del equipo en estado/avisos.json (los lee el panel): codigo-sin-cargar (falta `git pull` o reiniciar),
-bloqueo-mutuo (cola 🟡 tras una pausa; primero la raíz) y equipo-parado (To Do sin nadie que lo recoja).
-
-Solo biblioteca estándar. No importa coordinador.py (lo importa él).
-"""
+"""Diagnósticos, opciones de recuperación y avisos del equipo para el panel y GitHub."""
 from __future__ import annotations
 
 import hashlib
@@ -113,6 +97,8 @@ PLANTILLAS_AVISO = {
                      "La espera no borra trabajo."),
     "pruebas": ("Una comprobación de la tarea falló en el equipo que hizo los cambios.",
                 "El fallo de la comprobación no borra los cambios."),
+    "motor-local": ("Ollama no responde o no ha podido cargar el modelo.",
+                    "Los cambios guardados siguen en el equipo."),
     "desborde": ("El asistente se quedó sin espacio: los archivos que leyó y su respuesta no le cabían en la "
                  "memoria y se cortó antes de terminar.",
                  "Lo ya guardado sigue ahí. Lo que el asistente estaba escribiendo al cortarse se ha descartado."),
@@ -195,6 +181,8 @@ def _clasificar_causa(c: str) -> str:
         return "dependencias"
     if c.startswith("Pruebas fallidas"):
         return "pruebas"
+    if c.startswith(("Motor local no disponible", "Ollama no disponible", "Ollama dejó de responder")):
+        return "motor-local"
     if c.startswith("Agente desbordado") or (c.startswith("Planificación") and "Agente desbordado" in c):
         return "desborde"
     # Sin prefijo conocido (p. ej. «Error inesperado: git add -A falló: … index.lock …»): lo que cite la causa
@@ -517,6 +505,15 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
                        "Tiempo para revisar cómo se ejecutan.",
                        "Las pruebas pueden seguir fallando si el problema está en el cambio.")),
         ]
+    elif caso == "motor-local":
+        explicacion = "Comprueba que Ollama está en marcha y que hay memoria suficiente para el modelo."
+        opciones = [
+            _op("Cambiar de agente", f"Elige otro agente y reanuda la tarea {n}.", True,
+                "Si no hay otro agente, pasa a B", AGENTE,
+                aviso=("Elige otro asistente.", "Usará parte de su cuota.", "Empezará desde cero.")),
+            _op("Reanudar", f"Arranca Ollama, libera memoria y ejecuta `reanudar {n}`.", accion=_reanudar(),
+                aviso=("Comprueba el motor local y reanuda.", "Tiempo de preparación.", "Puede volver a fallar.")),
+        ]
     elif caso == "desborde":
         # #187: contexto lleno (olvida la tarea) o respuesta cortada por el límite de salida. Con escalar_fallos el
         # coordinador ya la pasa solo al siguiente agente; si llega aquí es que no quedaba nadie más en la cadena.
@@ -573,6 +570,7 @@ def recomendacion_pausa(caso: str, reintentar: bool) -> tuple[str, str]:
 
 
 TITULOS = {
+    "motor-local": "Motor local no disponible",
     "ci-rojo": "CI en rojo", "conflictos": "Conflictos con la rama base", "rondas-agotadas": "Rondas de revisión agotadas",
     "index-lock": "index.lock olvidado", "push": "Error al subir la rama", "cuota": "Cuota agotada",
     "red": "Error de red", "dependencias": "Dependencias pendientes", "pruebas": "Pruebas fallidas",
@@ -658,9 +656,7 @@ _FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
 
 
 def filtrar_secretos(texto) -> str:
-    """El filtro de tokens habitual de los logs (los mismos patrones que `coordinador.redactar`; este módulo no
-    importa el coordinador). El traductor es local: la petición y la respuesta no salen del PC, pero se filtran
-    igual que cualquier otro log."""
+    """Filtra los tokens del traductor local con los mismos patrones que `coordinador.redactar`."""
     t = str(texto or "")
     t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
     t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
@@ -700,9 +696,7 @@ def texto_sencillo_valido(texto) -> bool:
 
 
 def peticion_traductor(diag: dict, evidencia: str = "") -> str:
-    """Lo que recibe el traductor: el caso, la causa técnica, un extracto de la evidencia y las reglas del texto.
-    Lo que viene del fallo pasa por `filtrar_secretos`, como cualquier log; la evidencia se filtra ENTERA y después
-    se corta, para no partir un token y dejar un trozo sin filtrar."""
+    """Filtra la evidencia completa antes de recortarla para evitar exponer fragmentos de tokens."""
     extracto = filtrar_secretos(evidencia).strip()[-MAX_EVIDENCIA:]
     return "\n".join([
         "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
@@ -766,9 +760,7 @@ def traductor_de_config(cfg: dict | None):
 
 
 def traducir(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> str:
-    """Texto de «Qué ha pasado»: el del traductor si devuelve una o dos frases válidas a tiempo; si no (sin
-    traductor, error, tiempo agotado o texto que no vale), la plantilla del caso. Nunca lanza excepciones.
-    `traductor`: función `peticion -> texto` (sin ella, la de `diagnosticos.traductor` del config)."""
+    """Usa la plantilla si el traductor configurado o recibido no entrega a tiempo un texto válido."""
     plantilla = diag.get("que_ha_pasado") or PLANTILLAS_AVISO.get(diag.get("caso") or "otro", PLANTILLAS_AVISO["otro"])[0]
     try:
         if traductor is None:
@@ -848,9 +840,7 @@ def firma_fallo(diag: dict) -> str:
 
 
 def registrar_intento(estado: Path, numero: int, diag: dict, vez: str | None = None) -> dict:
-    """Anota un fallo de la tarea `numero` y devuelve {"intento": N, "mismo": True|False|None, "firma": …}.
-    `mismo` compara con el fallo anterior (None en el primero). `vez` identifica este fallo (p. ej. la hora del
-    Bloqueo): si coincide con el último anotado, no se cuenta otra vez y se devuelve lo ya registrado."""
+    """Devuelve intento, firma y si el fallo se repite (None al inicio). Repetir `vez` no suma."""
     firma = firma_fallo(diag)
     with _lock:
         d = _leer(Path(estado) / INTENTOS)
@@ -898,8 +888,7 @@ def _reintenta_mismo_agente(o: dict) -> bool:
 
 
 def aplicar_intento(diag: dict, info: dict | None) -> dict:
-    """Añade la cabecera del intento al diagnóstico y, si el fallo se repite igual, deja de recomendar reintentar
-    con el mismo agente: la recomendada pasa a «Cambiar de agente» (se añade al final si no estaba)."""
+    """Añade la cabecera del intento y recomienda cambiar de agente si se repite el fallo."""
     diag["intento"] = dict(info or {})
     diag["cabecera"] = cabecera_intento(info)
     if not (info and info.get("mismo") and (info.get("intento") or 0) >= 2):
@@ -933,9 +922,7 @@ PROGRESO = "progreso.json"   # estado/progreso.json: tareas en curso del coordin
 
 
 def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
-    """Identificador de la ejecución de la tarea que está en marcha en ESTE proceso («pid:inicio»), según el
-    progreso que vuelca el coordinador al empezar a trabajar en ella; None si no hay ninguna (p. ej. un bloqueo por
-    conflictos tras integrar otra PR, que ocurre sin que la tarea se ejecute)."""
+    """Devuelve «pid:inicio» si este proceso está ejecutando la tarea o None en caso contrario."""
     try:
         d = json.loads((Path(estado) / PROGRESO).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -950,9 +937,7 @@ def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
 
 
 def vez_del_fallo(estado: Path, numero: int, diag: dict) -> str:
-    """Qué identifica este fallo en el registro de intentos: la ejecución en curso de la tarea y su firma. Dos pausas
-    con el mismo fallo en la misma ejecución, o sin ninguna ejecución entre medias (la tarea no ha vuelto a
-    trabajar), son el mismo fallo y no suman otro intento; tras reanudar, la ejecución nueva lo distingue."""
+    """Identifica el fallo por ejecución y firma para no sumar pausas repetidas sin trabajo nuevo."""
     firma = firma_fallo(diag)
     run = ejecucion_en_curso(estado, numero)
     if run:
@@ -1000,9 +985,7 @@ def ayuda_movil(opciones: list[dict]) -> str:
 
 
 def leer_orden(texto: str) -> dict | None:
-    """`/opcion N` o `/agente X` al principio de un comentario → {"orden": "opcion"|"agente", "arg": "…"}.
-    Se saltan las líneas citadas («> …», al responder citando el aviso) y las vacías; la orden tiene que ser la primera
-    línea que queda (así el propio aviso del equipo, que menciona `/opcion 1` en mitad del texto, nunca cuenta)."""
+    """Lee `/opcion N` o `/agente X` en la primera línea no vacía ni citada del comentario."""
     for linea in (texto or "").splitlines():
         linea = linea.strip()
         if not linea or linea.startswith(">"):
@@ -1035,8 +1018,7 @@ def lista_opciones(opciones: list[dict]) -> str:
 
 
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
-    """Las opciones del último diagnóstico (`/opcion N` elige entre las que vio Óscar). Se llama al pausar, antes de
-    publicar: registra el intento y traduce (`preparar_aviso`); repausar sin trabajo nuevo no suma (`vez_del_fallo`)."""
+    """Al pausar, prepara el aviso y guarda las opciones que se podrán elegir con `/opcion N`."""
     try:
         vez = vez_del_fallo(Path(estado), numero, diag)
     except Exception:  # noqa: BLE001 — sin identificador, como antes: cada pausa cuenta
@@ -1078,9 +1060,27 @@ def leer_pausa(estado: Path, numero: int) -> dict:
     return p if isinstance(p, dict) else {}
 
 
+def olvidar_pausas(estado: Path, numeros) -> None:
+    """Borra las pausas y opciones indicadas y conserva los comentarios atendidos y el cursor."""
+    ruta = estado / MOVIL
+    claves = {f"issue-{n}" for n in numeros}
+    if not claves:
+        return
+    with _lock:
+        datos = _leer(ruta)
+        cambio = False
+        for campo in ("pausas", "opciones"):
+            entradas = datos.get(campo)
+            if isinstance(entradas, dict):
+                for clave in claves & entradas.keys():
+                    del entradas[clave]
+                    cambio = True
+        if cambio:
+            _escribir(ruta, datos)
+
+
 def cursor_movil(estado: Path, repo: str) -> dict:
-    """Hasta dónde se han mirado los comentarios del repo: {"desde": fecha ISO de GitHub, "vistos": ids con esa
-    fecha, "por_revisar": issues pendientes de leer}. Vacío la primera vez."""
+    """Devuelve la fecha, los ids vistos en ella y las issues pendientes, o un dict vacío al inicio."""
     with _lock:
         c = (_leer(estado / MOVIL).get("cursor") or {}).get(repo)
     return c if isinstance(c, dict) else {}
@@ -1110,8 +1110,7 @@ def comentarios_atendidos(estado: Path, numero: int) -> set[str]:
 
 
 def anotar_atendidos(estado: Path, numero: int, ids) -> None:
-    """Comentarios ya atendidos (aplicados, rechazados o ignorados): no se vuelven a mirar nunca. Se anotan ANTES de
-    actuar, así una caída a mitad no aplica dos veces la misma orden."""
+    """Registra los comentarios antes de actuar para evitar repetir órdenes tras una caída."""
     ids = [str(x) for x in ids]
     if not ids:
         return

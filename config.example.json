@@ -73,6 +73,7 @@
         "opencode"
       ],
       "modelo": "ollama/RELLENAR_CON_configurar-local_--agente_local-plus",
+      "ram_minima_gb": 0,
       "max_kb_archivos": 40,
       "args_extra": [
         "--auto",

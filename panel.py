@@ -737,6 +737,7 @@ VIVAS = (T.TODO, T.DOING, T.REVIEW)                 # una dependencia en otro si
 
 
 def dependencias_pendientes(it: dict, indice: dict, forzar=False) -> list[dict]:
+    """Combina las dependencias del cuerpo y los bloqueos de GitHub que aún impiden empezar."""
     repo, n = it["repo"], it["numero"]
     deps: dict[tuple[str, int], dict] = {}
     for d in T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"]:
@@ -783,6 +784,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
     repo_cola = (cfg.get("repo") or "").lower()
     vistos: set[int] = set()
     def items():
+        """Con el equipo parado, actualiza Agente y Siguiente a partir de la misma lectura."""
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), E.gh_bin())
         parado = not E.coordinador_activo(nombre)
         its = None
@@ -796,17 +798,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             except Exception:  # noqa: BLE001 — sin sincronizar (o con el cerrojo ocupado), muestra la etiqueta
                 pass
         its = t.items() if its is None else its
-        try:
-            rec = t.siguiente(repos, escribir=parado and T.CAMPO_SIGUIENTE in t.campos, items=its,
-                              solapes=T.respetar_solapes(cfg), requeridos_por_repo=T.checks_por_repo(cfg))
-        except Exception as e:  # noqa: BLE001 — sin recomendación, el resto del panel sigue
-            rec = {"error": str(e)[:300]}
-        try:
-            orden = C.orden_integracion.consultar(its, E.gh_bin(), C.GH, T.checks_por_repo(cfg))
-            rec = C.orden_integracion.actualizar_recomendacion(rec, orden, its)
-        except Exception as e:  # noqa: BLE001 — conserva las tarjetas si falla la lectura del orden
-            orden = {"error": str(e)[:300]}
-        return {"items": its, "siguiente": rec, "orden_integracion": orden}
+        return C.orden_integracion.lectura_panel(t, its, repos, parado, T.respetar_solapes(cfg),
+                                                 C.GH, cacheado, forzar, T.checks_por_repo(cfg))
 
     def vistas():
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), E.gh_bin())
@@ -824,6 +817,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         salida["siguiente"] = siguiente_json(rec)
         prs = prs_registro(nombre)
         directorio_proyecto = E.PROYECTOS / nombre
+        # #58 Sin arreglos automáticos, las reanudaciones antiguas ya no justifican esperar.
         reanudar = reanudaciones(nombre) if D.config(cfg)["arreglar_solos"] else {}
         intentos = D._leer(directorio_proyecto / "estado" / D.INTENTOS)
         indice = {((x["repo"] or "").lower(), x["numero"]): x for x in its}
@@ -843,10 +837,12 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                        "agente": agente_tarjeta(it, etiqueta_de),
                        "agente_editable": bool(salida["agentes_tablero"]) and it["abierta"]
                        and it["estado"] in T.AGENTE_EDITABLE and cfg.get("fuente_cola") == "tablero"}
+            # #68 Mostramos el progreso de la madre y enlazamos cada hija con ella.
             sub = T.progreso_subtareas(it, its)
             if sub:
                 tarjeta["subtareas"] = {"total": sub["total"], "hechas": sub["hechas"],
                                         "hijas": [h["numero"] for h in sub["hijas"]]}
+                # #192 La madre abierta muestra su progreso incluso si falla la recomendación.
                 if it["abierta"] and not tarjeta["siguiente"]:
                     tarjeta["siguiente"] = T.texto_dividida(sub)
             madre = T.datos_cuerpo(it.get("cuerpo") or "")["madre"]
@@ -912,7 +908,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         orden = lectura.get("orden_integracion")
         if isinstance(orden, dict):
             salida["orden_integracion"] = f"Orden de integración pendiente: {orden['error']}"
-        elif orden:
+        elif orden is not None:
             salida["orden_integracion"] = C.orden_integracion.linea(orden)
             posiciones = {C.orden_integracion.clave(it): it["posicion"] for it in orden}
             for tarjeta in grupos.get(T.REVIEW, []):
@@ -1186,6 +1182,7 @@ def _lineas(valor) -> list[str]:
 
 
 def pruebas_proyecto(cfg: dict) -> list[str]:
+    """Opciones de --prueba, incluida «ci» solo cuando hay checks configurados."""
     return list(cfg.get("pruebas") or {}) + (["ci"] if (cfg.get("ci") or {}).get("checks") else [])
 
 

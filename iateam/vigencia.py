@@ -2,32 +2,23 @@
 from __future__ import annotations
 
 import json
+import time
 
 import diagnosticos as D
 
 from iateam.sistema import log
 
 
+_INTERVALO_S = 300
+_proxima_revision = {}
+
+
 def limpiar_pausas(estado, numeros) -> None:
     """Quita la pausa y las opciones sin perder los comentarios atendidos."""
-    ruta = estado / D.MOVIL
-    claves = {f"issue-{n}" for n in numeros}
-    if not claves:
-        return
-    with D._lock:
-        datos = D._leer(ruta)
-        cambio = False
-        for campo in ("pausas", "opciones"):
-            entradas = datos.get(campo)
-            if isinstance(entradas, dict):
-                for clave in claves & entradas.keys():
-                    del entradas[clave]
-                    cambio = True
-        if cambio:
-            try:
-                D._escribir(ruta, datos)
-            except OSError as e:
-                log(f"No pude limpiar las pausas de las tareas terminadas ({str(e)[:160]})")
+    try:
+        D.olvidar_pausas(estado, numeros)
+    except OSError as e:
+        log(f"No pude limpiar las pausas de las tareas terminadas ({str(e)[:160]})")
 
 
 def _pasar_a_done(t, it, T) -> None:
@@ -43,6 +34,14 @@ def reconciliar(proc, con, estado, resumen, actualizar, T) -> None:
     """Reconcilia el tablero antes de que el ciclo atienda órdenes de pausa."""
     if proc.cola.nombre != "tablero":
         return
+    tb = getattr(proc.cola, "cfg", {}).get("tablero", {})
+    clave = (estado, proc.repo.lower(), tb.get("owner"), tb.get("numero"))
+    bloqueadas = con.execute("SELECT issue FROM tareas WHERE repo=? AND estado='bloqueada'", (proc.repo,)).fetchall()
+    # Si hay pausas, comprueba los cierres antes de atender órdenes del móvil.
+    ahora = time.monotonic()
+    if not bloqueadas and ahora < _proxima_revision.get(clave, 0):
+        return
+    _proxima_revision.pop(clave, None)
     t = proc.cola.t
     try:
         cerradas = {it["numero"]: it for it in t.items() if not it["abierta"]
@@ -51,24 +50,27 @@ def reconciliar(proc, con, estado, resumen, actualizar, T) -> None:
         log(f"No pude leer el tablero para reconciliar las issues cerradas ({str(e)[:160]})")
         return
     limpiar_pausas(estado, cerradas)
-    bloqueadas = con.execute("SELECT issue FROM tareas WHERE repo=? AND estado='bloqueada'", (proc.repo,))
-    for (n,) in bloqueadas.fetchall():
+    for (n,) in bloqueadas:
         if n in cerradas:
             actualizar(con, proc.repo, n, estado="cerrada", pid=0, causa=None, recuperacion=None)
+    fallo = False
     for n, it in cerradas.items():
         pendiente = it["estado"] != T.DONE
         try:
             _pasar_a_done(t, it, T)
         except Exception as e:  # noqa: BLE001
+            fallo = True
             log(f"#{n}: no pude reconciliar su tarjeta ({str(e)[:160]}); reintento en la próxima vuelta")
             continue
         if pendiente:
             resumen.setdefault("reconciliadas_done", []).append(n)
             log(f"#{n}: issue cerrada; tarjeta movida a Done")
+    if not fallo:
+        _proxima_revision[clave] = ahora + _INTERVALO_S
 
 
 def motivo_terminada(gh, repo: str, numero: int, fila) -> str | None:
-    """Consulta si la PR está integrada o la issue está cerrada."""
+    """Comprueba PR integrada o issue cerrada. Con fila=None aún no hay reserva y solo se consulta la issue."""
     pr_n = fila["pr_numero"] if fila else None
     if fila and not pr_n and fila["rama"]:  # la PR pudo crearse justo antes de una caída, sin llegar al registro
         pr_n = (gh.pr_de_rama(fila["rama"]) or {}).get("number")
@@ -84,7 +86,8 @@ def motivo_terminada(gh, repo: str, numero: int, fila) -> str | None:
 
 def descartar(proc, con, fila, resumen: dict, actualizar, T, numero: int | None = None,
               *, estado=None) -> bool | None:
-    """True si terminó, False si sigue viva y None si no se pudo comprobar."""
+    """Usa GitHub, repo y cola de proc y las constantes de tablero T. Devuelve True si terminó o False si sigue viva.
+    Si GitHub falla, devuelve None y espera a la próxima vuelta para no retomar trabajo ya terminado."""
     n = fila["issue"] if fila else numero
     try:
         motivo = motivo_terminada(proc.gh, proc.repo, n, fila)

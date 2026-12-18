@@ -227,7 +227,7 @@ class PanelCI(unittest.TestCase):
                 github.return_value.bloqueada_por.return_value = []
                 with patch.object(T, "_gh", side_effect=gh):
                     rec = tablero.siguiente(["o/r"], items=[item], requeridos_por_repo=requeridos)
-                    orden = O.consultar([item], ["gh"], github, requeridos)
+                    orden = O.consultar([item], ["gh"], github, requeridos_por_repo=requeridos)
                 rec = O.actualizar_recomendacion(rec, orden, [item])
                 self.assertEqual(any(a["tipo"] == "integrar" for a in rec["acciones"]), integrar)
                 if conflicto:
