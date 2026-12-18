@@ -50,7 +50,7 @@ El equipo necesita también 5 tareas. Con dos o más tareas atascadas entre role
 ### Demo sin cuota
 
 `python3 pruebas-dobles/historial/demo.py` ejecuta `evaluar-equipo` sobre una copia de
-[`pruebas-dobles/historial/vigilar.log`](../pruebas-dobles/historial/vigilar.log). No lanza agentes ni
+[`pruebas-dobles/historial/vigilar.txt`](../pruebas-dobles/historial/vigilar.txt). No lanza agentes ni
 procesos, y comprueba que no cambia ningún archivo. En la demo, `claude` tiene dos atascos entre roles
 (#6 y #7) y aun así se mantiene. `local` falla en 3 de 5 tareas, así que la conclusión es probar
 sustituto. `local-plus` solo tiene 2 tareas, así que hay que recopilar más datos. La CI de #8 se

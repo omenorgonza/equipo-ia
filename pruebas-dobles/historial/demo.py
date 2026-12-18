@@ -16,7 +16,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(RAIZ))
 import equipo  # noqa: E402
 
-LOG = Path(__file__).with_name("vigilar.log")
+LOG = Path(__file__).with_name("vigilar.txt")  # .txt: el .gitignore excluye *.log
 ESPERADO = (
     "- Equipo: ajustar la coordinación — 11 tareas en el log; atascos entre roles: conflicto entre tareas (#6), "
     "revisión sin acuerdo (#7); CI en rojo (#3), CI resuelta sin fallo (#4, #8)",
