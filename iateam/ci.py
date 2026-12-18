@@ -1,13 +1,13 @@
 """Lectura de las ejecuciones de Actions para evaluar los checks de una PR."""
 import json
-import os
 import re
 from functools import cache
 
 from iateam.niveles import T
 
 _RE_RUN = re.compile(r"/actions/runs/(\d+)")
-_cancelada = {}
+_JOB = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
+_cancelada: set[tuple[str, str, str]] = set()
 
 
 def leer_pr(gh, repo, pr):
@@ -29,53 +29,77 @@ def _id(check):
     return m.group(1) if m else None
 
 
-def _ejecucion(gh, repo, rid, terminadas, simulado=False):
+def _ejecucion(gh, repo, rid):
     if not rid:
         return {}
-    clave = repo, rid
-    if clave in terminadas:
-        return terminadas[clave]
-    ruta = f"repos/{repo}/actions/runs/{rid}"
     try:
-        run = json.loads(gh.run("api", ruta))
-    except RuntimeError as error:
-        # fake_gh solo ofrece los checks en la PR. Su envoltorio de #259 omite el SHA.
-        if simulado and str(error).endswith(f"api no soportada: {ruta}"):
-            return {"solo_rollup": True}
-        return {}
+        run = json.loads(gh.run("api", f"repos/{repo}/actions/runs/{rid}"))
+    except RuntimeError:
+        return {"sin_acceso": True}
     except Exception:  # noqa: BLE001 — se vuelve a consultar en el siguiente sondeo
         return {}
     if not isinstance(run, dict) or not isinstance(run.get("status"), str):
         return {}
-    completo = run.get("conclusion") == "cancelled" or (run.get("conclusion") and run.get("head_sha"))
-    if run["status"] == "completed" and completo:
-        terminadas[clave] = run
     return run
+
+
+def _job(repo: str, check: dict) -> tuple[str, str, str] | None:
+    # Un relanzamiento conserva el run_id, pero crea jobs nuevos.
+    m = _JOB.search(check.get("detailsUrl") or check.get("targetUrl") or "")
+    return (repo, m[1], m[2]) if m else None
 
 
 def de_ejecucion_cancelada(gh, repo: str, check: dict) -> bool:
     """¿El check viene de una ejecución cancelada?"""
-    return _ejecucion(gh, repo, _id(check), _cancelada).get("conclusion") == "cancelled"
+    clave = _job(repo, check)
+    if clave in _cancelada:
+        return True
+    datos = _ejecucion(gh, repo, _id(check))
+    cancelada = datos.get("conclusion") == "cancelled"
+    if clave and cancelada and datos["status"] == "completed":
+        _cancelada.add(clave)
+    return cancelada
 
 
-def estado_ci(gh, repo, rollup, sha, requeridos, terminadas, sha_rest=None):
-    """Comparte cada consulta entre los checks y callbacks de un mismo sondeo."""
-    simulado = bool(os.getenv("FAKE_GH_STATE")) and sha_rest == sha
-
+def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None, pr=None) -> dict:
+    """Devuelve estado, motivo, ejecución, checks vigentes y nombres ambiguos de la PR."""
     @cache
     def run(rid):
-        return _ejecucion(gh, repo, rid, terminadas, simulado)
+        return _ejecucion(gh, repo, rid)
+
+    def datos_de(check):
+        clave = _job(repo, check)
+        if clave and terminadas is not None and clave in terminadas:
+            return terminadas[clave]
+        datos = run(_id(check))
+        if clave and terminadas is not None and datos.get("conclusion") == "cancelled":
+            terminadas[clave] = datos
+        return datos
+
+    @cache
+    def confirmar_rollup():
+        # Solo usamos la PR como fuente alternativa si Actions no aporta SHA en ninguna ejecución.
+        if not pr or sha_rest != sha or any(datos_de(c).get("head_sha") for c in rollup if _id(c)):
+            return None
+        actual, rest = leer_pr(gh, repo, pr)
+        if actual.get("headRefOid") != sha or rest.get("head", {}).get("sha") != sha:
+            return None
+        return actual["headRefOid"] if actual.get("statusCheckRollup") == rollup else None
 
     def sha_de(check):
         rid = _id(check)
         if not rid:
-            return check.get("headSha") or check.get("sha")
-        datos = run(rid)
+            valor = check.get("headSha") or check.get("sha")
+            # Los StatusContext pertenecen al commit del rollup y no incluyen su SHA.
+            if not valor and check.get("context") and sha_rest == sha:
+                return sha
+            return valor if isinstance(valor, str) else None
+        datos = datos_de(check)
         valor = datos.get("head_sha")
-        if simulado and "head_sha" not in datos and (datos.get("solo_rollup") or datos.get("status")):
-            valor = check.get("headSha") or check.get("sha") or sha
         if datos.get("status") == "completed" and not datos.get("conclusion"):
             return None
+        if "head_sha" not in datos and (datos.get("sin_acceso") or datos.get("status") == "completed"):
+            valor = check.get("headSha") or check.get("sha") or confirmar_rollup()
         return valor if isinstance(valor, str) else None
 
-    return T.estado_ci(rollup, sha, lambda c: run(_id(c)).get("conclusion") == "cancelled", sha_de, requeridos)
+    return T.estado_ci(rollup, sha, lambda c: datos_de(c).get("conclusion") == "cancelled", sha_de, requeridos)
