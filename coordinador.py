@@ -38,8 +38,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -56,6 +54,7 @@ from iateam.sistema import (  # noqa: E402,F401
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
+from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
@@ -2271,22 +2270,6 @@ class Git:
 
 # --------------------------------------------------------------------------- Ollama
 
-def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
-    url = cfg["ollama_url"].rstrip("/") + ruta
-    data = json.dumps(cuerpo).encode() if cuerpo is not None else None
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def ollama_disponible(cfg: dict) -> tuple[bool, str]:
-    try:
-        tags = ollama_get(cfg, "/api/tags")
-        return True, ", ".join(m["name"] for m in tags.get("models", []))
-    except Exception as e:
-        return False, str(e)
-
-
 def contexto_modelo(cfg: dict, modelo: str) -> int | None:
     """num_ctx fijado en el modelo (Modelfile). None = el valor por defecto del servidor (a menudo 4096)."""
     try:
@@ -2345,13 +2328,6 @@ def kb_archivos(raiz: Path, patrones: list[str]) -> float:
             except OSError:
                 continue
     return round(total / 1024, 1)
-
-
-def ollama_ps(cfg: dict) -> list[str]:
-    try:
-        return [m["name"] for m in ollama_get(cfg, "/api/ps").get("models", [])]
-    except Exception:
-        return []
 
 
 # --------------------------------------------------------------------------- agentes
@@ -2886,7 +2862,11 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     archivo_prompt.write_text(prompt, encoding="utf-8")
     evidencia: dict = {}
     if ag["proveedor"] == "ollama":
-        ML.preparar(cfg, ag, ollama_disponible)
+        if ML.en_wsl() and cfg["ollama_url"].rstrip("/") in ("http://127.0.0.1:11434", "http://localhost:11434"):
+            # Un cliente Windows usa el localhost del anfitrión incluso con WSL en modo NAT.
+            binario = shutil.which(ag["bin"][0]) or ag["bin"][0]
+            cfg = dict(cfg, _ollama_windows=binario.lower().endswith((".exe", ".cmd", ".bat")))
+        ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
         modelo = ag["modelo"]
         extra = ag.get("args_extra", [])
         # `opencode run --standalone`: cada ejecución por su cuenta, sin compartir sesión con otro agente local.
@@ -2899,7 +2879,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
                                 al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
         ML.comprobar_carga(r, _ultima_linea)
-        if not ollama_disponible(cfg)[0]:
+        if r.returncode and not ollama_disponible(cfg)[0]:
             raise ML.NoDisponible("Ollama dejó de responder durante la tarea")
     elif ag["proveedor"] == "anthropic":
         args = ag.get("args", [])
@@ -4821,7 +4801,15 @@ class Procesador:
                 siguiente = self._siguiente_escalon(agente, self._tiempos(con, n).get("kb_archivos"))
                 if not siguiente:
                     raise
-                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, 0, fallo.causa)
+                intento = {"agente": agente, "causa": publicable(fallo.causa),
+                           "evidencia": fallo.evidencia, "cuando": ahora()}
+                intentos.append(intento)
+                t = self._tiempos(con, n)
+                historial = (t.get("fallos_agente") or []) + [intento]
+                t["fallos_agente"] = historial[-6:]
+                actualizar(con, self.repo, n, tiempos=json.dumps(t))
+                veces = sum(x["agente"] == agente for x in historial)
+                self._escalar_por_fallos(con, issue_gh, agente, siguiente, historial, veces)
             except Bloqueo as b:
                 if not (b.culpa and self.cfg["escalar_fallos"]) or len(intentos) > self._max_intentos():
                     raise
