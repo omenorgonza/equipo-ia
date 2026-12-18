@@ -1,0 +1,34 @@
+[09:00:00] #1: invocando agente 'local'
+[09:05:00] #1: 'local' falló (sin cambios); intento 2/3 desde un worktree limpio
+[09:06:00] #1: invocando agente 'local'
+[09:10:00] #2: invocando agente 'local'
+[09:15:00] #2: 'local' falló (sin cambios); intento 2/2 desde un worktree limpio
+[09:16:00] #2: 'local' falló 2 veces; escala al senior 'claude'
+[09:17:00] #2: invocando agente 'claude'
+[09:20:00] #3: invocando agente 'local'
+[09:25:00] #3: esperando la CI (test) en la PR #13
+[09:30:00] #3: BLOQUEADA — CI en rojo: test (FAILURE) (PR #13, ejecución 3003)
+[09:40:00] #4: invocando agente 'local'
+[09:45:00] #4: esperando la CI (test) en la PR #14
+[09:50:00] #4: CI en verde
+[10:00:00] #5: invocando agente 'local'
+[10:10:00] #6: invocando agente 'claude'
+[10:15:00] #6: BLOQUEADA — PR con conflictos con main (PR #16): a.py
+[10:20:00] #7: invocando agente 'claude'
+[10:25:00] #7: revisión 1 (codex): 2 hallazgo(s) bloqueante(s)
+[10:30:00] #7: revisión 2 (codex): 1 hallazgo(s) bloqueante(s)
+[10:35:00] #7: BLOQUEADA — Revisión entre agentes: 2 rondas agotadas con 1 hallazgo(s) bloqueante(s) pendientes: [b.py] nombre
+[10:40:00] #8: invocando agente 'claude'
+[10:44:00] #8: esperando la CI (test) en la PR #18
+[10:46:00] #8: la rama de la PR tiene commits nuevos (8a8a8a8a8a); cuenta la CI de ese commit
+[10:47:00] #8: ejecución 8001 de la CI cancelada (la sustituye la del commit 8a8a8a8a8a)
+[10:55:00] #8: CI en verde
+[11:00:00] #9: invocando agente 'claude'
+[11:10:00] #10: invocando agente 'local-plus'
+[11:15:00] #10: 'local-plus' falló (tests en rojo); intento 2/3 desde un worktree limpio
+[11:20:00] #11: invocando agente 'local-plus'
+[11:25:00] #11: esperando la CI (test) en la PR #21
+[11:30:00] #12: invocando agente 'claude'
+[11:34:00] #12: esperando la CI (test) en la PR #22
+[11:36:00] #12: la rama de la PR tiene commits nuevos (12c12c12c1); cuenta la CI de ese commit
+[11:45:00] #12: CI en verde
