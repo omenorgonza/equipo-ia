@@ -43,14 +43,37 @@ class ReconciliarTablero(unittest.TestCase):
                          [(f"item-{n}", C.T.DONE) for n in (1, 2, 3, 6)])
         self.tablero.poner_texto.assert_not_called()
 
-    def test_limpiar_pausas_conserva_atendidos_y_cursor(self):
-        D.guardar_cursor_movil(self.estado, self.proc.repo, "2026-01-01T00:00:00Z", [12], [1])
-        cursor = D.cursor_movil(self.estado, self.proc.repo)
-        D.anotar_atendidos(self.estado, 1, [12])
+    def preparar_pausas(self):
         with patch.object(D, "preparar_aviso"):
             for n in (1, 2):
                 D.marcar_pausa(self.estado, n, corte=12)
                 D.guardar_opciones(self.estado, n, {"opciones": [{"titulo": "Reintentar"}]})
+                self.assertNotEqual(D.leer_pausa(self.estado, n), {})
+                self.assertIsNotNone(D.leer_opciones(self.estado, n))
+
+    def test_olvidar_pausas_solo_borra_las_issues_indicadas(self):
+        self.preparar_pausas()
+        pausa = D.leer_pausa(self.estado, 2)
+        opciones = D.leer_opciones(self.estado, 2)
+
+        D.olvidar_pausas(self.estado, [1])
+
+        self.assertEqual(D.leer_pausa(self.estado, 1), {})
+        self.assertIsNone(D.leer_opciones(self.estado, 1))
+        self.assertEqual(D.leer_pausa(self.estado, 2), pausa)
+        self.assertEqual(D.leer_opciones(self.estado, 2), opciones)
+
+    def test_olvidar_pausas_con_lista_vacia_no_escribe(self):
+        self.preparar_pausas()
+        with patch.object(D, "_escribir") as escribir:
+            D.olvidar_pausas(self.estado, [])
+        escribir.assert_not_called()
+
+    def test_limpiar_pausas_conserva_atendidos_y_cursor(self):
+        D.guardar_cursor_movil(self.estado, self.proc.repo, "2026-01-01T00:00:00Z", [12], [1])
+        cursor = D.cursor_movil(self.estado, self.proc.repo)
+        D.anotar_atendidos(self.estado, 1, [12])
+        self.preparar_pausas()
 
         V.limpiar_pausas(self.estado, [1, 2])
 

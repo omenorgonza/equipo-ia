@@ -656,7 +656,7 @@ _FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
 
 
 def filtrar_secretos(texto) -> str:
-    """Filtra los tokens del traductor local con los mismos patrones que `coordinador.redactar`."""
+    """Filtra los tokens como `coordinador.redactar` incluso en traducciones locales, sin importar el coordinador."""
     t = str(texto or "")
     t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
     t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
@@ -696,7 +696,7 @@ def texto_sencillo_valido(texto) -> bool:
 
 
 def peticion_traductor(diag: dict, evidencia: str = "") -> str:
-    """Filtra la evidencia completa antes de recortarla para evitar exponer fragmentos de tokens."""
+    """Incluye caso, causa y reglas. Filtra la evidencia antes de recortarla para no exponer fragmentos de tokens."""
     extracto = filtrar_secretos(evidencia).strip()[-MAX_EVIDENCIA:]
     return "\n".join([
         "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
@@ -760,7 +760,8 @@ def traductor_de_config(cfg: dict | None):
 
 
 def traducir(diag: dict, evidencia: str = "", traductor=None, cfg: dict | None = None) -> str:
-    """Usa la plantilla si el traductor configurado o recibido no entrega a tiempo un texto válido."""
+    """Usa `traductor` (función petición → texto) o el de la configuración. Nunca lanza excepciones.
+    Si no recibe una o dos frases válidas a tiempo, devuelve la plantilla del caso."""
     plantilla = diag.get("que_ha_pasado") or PLANTILLAS_AVISO.get(diag.get("caso") or "otro", PLANTILLAS_AVISO["otro"])[0]
     try:
         if traductor is None:
@@ -840,7 +841,8 @@ def firma_fallo(diag: dict) -> str:
 
 
 def registrar_intento(estado: Path, numero: int, diag: dict, vez: str | None = None) -> dict:
-    """Devuelve intento, firma y si el fallo se repite (None al inicio). Repetir `vez` no suma."""
+    """Devuelve {"intento": N, "mismo": True|False|None, "firma": …}.
+    `mismo` compara con el fallo anterior (None en el primero). Repetir la última `vez` no suma otro intento."""
     firma = firma_fallo(diag)
     with _lock:
         d = _leer(Path(estado) / INTENTOS)
@@ -888,7 +890,7 @@ def _reintenta_mismo_agente(o: dict) -> bool:
 
 
 def aplicar_intento(diag: dict, info: dict | None) -> dict:
-    """Añade la cabecera del intento y recomienda cambiar de agente si se repite el fallo."""
+    """Añade la cabecera y, si se repite el fallo, recomienda «Cambiar de agente» y añade esa opción si falta."""
     diag["intento"] = dict(info or {})
     diag["cabecera"] = cabecera_intento(info)
     if not (info and info.get("mismo") and (info.get("intento") or 0) >= 2):
@@ -922,7 +924,7 @@ PROGRESO = "progreso.json"   # estado/progreso.json: tareas en curso del coordin
 
 
 def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
-    """Devuelve «pid:inicio» si este proceso está ejecutando la tarea o None en caso contrario."""
+    """Devuelve «pid:inicio» de este proceso o None si la tarea no se ejecuta (p. ej. por conflictos tras integrar)."""
     try:
         d = json.loads((Path(estado) / PROGRESO).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -937,7 +939,7 @@ def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
 
 
 def vez_del_fallo(estado: Path, numero: int, diag: dict) -> str:
-    """Identifica el fallo por ejecución y firma para no sumar pausas repetidas sin trabajo nuevo."""
+    """La firma y la ejecución identifican el fallo. Repausar no suma otro intento igual hasta reanudar la tarea."""
     firma = firma_fallo(diag)
     run = ejecucion_en_curso(estado, numero)
     if run:
@@ -985,7 +987,7 @@ def ayuda_movil(opciones: list[dict]) -> str:
 
 
 def leer_orden(texto: str) -> dict | None:
-    """Lee `/opcion N` o `/agente X` en la primera línea no vacía ni citada del comentario."""
+    """Lee /opcion N o /agente X en la primera línea no vacía ni citada y devuelve {"orden": …, "arg": …}."""
     for linea in (texto or "").splitlines():
         linea = linea.strip()
         if not linea or linea.startswith(">"):
@@ -1018,7 +1020,7 @@ def lista_opciones(opciones: list[dict]) -> str:
 
 
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
-    """Al pausar, prepara el aviso y guarda las opciones que se podrán elegir con `/opcion N`."""
+    """Antes de publicar, registra el intento sin duplicarlo, traduce el aviso y guarda las opciones de /opcion N."""
     try:
         vez = vez_del_fallo(Path(estado), numero, diag)
     except Exception:  # noqa: BLE001 — sin identificador, como antes: cada pausa cuenta
@@ -1062,12 +1064,11 @@ def leer_pausa(estado: Path, numero: int) -> dict:
 
 def olvidar_pausas(estado: Path, numeros) -> None:
     """Borra las pausas y opciones indicadas y conserva los comentarios atendidos y el cursor."""
-    ruta = estado / MOVIL
     claves = {f"issue-{n}" for n in numeros}
     if not claves:
         return
     with _lock:
-        datos = _leer(ruta)
+        datos = _leer(estado / MOVIL)
         cambio = False
         for campo in ("pausas", "opciones"):
             entradas = datos.get(campo)
@@ -1076,11 +1077,11 @@ def olvidar_pausas(estado: Path, numeros) -> None:
                     del entradas[clave]
                     cambio = True
         if cambio:
-            _escribir(ruta, datos)
+            _escribir(estado / MOVIL, datos)
 
 
 def cursor_movil(estado: Path, repo: str) -> dict:
-    """Devuelve la fecha, los ids vistos en ella y las issues pendientes, o un dict vacío al inicio."""
+    """Devuelve {"desde": fecha ISO, "vistos": ids de esa fecha, "por_revisar": issues pendientes} o {} al inicio."""
     with _lock:
         c = (_leer(estado / MOVIL).get("cursor") or {}).get(repo)
     return c if isinstance(c, dict) else {}
@@ -1110,7 +1111,7 @@ def comentarios_atendidos(estado: Path, numero: int) -> set[str]:
 
 
 def anotar_atendidos(estado: Path, numero: int, ids) -> None:
-    """Registra los comentarios antes de actuar para evitar repetir órdenes tras una caída."""
+    """Anota antes de actuar los comentarios aplicados, rechazados o ignorados para no repetirlos tras una caída."""
     ids = [str(x) for x in ids]
     if not ids:
         return
