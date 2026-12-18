@@ -1,5 +1,6 @@
 """Pruebas del informe local de coordinación."""
 
+import importlib.util
 import io
 import sqlite3
 import sys
@@ -76,3 +77,19 @@ class Historial(unittest.TestCase):
         proceso.assert_not_called()
         self.assertEqual(antes, contenido())
         self.assertIn("4 de 5", salida.getvalue())
+
+    def test_demo_distingue_atascos_y_cancelaciones(self):
+        ruta = Path(__file__).resolve().parents[1] / "pruebas-dobles" / "historial" / "demo.py"
+        spec = importlib.util.spec_from_file_location("demo_historial", ruta)
+        demo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(demo)
+        demo.comprobar(demo.ejecutar())
+
+    def test_muestra_pequena_pide_mas_datos(self):
+        (self.estado / "vigilar.log").write_text(
+            "".join(f"#{n}: invocando agente 'local'\n#{n}: 'local' falló (sin cambios); intento 2/3\n"
+                    for n in range(1, 5)), encoding="utf-8")
+        equipo_, local = historial.conclusiones(self.estado)
+        self.assertTrue(equipo_.startswith("Equipo: recopilar más datos — 4 tareas"))
+        self.assertTrue(local.startswith("local: recopilar más datos — 4 de 4 tareas"))
+        self.assertNotIn("sustituto", historial.informe(self.estado))

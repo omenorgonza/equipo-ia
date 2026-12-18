@@ -59,3 +59,11 @@ PY
     mal "informe o reparto de local-plus (fallo simulado: $fallo)"
   fi
 done
+
+echo "== Conclusiones de evaluar-equipo con el historial de prueba (E3 de #335)"
+if python3 pruebas-dobles/historial/demo.py > "$S.evaluar-equipo.log" 2>&1; then
+  ok "evaluar-equipo separa atascos y fallos propios, y pide más datos con poca muestra"
+else
+  cat "$S.evaluar-equipo.log"
+  mal "conclusiones de evaluar-equipo con el historial de prueba"
+fi
