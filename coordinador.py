@@ -5604,7 +5604,6 @@ class Procesador:
         aceptados = {head}
         avisado = ""
         consultas = 0
-        terminadas = {}
         log(f"#{numero}: esperando la CI ({', '.join(sorted(requeridos))}) en la PR #{pr}")
         while True:
             datos, rest = CI.leer_pr(self.gh, self.repo, pr)
@@ -5630,9 +5629,10 @@ class Procesador:
                 avisado = remoto
                 log(f"#{numero}: la rama de la PR tiene commits nuevos ({remoto[:10]}); cuenta la CI de ese commit")
             rollup = datos.get("statusCheckRollup") if valido and remoto else None
-            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, terminadas, sha_rest)
+            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, None, sha_rest)
             consultas += 1
-            progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · {resultado['motivo']}")
+            motivo = resultado["motivo"] if remoto else "falló la lectura de la PR en la API de GitHub"
+            progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · {motivo}")
             if resultado["estado"] == "verde":
                 tiempos = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
                 tiempos.pop("ci_fallo", None)
