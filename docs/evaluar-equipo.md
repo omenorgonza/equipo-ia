@@ -21,3 +21,13 @@ auxiliares allí, consulta una copia temporal privada de `registro.db` y su WAL 
 Los tres recuentos del log incluyen tareas en curso y solo cubren el periodo conservado en ese
 archivo. Un cero indica que no se encontraron eventos de ese tipo. Si falta una fuente o no se
 puede leer, sus indicadores muestran «sin datos» y los demás siguen disponibles.
+
+## Consulta en el panel
+
+Pulsa **Evaluar equipo** junto a los ajustes del proyecto. La ventana muestra el mismo informe
+que la terminal y desglosa los eventos de `vigilar.log` que identifican al agente. Para cada
+autor cuenta reintentos y relevos hacia otro agente. Para cada revisor cuenta rondas de revisión.
+Un agente puede aparecer en ambos roles. Las esperas y los reintentos de red sin agente solo
+figuran en el total del equipo. Si no hay eventos atribuibles a un rol, aparece «sin datos».
+
+Cada apertura consulta `GET /api/proyecto/<nombre>/evaluar-equipo` en modo de solo lectura.

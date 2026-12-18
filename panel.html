@@ -343,6 +343,11 @@
 
   <h2>Proyectos</h2>
   <div class="grid" id="proyectos"></div>
+  <dialog id="evaluacion" aria-labelledby="eval-t" style="max-width:min(90vw, 46rem); overflow-wrap:anywhere">
+    <form method="dialog"><button class="mini" style="float:right">Cerrar</button></form>
+    <h2 id="eval-t"></h2>
+    <div id="eval-informe" aria-live="polite" style="white-space:pre-wrap; line-height:1.6"></div>
+  </dialog>
   <section id="logbox" hidden><h2 id="log-t">Log</h2><pre id="log-pre"></pre></section>
   <section id="progbox" hidden>
     <h2 id="prog-t">Progreso</h2>
@@ -556,6 +561,7 @@ function pintar() {
           ${t.que_ha_pasado ? botonesPausa(p.nombre, t) + htmlAvisoPausa(t) : ""}</div>`).join("")}</details>` : ""}
       ${htmlEscalado(p)}
       ${htmlAutonomo(p)}
+      <button class="mini" onclick="evaluarEquipo('${p.nombre}')">Evaluar equipo</button>
       <div class="acciones">
         ${p.tablero ? `<a class="btn mini" href="${esc(p.tablero)}" target="_blank" rel="noopener">Abrir tablero ↗</a>` : ""}
         ${p.activo ? `<button class="mini" onclick="accion('${p.nombre}','parar')">Parar equipo</button>`
@@ -601,6 +607,33 @@ function htmlSubtareas(t) {
   if (t.subtareas) return `<span class="dist sub" title="Dividida en subtareas: ${esc(t.subtareas.hijas.map(n => "#" + n).join(", "))}">🧩 ${t.subtareas.hechas}/${t.subtareas.total} subtareas</span>`;
   if (t.madre) return `<span class="dist sub" title="Subtarea de #${t.madre}">↳ de #${t.madre}</span>`;
   return "";
+}
+
+async function evaluarEquipo(p) {
+  const ventana = document.getElementById("evaluacion");
+  const informe = document.getElementById("eval-informe");
+  document.getElementById("eval-t").textContent = "Equipo · " + p;
+  const contenido = document.createElement("div");
+  contenido.textContent = "Cargando…";
+  informe.replaceChildren(contenido);
+  ventana.showModal();
+  try {
+    const respuesta = await fetch(`/api/proyecto/${encodeURIComponent(p)}/evaluar-equipo`, {cache: "no-store"});
+    if (!respuesta.ok) throw new Error();
+    const {equipo, autores, revisores} = await respuesta.json();
+    contenido.textContent = equipo;
+    for (const [rol, filas] of [
+      ["Autores", Object.entries(autores).map(([nombre, a]) =>
+        `${nombre} · Reintentos: ${a.reintentos || 0} · Relevos salientes: ${a.relevos || 0}`)],
+      ["Revisores", Object.entries(revisores).map(([nombre, n]) => `${nombre} · Revisiones: ${n}`)]
+    ]) {
+      const titulo = document.createElement("h3");
+      titulo.textContent = rol;
+      contenido.append(titulo, filas.sort().join("\n") || "sin datos");
+    }
+  } catch {
+    contenido.textContent = "No se pudo cargar la evaluación.";
+  }
 }
 
 // Escalado automático al senior (escalar_fallos / fallos_para_escalar del config.json del proyecto). Lo que se ha
