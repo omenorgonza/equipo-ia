@@ -27,7 +27,7 @@ Los grupos actuales (`bash pruebas-dobles/ensayo_completo.sh --lista` los enseñ
 | 3 | `03-revision-converge.sh` | 4 quinquies ter: revisión que converge y revisión antes de la PR |
 | 4 | `04-fallos-junior.sh` | 4 septies: fallos del junior, reintentos, escalado y cuotas |
 | 5 | `05-motores.sh` | 4 novies, 4 novies bis: Codex, segundo local, cadena de escalado, turnos de GPU y desbordes |
-| 6 | `06-cola-y-panel.sh` | 4 bis, 4 sexies, 4 octies, 4 decies y 5, 5b, 5c, 5a bis, 5d, 5e: tablero, cola de To Do y panel |
+| 6 | `06-cola-y-panel.sh` | 4 bis, 4 sexies, 4 octies, 4 decies, 4 decies ter y 5, 5b, 5c, 5a bis, 5d, 5e: tablero, cola de To Do (con [solapes encadenados](#solapes-encadenados-y-ci-cancelada-s3-de-335)) y panel |
 | 7 | `07-grandes-y-agente.sh` | 4 decies bis, 5f: tareas grandes y agente asignado |
 | 8 | `08-avisos.sh` | 4 undecies (1.ª parte): diagnósticos, traductor, cuotas y actualización automática |
 | 9 | `09-avisos-y-movil.sh` | 4 undecies (2.ª parte), 4 duodecies: avisos de punta a punta y órdenes desde el móvil |
@@ -36,6 +36,24 @@ Los grupos actuales (`bash pruebas-dobles/ensayo_completo.sh --lista` los enseñ
 Algunas secciones van juntas porque una comprueba el estado que deja otra. Por ejemplo, el panel (5) mira las
 dependencias de 4 octies y la cola de 4 decies, y 4 novies bis usa la configuración de motores de 4 novies. La
 cabecera de cada archivo lo explica.
+
+### Solapes encadenados y CI cancelada (S3 de #335)
+
+[`ensayo/solapes_encadenados.py`](../pruebas-dobles/ensayo/solapes_encadenados.py) (sección 4 decies ter del grupo
+6) recorre una cola de punta a punta sin red, sin agentes y sin gastar cuota. El propio script hace de `gh`. La
+lectura es la misma del panel y del coordinador (`lectura_panel`):
+
+- #1 y #2 están en Review, con las PR #101 (`a.py`) y #102 (`b.py`). En To Do, #3 toca `a.py`, `b.py` y
+  `c.py`, y #4 toca `c.py`. Son **dos solapes encadenados**: #3 espera a las dos PR y #4 espera a #3.
+- La CI de la PR #101 se **cancela**: la tarjeta queda en «CI pendiente», no en fallo real, y no se propone
+  `--desde agente`. Cuando llega la **ejecución sustituta** en verde, cuenta la nueva y la PR pasa a integrar.
+- Al integrar la PR #101, Siguiente de #3 solo nombra la PR #102. Al integrar la PR #102, #3 queda 🟢
+  independiente y #4 sigue en cola tras #3.
+
+En cada lectura comprueba el motivo único de cada tarjeta (S1, `motivos`), que el distintivo repite el texto de
+Siguiente y que Siguiente nombra todas las PR que frenan la tarjeta (S2). Sin la lógica de S1 falta `motivos`, y
+sin la de S2 #3 solo nombra la primera PR: en los dos casos el ensayo falla. Para lanzarlo solo:
+`python3 pruebas-dobles/ensayo/solapes_encadenados.py`.
 
 ## Cómo lanzarlo
 
