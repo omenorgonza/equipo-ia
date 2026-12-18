@@ -1,5 +1,7 @@
 # Evaluar la coordinación del equipo
 
+[← Índice de la documentación](README.md)
+
 Ejecuta `python3 equipo.py <proyecto> evaluar-equipo` desde la raíz del equipo.
 El informe sale por pantalla. No lanza agentes, consume cuota ni consulta o modifica el tablero.
 Lee los archivos conservados en `proyectos/<proyecto>/estado/`. Para que SQLite no cree archivos
