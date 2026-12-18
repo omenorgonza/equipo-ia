@@ -376,26 +376,31 @@ carpeta temporal para comprobar que el montaje es válido. La ejecución real us
 casos, 0. La nota se traduce a reparto con la clave `reparto` del `config.json` (`{"nota": X, "nivel": "…"}`), que
 Óscar fija tras leer el informe (tarjeta de seguimiento):
 
-| Nota | Nivel | Reparto |
+| Nota | Nivel | Reparto de referencia |
 |---|---|---|
 | < 6,5 | bajo | 0 % |
-| ≥ 6,5 | medio | 25 % |
+| 6,5 ≤ nota < 8 | medio | 25 % |
 | ≥ 8 | alto | 50 % |
 
-Los umbrales son inclusivos: 6,5 exactos ya es medio y 8 exactos ya es alto. Con nivel ≥ 8 (o `"alto"`), el
-planificador sugiere `local-plus` para las subtareas cuyos archivos permitidos caben en su `max_kb_archivos`, y
-`claude` (o, si está inactivo, otro agente activo) para las demás. Sin la clave, nada cambia.
+El planificador no aplica cuotas porcentuales. **El nivel medio todavía no cambia el reparto**. Solo con nivel
+alto y `local-plus` activo, el planificador sugiere `local-plus` para las subtareas cuyos archivos permitidos caben
+en su `max_kb_archivos` y `claude` (o, si está inactivo, otro agente activo) para las demás. Si falta `nivel`,
+`reparto_alto` usa la nota (8 o más). Sin la clave `reparto`, nada cambia.
 
 **Desborde a claude**: si los archivos permitidos de una tarea superan el `max_kb_archivos` de `local-plus`, la tarea
 salta al siguiente agente de la cadena al que le quepan (normalmente `claude`) sin gastar intentos. Y si `local-plus`
 se desborda igualmente (contexto lleno, salida cortada), no repite: escala ya al siguiente de `cadena_escalado`
 (`local-plus` → `claude`).
 
-**La revisión de local-plus no se puede desactivar**: su trabajo lo revisa siempre otro agente. Aunque la configuración
-intente quitar la revisión (`rondas_minimas: 0` o un revisor que sea `local-plus` a sí mismo), el coordinador la
-sustituye por otro agente activo; si no hay ninguno, la tarea queda en **Bloqueo antes de subir la rama ni abrir la
-PR**. La gestión automática tampoco acepta de forma autónoma trabajo de `local-plus` que ningún otro agente haya
-revisado (la acepta Óscar a mano con `reanudar N --aceptar-revision`).
+**Revisión obligatoria de local-plus**. Para todos los agentes, `cargar_config` fija un mínimo de dos rondas,
+incluso con `rondas_minimas: 0`. Si `local-plus` figura como revisor de su propio trabajo, el coordinador lo
+sustituye por otro agente activo. Si no hay ninguno, `exigir_revisor` deja la tarea en **Bloqueo** al iniciar la ronda.
+
+- Con `revision.antes_de_pr: false` (por defecto), la PR ya está abierta. El bloqueo impide pasar a **Review** o integrar la PR.
+- Con `revision.antes_de_pr: true`, la tarea se bloquea antes de subir la rama y abrir la PR.
+
+La regla `aceptable` exige al menos una ronda con otro revisor para que la gestión automática pueda aceptar el
+trabajo de `local-plus`. Óscar puede aceptarlo manualmente con `reanudar N --aceptar-revision`.
 
 **Ciclo completo**: evaluar → nota → reparto → lecciones (`estado/lecciones/local-plus.md`) → revisión obligatoria. Tras cada
 evaluación, Óscar sube el informe a `docs/evaluaciones/`, fija `reparto` en la configuración (tarjeta de seguimiento)
