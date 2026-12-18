@@ -1,5 +1,6 @@
 """Disponibilidad de Ollama y recursos de la máquina local."""
 import ctypes
+import json
 import os
 from pathlib import Path
 import platform
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.request
 from urllib.parse import urlsplit
 
 from .errores import Bloqueo
@@ -26,6 +28,33 @@ def en_wsl():
 
 def powershell(comando):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", comando]
+
+
+def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
+    url = cfg["ollama_url"].rstrip("/") + ruta
+    if cfg.get("_ollama_windows") and ruta in ("/api/tags", "/api/ps"):
+        consulta = powershell(f"(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:11434{ruta} "
+                                 f"-TimeoutSec {int(timeout)}).Content")
+        return json.loads(subprocess.check_output(consulta, timeout=timeout + 2, stderr=subprocess.DEVNULL))
+    data = json.dumps(cuerpo).encode() if cuerpo is not None else None
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def ollama_disponible(cfg: dict) -> tuple[bool, str]:
+    try:
+        tags = ollama_get(cfg, "/api/tags")
+        return True, ", ".join(m["name"] for m in tags.get("models", []))
+    except Exception as e:
+        return False, str(e)
+
+
+def ollama_ps(cfg: dict) -> list[str]:
+    try:
+        return [m["name"] for m in ollama_get(cfg, "/api/ps").get("models", [])]
+    except Exception:
+        return []
 
 
 def ram_libre_gb():

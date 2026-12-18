@@ -38,8 +38,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -56,6 +54,7 @@ from iateam.sistema import (  # noqa: E402,F401
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
+from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
@@ -2271,26 +2270,6 @@ class Git:
 
 # --------------------------------------------------------------------------- Ollama
 
-def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
-    url = cfg["ollama_url"].rstrip("/") + ruta
-    if cfg.get("_ollama_windows") and ruta in ("/api/tags", "/api/ps"):
-        consulta = ML.powershell(f"(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:11434{ruta} "
-                                 f"-TimeoutSec {int(timeout)}).Content")
-        return json.loads(subprocess.check_output(consulta, timeout=timeout + 2, stderr=subprocess.DEVNULL))
-    data = json.dumps(cuerpo).encode() if cuerpo is not None else None
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def ollama_disponible(cfg: dict) -> tuple[bool, str]:
-    try:
-        tags = ollama_get(cfg, "/api/tags")
-        return True, ", ".join(m["name"] for m in tags.get("models", []))
-    except Exception as e:
-        return False, str(e)
-
-
 def contexto_modelo(cfg: dict, modelo: str) -> int | None:
     """num_ctx fijado en el modelo (Modelfile). None = el valor por defecto del servidor (a menudo 4096)."""
     try:
@@ -2349,13 +2328,6 @@ def kb_archivos(raiz: Path, patrones: list[str]) -> float:
             except OSError:
                 continue
     return round(total / 1024, 1)
-
-
-def ollama_ps(cfg: dict) -> list[str]:
-    try:
-        return [m["name"] for m in ollama_get(cfg, "/api/ps").get("models", [])]
-    except Exception:
-        return []
 
 
 # --------------------------------------------------------------------------- agentes
