@@ -95,3 +95,23 @@ class Espera(unittest.TestCase):
                 if topes:
                     self.assertIn("tope", texto)
                     self.assertFalse(rec["acciones"])
+
+    def test_dependencia_sin_distintivo_de_solapes(self):
+        items = [tarjeta(1, T.TODO, "#2"), tarjeta(2, T.BACKLOG)]
+        rec = T.recomendar(items, {}, solapes=False)
+        self.assertEqual(rec["motivos"][K], "dependencia")
+        self.assertIn("dependencia #2", rec["tarjetas"][K])
+        self.assertIn("dependencia", rec["resumen"])
+        self.assertFalse(rec["distintivos"])
+        self.assertFalse(rec["acciones"])
+
+    def test_lectura_parcial_comparte_el_texto_sin_numeracion(self):
+        gh = Mock()
+        gh.return_value.bloqueada_por.return_value = []
+        t = Mock(campos={T.CAMPO_SIGUIENTE: {}})
+        with patch.object(T, "prs_abiertas", side_effect=T.ErrorTablero("sin PR")):
+            for escribir in (True, False):
+                it = dict(tarjeta(1, T.TODO), bloqueo="Pruebas fallidas")
+                rec = O.lectura_panel(t, [it], ["O/R"], escribir, True, gh, None, False)["siguiente"]
+                self.assertTrue(rec["tarjetas"][K].startswith("▶ reanudar 1"))
+                t.poner_texto.assert_called_once_with("1", T.CAMPO_SIGUIENTE, rec["tarjetas"][K])

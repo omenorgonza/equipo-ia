@@ -603,11 +603,12 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 numero = dep["numero"] if dep else bloquean[0][0]
                 nombre = dep["texto"] if dep else f"#{numero}"
                 donde = (f"en {dep['estado']}" if dep["estado"] else "fuera del tablero") if dep else bloquean[0][1]
-                motivos[_clave(it)] = "dependencia"
-                motivo = f"🟡 espera dependencia {nombre} ({donde})"
-                textos[_clave(it)] = motivo
-                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 espera dependencia {nombre}",
-                                           "motivo": motivo, "tras": numero}
+                motivos[k] = "dependencia"
+                prefijo = "🟡" if solapes else "⏳"
+                texto = f"{prefijo} espera dependencia {nombre}"
+                motivo = textos[k] = f"{texto} ({donde})"
+                if solapes:
+                    distintivos[k] = {"tipo": "en_cola", "texto": texto, "motivo": motivo, "tras": numero}
                 en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": numero,
                                 "causa": "dependencia", "url": it.get("url")})
                 continue
@@ -686,7 +687,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         resumen = f"Siguiente paso: {acciones[0]['texto']}"
     elif "en_curso" in motivos.values():
         resumen = "Nada que hacer ahora: el equipo está trabajando"
-    elif en_cola and all(_clave(it) in distintivos and distintivos[_clave(it)]["tipo"] == "en_cola"
+    elif en_cola and all(motivos.get(_clave(it)) in ("dependencia", "solape")
                          for it in activas if it["estado"] == TODO and not it["bloqueo"]):
         # El resumen nombra lo que esperan de verdad (los motivos de sus tarjetas), no siempre una PR por integrar.
         causas_cola = {"pr": "a que se integre la PR con la que chocan",

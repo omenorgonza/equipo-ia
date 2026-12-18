@@ -592,7 +592,7 @@ async function cambiarAgente(p, n, repo, sel) {
 // Distintivo de una tarjeta de To Do: 🟢 independiente / orden libre o 🟡 en cola tras #N; el motivo, al pasar por encima.
 function htmlDistintivo(t) {
   const d = t.distintivo;
-  if (!d || !d.texto) return "";
+  if (!d || !d.texto || d.motivo === t.siguiente) return "";
   return `<span class="dist ${d.tipo === "en_cola" ? "ambar" : "verde"}" title="${esc(d.motivo || d.texto)}">${esc(d.texto)}</span>`;
 }
 

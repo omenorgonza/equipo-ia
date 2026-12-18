@@ -238,12 +238,13 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, re
         if errores:
             rec["error_prs"] = " · ".join(errores.values())
             orden = {"error": rec["error_prs"]}
-            if escribir and solapes:
-                # Como Tablero.siguiente, solo refresca To Do sin numeración si faltan PR.
+            if solapes:
+                # Sin todas las PR, el orden de las acciones de To Do es provisional.
                 todo = {clave(it) for it in items if it["abierta"] and it["estado"] == T.TODO}
-                tarjetas = {k: re.sub(r"^▶ \d+ · ", "▶ ", v) for k, v in rec["tarjetas"].items()}
-                rec["escritas"] = T.escribir_siguiente(t, items, {**rec, "tarjetas": tarjetas},
-                                                       solo=todo | set(rec["distintivos"]))
+                for k in todo:
+                    rec["tarjetas"][k] = re.sub(r"^▶ \d+ · ", "▶ ", rec["tarjetas"][k])
+                if escribir:
+                    rec["escritas"] = T.escribir_siguiente(t, items, rec, solo=todo)
         else:
             disponibles = {k: pr for k, pr in prs.items() if rec["motivos"].get(k) != "tope"}
             orden = consultar(items, t.gh_bin, github, prs=disponibles, cacheado=cacheado, forzar=forzar)
