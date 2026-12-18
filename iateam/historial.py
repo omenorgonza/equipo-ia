@@ -97,7 +97,7 @@ ATASCOS = (("PR con conflictos", "conflicto entre tareas"), ("Revisión entre ag
 
 def _evidencias(ruta: Path) -> dict:
     """Separa por tarea los fallos propios del autor, los atascos entre roles y el desenlace de la CI."""
-    tareas, propios, actual = defaultdict(set), defaultdict(Counter), {}
+    tareas, propios, actual, rojo = defaultdict(set), defaultdict(Counter), {}, {}
     atascos, ci, relanzada, cancelada = defaultdict(set), {}, set(), set()
     try:
         lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -117,7 +117,7 @@ def _evidencias(ruta: Path) -> dict:
         elif texto.startswith("BLOQUEADA — CI en rojo"):
             ci[n] = "rojo"
             if n in actual:
-                propios[actual[n]][(n, "CI en rojo")] += 1
+                rojo[n] = actual[n]
         elif texto.startswith("esperando la CI ("):
             ci[n] = "pendiente"
             relanzada -= {n}
@@ -139,6 +139,9 @@ def _evidencias(ruta: Path) -> dict:
             for prefijo, tipo in ATASCOS:
                 if texto[12:].startswith(prefijo):
                     atascos[tipo].add(n)
+    for n, autor in rojo.items():  # el rojo solo cuenta si sigue siendo el último desenlace
+        if ci.get(n) == "rojo":
+            propios[autor][(n, "CI en rojo")] += 1
     return {"tareas": tareas, "propios": propios, "atascos": atascos,
             "ci": {e: {n for n, v in ci.items() if v == e} for e in CI_ESTADOS}}
 

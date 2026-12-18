@@ -100,6 +100,19 @@ class Historial(unittest.TestCase):
         self.assertIn("CI en verde (#2, #4), CI cancelada y sustituida en verde (#3), "
                       "CI relanzada en verde sin constancia de cancelación (#5), CI pendiente (#1)", equipo_)
 
+    def test_rojo_superado_no_cuenta_como_fallo(self):
+        log = "".join(f"#{n}: invocando agente 'local'\n" for n in range(1, 6))
+        log += "#1: 'local' falló (sin cambios); intento 2/3\n#2: 'local' falló (sin cambios); intento 2/3\n"
+        log += ("#3: BLOQUEADA — CI en rojo en la PR #13\n#3: esperando la CI (test) en la PR #13\n#3: CI en verde\n"
+                "#4: BLOQUEADA — CI en rojo en la PR #14\n")
+        (self.estado / "vigilar.log").write_text(log, encoding="utf-8")
+        local = historial.conclusiones(self.estado)[1]
+        self.assertTrue(local.startswith("local: probar sustituto — 3 de 5"), local)
+        (self.estado / "vigilar.log").write_text(log.replace("#4: BLOQUEADA — CI en rojo en la PR #14\n", ""),
+                                                 encoding="utf-8")
+        local = historial.conclusiones(self.estado)[1]
+        self.assertTrue(local.startswith("local: ajustar — 2 de 5"), local)
+
     def test_muestra_pequena_pide_mas_datos(self):
         (self.estado / "vigilar.log").write_text(
             "".join(f"#{n}: invocando agente 'local'\n#{n}: 'local' falló (sin cambios); intento 2/3\n"
