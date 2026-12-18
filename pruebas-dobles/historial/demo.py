@@ -1,6 +1,6 @@
 """Demo sin cuota de `evaluar-equipo` (E3 de #335) con el historial de prueba de esta carpeta.
 
-En el log, la etiqueta «ensayo:completo» relanza la CI de #8 (cancela la anterior) y #3 tiene un fallo real.
+En el log, un commit nuevo relanza la CI de #8 mientras corría (cancela la anterior) y #3 tiene un fallo real.
 Uso: `python3 pruebas-dobles/historial/demo.py` desde la raíz del equipo.
 """
 

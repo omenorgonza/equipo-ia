@@ -88,10 +88,12 @@ class Historial(unittest.TestCase):
     def test_ci_pendiente_y_sustituida(self):
         (self.estado / "vigilar.log").write_text(
             "#1: esperando la CI (test) en la PR #11\n#2: esperando la CI (test) en la PR #12\n#2: CI en verde\n"
-            "#3: PR #13 con «ensayo:completo» (tarjeta suelta)\n#3: esperando la CI (test) en la PR #13\n"
-            "#3: CI en verde\n", encoding="utf-8")
+            "#3: esperando la CI (test) en la PR #13\n#3: PR #13 con «ensayo:completo» (tarjeta suelta)\n"
+            "#3: CI en verde\n#4: PR #14 con «ensayo:completo» (tarjeta suelta)\n"
+            "#4: esperando la CI (test) en la PR #14\n#4: CI en verde\n", encoding="utf-8")
         equipo_ = historial.conclusiones(self.estado)[0]
-        self.assertIn("CI en verde (#2), CI cancelada y sustituida en verde (#3), CI pendiente (#1)", equipo_)
+        # #4: etiqueta antes de la primera CI, así que no hubo ejecución cancelada
+        self.assertIn("CI en verde (#2, #4), CI cancelada y sustituida en verde (#3), CI pendiente (#1)", equipo_)
 
     def test_muestra_pequena_pide_mas_datos(self):
         (self.estado / "vigilar.log").write_text(

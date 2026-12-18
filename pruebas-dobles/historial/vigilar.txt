@@ -19,8 +19,8 @@
 [10:30:00] #7: revisión 2 (codex): 1 hallazgo(s) bloqueante(s)
 [10:35:00] #7: BLOQUEADA — Revisión entre agentes: 2 rondas agotadas con 1 hallazgo(s) bloqueante(s) pendientes: [b.py] nombre
 [10:40:00] #8: invocando agente 'claude'
-[10:44:00] #8: PR #18 con «ensayo:completo» (tarjeta suelta)
-[10:45:00] #8: esperando la CI (test) en la PR #18
+[10:44:00] #8: esperando la CI (test) en la PR #18
+[10:46:00] #8: la rama de la PR tiene commits nuevos (8a8a8a8a8a); cuenta la CI de ese commit
 [10:55:00] #8: CI en verde
 [11:00:00] #9: invocando agente 'claude'
 [11:10:00] #10: invocando agente 'local-plus'

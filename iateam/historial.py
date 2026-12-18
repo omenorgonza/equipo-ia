@@ -122,7 +122,8 @@ def _evidencias(ruta: Path) -> dict:
             ci[n] = "sustituida" if n in relanzada else "verde"
             relanzada.discard(n)
         elif re.match(r"PR #\d+ con «ensayo:completo»|la rama de la PR tiene commits nuevos", texto):
-            relanzada.add(n)  # la ejecución nueva cancela la anterior (cancel-in-progress de la CI)
+            if ci.get(n) == "pendiente":  # solo cancela algo si ya corría una CI anterior
+                relanzada.add(n)
         elif texto.startswith("escala de '"):
             atascos["revisión sin acuerdo"].add(n)
         elif texto.startswith("BLOQUEADA — "):
