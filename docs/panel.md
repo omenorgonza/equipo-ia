@@ -16,6 +16,8 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
 
 El panel y el coordinador usan el mismo texto que el campo **Siguiente**. Cada tarjeta indica si hay trabajo
 en curso, una PR por integrar, un tope diario alcanzado, un solape, una dependencia, CI pendiente o un fallo real.
+En cada lectura, **Siguiente** muestra las PR abiertas que comparten archivos con la tarjeta en cola.
+Al integrarse una, la siguiente lectura conserva las demás. Las dependencias cerradas dejan de aparecer.
 Una dependencia que impide arrancar tiene prioridad sobre el solape. Si una ejecución cancelada ya tiene
 sustituta en verde, cuenta la nueva. Solo una CI en rojo vigente propone `--desde agente` en Siguiente.
 

@@ -19,7 +19,7 @@ items = [
     for n, prioridad, cuerpo in ((1, "P0", "### Dependencias\n#2"), (2, "P1", ""), (3, "P2", ""))
 ]
 prs = {n: dict(pr=n + 100, ci="verde", conflicto=False, borrador=False, archivos=[]) for n in (1, 2, 3)}
-linea = "Orden de integración: 1º #2 → 2º #1 → 3º #3"
+linea = "Orden de integración: 1º #2 → 2º #1 (depende de #2 (PR #102)) → 3º #3"
 
 with (
     patch.object(T.Tablero, "items", return_value=items),

@@ -1,5 +1,6 @@
 """Motivo de cada tarjeta y publicación de Siguiente con GitHub simulado."""
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -21,6 +22,53 @@ def pr(ci="verde"):
 
 
 class Espera(unittest.TestCase):
+    def test_recalcula_solapes_sin_mover_ni_lanzar(self):
+        items = [tarjeta(1, T.TODO)]
+        original = deepcopy(items)
+        t, gh = Mock(), Mock()
+        gh.return_value.bloqueada_por.return_value = []
+        abiertas = {2: dict(pr(), pr=275), 3: dict(pr(), pr=262)}
+        with patch.object(T, "prs_abiertas", return_value=abiertas):
+            for esperadas in ({275, 262}, {262}, set()):
+                rec = O.lectura_panel(t, items, ["O/R"], False, True, gh, None, False)["siguiente"]
+                texto = rec["tarjetas"][K]
+                self.assertEqual({n for n in (275, 262) if f"PR #{n}" in texto}, esperadas)
+                self.assertEqual(bool(rec["en_cola"]), bool(esperadas))
+                self.assertFalse(rec["acciones"])
+                self.assertEqual(items, original)
+                if abiertas:
+                    del abiertas[min(abiertas)]
+        self.assertFalse(t.method_calls)
+        self.assertEqual({c[0] for c in gh.return_value.method_calls}, {"bloqueada_por"})
+
+    def test_dependencia_cerrada_desaparece(self):
+        items = [tarjeta(1, T.TODO, "#2"), tarjeta(2, T.DOING)]
+        rec = T.recomendar(items, {("o/r", 2): dict(pr(), pr=275)})
+        self.assertIn("dependencia #2 (PR #275)", rec["tarjetas"][K])
+        items[1]["abierta"] = False
+        rec = T.recomendar(items, {("o/r", 3): dict(pr(), pr=262)})
+        self.assertNotIn("dependencia", rec["tarjetas"][K])
+        self.assertIn("PR #262", rec["tarjetas"][K])
+
+    def test_review_con_dependencia_nativa_pendiente(self):
+        items = [tarjeta(), tarjeta(2, T.REVIEW)]
+        gh, t = Mock(), Mock()
+        gh.return_value.bloqueada_por.return_value = [dict(repo="O/R", numero=2, abierta=True)]
+        abiertas = {1: pr(), 2: dict(pr("pendiente"), pr=275)}
+        with patch.object(T, "prs_abiertas", return_value=abiertas):
+            def leer():
+                return O.lectura_panel(t, items, ["O/R"], False, True, gh, None, False)["siguiente"]
+
+            rec = leer()
+            self.assertIn("dependencia #2 (PR #275)", rec["tarjetas"][K])
+            self.assertFalse(rec["acciones"])
+            items[1]["abierta"] = False
+            del abiertas[2]
+            rec = leer()
+            self.assertNotIn("PR #275", rec["tarjetas"][K])
+            self.assertEqual(rec["motivos"][K], "pr_por_integrar")
+        self.assertFalse(t.method_calls)
+
     def test_motivos(self):
         otra = tarjeta(2, T.DOING)
         casos = [

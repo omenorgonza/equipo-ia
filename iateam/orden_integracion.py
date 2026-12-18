@@ -79,9 +79,10 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
             k = min(listas, key=lambda x: (T.rango_prioridad(candidatas[x].get("prioridad")), edad(x)))
             conflicto = prs[k]["conflicto"]
             notas = [
-                f"comparte {', '.join(comunes)} con #{anterior['numero']}"
+                f"comparte {', '.join(comunes)} con #{anterior['numero']} (PR #{anterior['pr']})"
                 for anterior in orden if (comunes := solapes.get(frozenset((clave(anterior), k))))
             ]
+            notas.extend(f"depende de #{a['numero']} (PR #{a['pr']})" for a in orden if clave(a) in deps[k])
             if conflicto:
                 notas.append("resolver conflictos antes de integrar")
             orden.append({"repo": candidatas[k]["repo"], "numero": k[1], "pr": prs[k]["pr"],
@@ -93,7 +94,7 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
 
 
 def consultar(items: list[dict], gh_bin: list[str], github, *, prs=None, cacheado=None, forzar=False,
-              requeridos_por_repo=None) -> list[dict]:
+              requeridos_por_repo=None, bloqueos=None) -> list[dict]:
     """Lee las PR y dependencias de Review sin modificar el tablero ni GitHub."""
     review = [it for it in items if it["abierta"] and it["estado"] == T.REVIEW]
     if prs is None:
@@ -112,7 +113,8 @@ def consultar(items: list[dict], gh_bin: list[str], github, *, prs=None, cachead
         return consultas[clave_cache]
 
     indice = {clave(it): it for it in items}
-    bloqueos = {}
+    if bloqueos is None:
+        bloqueos = {}
     for it in review:
         k = clave(it)
         if k not in prs or prs[k]["ci"] not in ("verde", "sin_ci") or prs[k]["borrador"] or T.es_madre(it):
@@ -141,7 +143,8 @@ def linea(orden: list[dict]) -> str:
     return "Orden de integración: " + (" → ".join(partes) if partes else "sin PR listas en Review")
 
 
-def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) -> dict:
+def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
+                              bloqueos=None, prs=None) -> dict:
     """Aplica el mismo orden a las acciones de integración que muestra el panel."""
     anteriores = rec.get("acciones", [])
     otras = [a for a in anteriores if a["tipo"] != "integrar"]
@@ -156,13 +159,22 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) ->
         if len(titulo) > 60:
             titulo = titulo[:59] + "…"
         texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {titulo})"
+        if entrada.get("nota"):
+            texto += f" · {entrada['nota']}"
         integraciones.append({"tipo": "integrar", "numero": it["numero"], "repo": it["repo"], "texto": texto,
                               "comando": None, "url": entrada["url"] or it["url"]})
     acciones = integraciones + otras
     tarjetas = (rec.get("tarjetas") or {}).copy()
     for a in anteriores:
         if a["tipo"] == "integrar":
-            tarjetas[clave(a)] = "⏸ espera una dependencia antes de integrar"
+            k = clave(a)
+            referencias = []
+            for repo, n in sorted((bloqueos or {}).get(k, ())):
+                nombre = f"#{n}" if repo == k[0] else f"{repo}#{n}"
+                pr = (prs or {}).get((repo, n))
+                referencias.append(f"{nombre} (PR #{pr['pr']})" if pr else nombre)
+            detalle = "dependencia " + ", ".join(referencias) if referencias else "una dependencia"
+            tarjetas[k] = f"⏸ espera {detalle} antes de integrar"
             motivos[clave(a)] = "dependencia"
     for i, a in enumerate(acciones, 1):
         if a["tipo"] == "integrar":
@@ -247,8 +259,10 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, re
                     rec["escritas"] = T.escribir_siguiente(t, items, rec, solo=todo)
         else:
             disponibles = {k: pr for k, pr in prs.items() if rec["motivos"].get(k) != "tope"}
-            orden = consultar(items, t.gh_bin, github, prs=disponibles, cacheado=cacheado, forzar=forzar)
-            rec = actualizar_recomendacion(rec, orden, items)
+            bloqueos = {}
+            orden = consultar(items, t.gh_bin, github, prs=disponibles, cacheado=cacheado,
+                              forzar=forzar, bloqueos=bloqueos)
+            rec = actualizar_recomendacion(rec, orden, items, bloqueos, prs)
             if escribir:
                 rec["escritas"] = T.escribir_siguiente(t, items, rec)
     except Exception as e:  # noqa: BLE001 — conserva las tarjetas aunque falle GitHub

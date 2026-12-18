@@ -214,6 +214,15 @@ assert sig[7].startswith("🟢 orden libre") and d[(R, 7)]["tipo"] == "libre", s
 assert [e["numero"] for e in rec["en_cola"]] == [3, 5, 6], rec["en_cola"]
 assert (R, 1) not in d and (R, 2) not in d, d  # el distintivo es solo de To Do
 assert T.motivo_cola(R, 3, ["README.md", "docs/a.md"], T.ocupantes(items, prs)) is None
+# La misma tarjeta sigue en cola hasta que se integra la última PR que comparte código.
+doble = {(R, 1): dict(prs[(R, 1)], pr=275), (R, 9): dict(prs[(R, 1)], pr=262)}
+for esperadas in ({275, 262}, {262}, set()):
+    lectura = T.recomendar([items[2]], doble)
+    motivo = lectura["tarjetas"][(R, 3)]
+    assert {n for n in (275, 262) if f"PR #{n}" in motivo} == esperadas, motivo
+    assert bool(lectura["en_cola"]) == bool(esperadas) and not lectura["acciones"], lectura
+    if doble:
+        del doble[min(doble)]
 # Una «orden:libre» arranca, pero ocupa sus archivos para las de detrás (igual que en el coordinador)
 libre = T.recomendar([card(20, T.TODO, ["util.py"], ("agent:claude", "orden:libre")), card(21, T.TODO, ["util.py"])], {})
 assert libre["distintivos"][(R, 20)]["tipo"] == "libre", libre["distintivos"]
