@@ -50,6 +50,25 @@ class Espera(unittest.TestCase):
         self.assertNotIn("dependencia", rec["tarjetas"][K])
         self.assertIn("PR #262", rec["tarjetas"][K])
 
+    def test_review_con_dependencia_nativa_pendiente(self):
+        items = [tarjeta(), tarjeta(2, T.REVIEW)]
+        gh, t = Mock(), Mock()
+        gh.return_value.bloqueada_por.return_value = [dict(repo="O/R", numero=2, abierta=True)]
+        abiertas = {1: pr(), 2: dict(pr("pendiente"), pr=275)}
+        with patch.object(T, "prs_abiertas", return_value=abiertas):
+            def leer():
+                return O.lectura_panel(t, items, ["O/R"], False, True, gh, None, False)["siguiente"]
+
+            rec = leer()
+            self.assertIn("dependencia #2 (PR #275)", rec["tarjetas"][K])
+            self.assertFalse(rec["acciones"])
+            items[1]["abierta"] = False
+            del abiertas[2]
+            rec = leer()
+            self.assertNotIn("PR #275", rec["tarjetas"][K])
+            self.assertEqual(rec["motivos"][K], "pr_por_integrar")
+        self.assertFalse(t.method_calls)
+
     def test_motivos(self):
         otra = tarjeta(2, T.DOING)
         casos = [
