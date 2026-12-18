@@ -2273,6 +2273,10 @@ class Git:
 
 def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
     url = cfg["ollama_url"].rstrip("/") + ruta
+    if cfg.get("_ollama_windows") and ruta in ("/api/tags", "/api/ps"):
+        consulta = ML.powershell(f"(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:11434{ruta} "
+                                 f"-TimeoutSec {int(timeout)}).Content")
+        return json.loads(subprocess.check_output(consulta, timeout=timeout + 2, stderr=subprocess.DEVNULL))
     data = json.dumps(cuerpo).encode() if cuerpo is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -2886,7 +2890,11 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     archivo_prompt.write_text(prompt, encoding="utf-8")
     evidencia: dict = {}
     if ag["proveedor"] == "ollama":
-        ML.preparar(cfg, ag, ollama_disponible)
+        if ML.en_wsl() and cfg["ollama_url"].rstrip("/") in ("http://127.0.0.1:11434", "http://localhost:11434"):
+            # Un cliente Windows usa el localhost del anfitrión incluso con WSL en modo NAT.
+            binario = shutil.which(ag["bin"][0]) or ag["bin"][0]
+            cfg = dict(cfg, _ollama_windows=binario.lower().endswith((".exe", ".cmd", ".bat")))
+        ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
         modelo = ag["modelo"]
         extra = ag.get("args_extra", [])
         # `opencode run --standalone`: cada ejecución por su cuenta, sin compartir sesión con otro agente local.
@@ -2899,7 +2907,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
                                 al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
         ML.comprobar_carga(r, _ultima_linea)
-        if not ollama_disponible(cfg)[0]:
+        if r.returncode and not ollama_disponible(cfg)[0]:
             raise ML.NoDisponible("Ollama dejó de responder durante la tarea")
     elif ag["proveedor"] == "anthropic":
         args = ag.get("args", [])
@@ -4821,7 +4829,15 @@ class Procesador:
                 siguiente = self._siguiente_escalon(agente, self._tiempos(con, n).get("kb_archivos"))
                 if not siguiente:
                     raise
-                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, 0, fallo.causa)
+                intento = {"agente": agente, "causa": publicable(fallo.causa),
+                           "evidencia": fallo.evidencia, "cuando": ahora()}
+                intentos.append(intento)
+                t = self._tiempos(con, n)
+                historial = (t.get("fallos_agente") or []) + [intento]
+                t["fallos_agente"] = historial[-6:]
+                actualizar(con, self.repo, n, tiempos=json.dumps(t))
+                veces = sum(x["agente"] == agente for x in historial)
+                self._escalar_por_fallos(con, issue_gh, agente, siguiente, historial, veces)
             except Bloqueo as b:
                 if not (b.culpa and self.cfg["escalar_fallos"]) or len(intentos) > self._max_intentos():
                     raise
