@@ -732,38 +732,7 @@ def siguiente_json(rec: dict) -> dict:
             "error": rec.get("error") or rec.get("error_prs"), "escritas": rec.get("escritas")}
 
 
-LISTAS_PARA_DEPENDER = (T.REVIEW, T.DONE, T.PRO)   # misma regla que el coordinador: en review o cerrada
 VIVAS = (T.TODO, T.DOING, T.REVIEW)                 # una dependencia en otro sitio deja la tarea esperando siempre
-
-
-def dependencias_pendientes(it: dict, indice: dict, forzar=False) -> list[dict]:
-    """Combina las dependencias del cuerpo y los bloqueos de GitHub que aún impiden empezar."""
-    repo, n = it["repo"], it["numero"]
-    deps: dict[tuple[str, int], dict] = {}
-    for d in T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"]:
-        deps[(repo.lower(), d)] = {"repo": repo, "numero": d}
-    rel = cacheado(f"bloqueo:{repo}#{n}", 120, lambda: C.relaciones_bloqueo(
-        gh_json("api", f"repos/{repo}/issues/{n}/dependencies/blocked_by?per_page=100") or [], repo), forzar)
-    for r in rel if isinstance(rel, list) else []:
-        deps[(r["repo"].lower(), r["numero"])] = r
-    pendientes = []
-    for clave, d in deps.items():
-        otro = indice.get(clave)
-        if otro:
-            estado, abierta, url = otro["estado"], otro["abierta"], otro["url"]
-        elif "abierta" in d:
-            estado, abierta, url = None, d["abierta"], d["url"]
-        else:
-            st = cacheado(f"estado-issue:{d['repo']}#{d['numero']}", 300, lambda d=d: gh_json(
-                "issue", "view", str(d["numero"]), "--repo", d["repo"], "--json", "state,url") or {}, forzar)
-            st = st if isinstance(st, dict) else {}
-            estado, abierta = None, st.get("state") != "CLOSED"
-            url = st.get("url") or f"https://github.com/{d['repo']}/issues/{d['numero']}"
-        if abierta and estado not in LISTAS_PARA_DEPENDER:
-            pendientes.append({"numero": d["numero"], "repo": d["repo"], "url": url, "estado": estado,
-                               "texto": f"#{d['numero']}" if d["repo"].lower() == repo.lower()
-                               else f"{d['repo']}#{d['numero']}"})
-    return pendientes
 
 
 def estado_proyecto(nombre: str, forzar=False) -> dict:
@@ -799,7 +768,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 pass
         its = t.items() if its is None else its
         return C.orden_integracion.lectura_panel(t, its, repos, parado, T.respetar_solapes(cfg),
-                                                 C.GH, cacheado, forzar, T.checks_por_repo(cfg))
+                                                 C.GH, cacheado, forzar, T.checks_por_repo(cfg),
+                                                 C.A.topes_hoy(E.PROYECTOS / nombre))
 
     def vistas():
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), E.gh_bin())
@@ -820,7 +790,6 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         # #58 Sin arreglos automáticos, las reanudaciones antiguas ya no justifican esperar.
         reanudar = reanudaciones(nombre) if D.config(cfg)["arreglar_solos"] else {}
         intentos = D._leer(directorio_proyecto / "estado" / D.INTENTOS)
-        indice = {((x["repo"] or "").lower(), x["numero"]): x for x in its}
         etiqueta_de = {a: c["etiqueta"] for a, c in (cfg.get("agentes") or {}).items()
                        if isinstance(c, dict) and isinstance(c.get("etiqueta"), str)}
         grupos: dict[str, list] = {}
@@ -832,6 +801,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 salida["columnas"][e] += 1
             tarjeta = {"numero": it["numero"], "titulo": it["titulo"], "url": it["url"], "prioridad": it["prioridad"],
                        "bloqueo": it["bloqueo"], "pr": prs.get(it["numero"]), "repo": it["repo"],
+                       "motivo": rec.get("motivos", {}).get((it["repo"].lower(), it["numero"])),
                        "siguiente": (rec.get("tarjetas") or {}).get((it["repo"].lower(), it["numero"]), ""),
                        "distintivo": (rec.get("distintivos") or {}).get((it["repo"].lower(), it["numero"])),
                        "agente": agente_tarjeta(it, etiqueta_de),
@@ -856,7 +826,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                     salida["progreso"].append(tarjeta["progreso"])
             grupos.setdefault(e, []).append(tarjeta)
             if e == T.TODO and it["abierta"]:
-                tarjeta["espera"] = dependencias_pendientes(it, indice, forzar)
+                tarjeta["espera"] = lectura.get("dependencias", {}).get(C.orden_integracion.clave(it), [])
                 for d in tarjeta["espera"]:
                     if d["estado"] in VIVAS:
                         continue
@@ -865,7 +835,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                         "nivel": "alta", "tipo": "dependencia", "numero": it["numero"], "url": d["url"],
                         "texto": f"#{it['numero']} espera a {d['texto']}, que está {donde}: se quedaría esperando "
                                  f"para siempre (mueve {d['texto']} a To Do o saca #{it['numero']} de To Do)"})
-            if it["bloqueo"]:
+            if it["bloqueo"] and tarjeta["motivo"] in (None, "fallo_real"):
                 cuando = reanudar.get(((it["repo"] or "").lower(), it["numero"]))
                 extra_diag = {"proyecto": directorio_proyecto}  # Comprueba el index.lock en el worktree de este proyecto.
                 if cuando:

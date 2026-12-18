@@ -550,10 +550,10 @@ function pintar() {
           ${t.e === "To Do" ? htmlSinCuota((p.sin_cuota || []).filter(s => s.motor === t.agente), false) : ""}
           ${t.orden_integracion ? `<span class="pill" title="Orden de integración">${t.orden_integracion}º</span>` : ""}
           ${htmlDistintivo(t)}${htmlSubtareas(t)}
-          ${(t.espera || []).length ? `<span class="espera">⏳ espera a ${t.espera.map(d =>
-            `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="${esc(d.estado || "fuera del tablero")}">${esc(d.texto)}</a>`).join(", ")}</span>` : ""}
-          ${t.que_ha_pasado ? botonesPausa(p.nombre, t) + htmlAvisoPausa(t) :
-            t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}</div>`).join("")}</details>` : ""}
+          ${t.motivo === "dependencia" && t.espera?.length ? `<span class="espera"><a
+            href="${esc(t.espera[0].url)}" target="_blank" rel="noopener">${esc(t.siguiente)}</a></span>` :
+            t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}
+          ${t.que_ha_pasado ? botonesPausa(p.nombre, t) + htmlAvisoPausa(t) : ""}</div>`).join("")}</details>` : ""}
       ${htmlEscalado(p)}
       ${htmlAutonomo(p)}
       <div class="acciones">

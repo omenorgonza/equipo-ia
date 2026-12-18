@@ -146,9 +146,10 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) ->
     anteriores = rec.get("acciones", [])
     otras = [a for a in anteriores if a["tipo"] != "integrar"]
     indice = {clave(it): it for it in items}
+    motivos = rec.get("motivos", {}).copy()
     integraciones = []
     for entrada in orden:
-        if entrada["conflicto"]:
+        if entrada["conflicto"] or motivos.get(clave(entrada)) == "tope":
             continue
         it = indice[clave(entrada)]
         titulo = it["titulo"]
@@ -161,21 +162,61 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) ->
     tarjetas = (rec.get("tarjetas") or {}).copy()
     for a in anteriores:
         if a["tipo"] == "integrar":
-            tarjetas.pop(clave(a), None)
+            tarjetas[clave(a)] = "⏸ espera una dependencia antes de integrar"
+            motivos[clave(a)] = "dependencia"
     for i, a in enumerate(acciones, 1):
+        if a["tipo"] == "integrar":
+            motivos[clave(a)] = "pr_por_integrar"
         tarjetas[clave(a)] = f"▶ {i} · {a['texto']}"
     resumen = rec.get("resumen", "")
     if acciones:
         resumen = f"Siguiente paso: {acciones[0]['texto']}"
     elif anteriores:
         resumen = "Sin PR listas para integrar"
-    return {**rec, "acciones": acciones, "tarjetas": tarjetas, "resumen": resumen}
+    esperas = [e for e in rec.get("esperas", []) if motivos.get(clave(e)) != "pr_por_integrar"]
+    return {**rec, "motivos": motivos, "esperas": esperas, "acciones": acciones, "tarjetas": tarjetas, "resumen": resumen}
 
 
-def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, requeridos_por_repo=None):
+def dependencias_pendientes(it: dict, indice: dict, github, gh_bin, cacheado, forzar) -> list[dict]:
+    """Combina las dependencias del cuerpo y los bloqueos de GitHub que aún impiden empezar."""
+    repo, n = it["repo"], it["numero"]
+    deps: dict[tuple[str, int], dict] = {}
+    for d in T.datos_cuerpo(it.get("cuerpo") or "")["dependencias"]:
+        deps[(repo.lower(), d)] = {"repo": repo, "numero": d}
+
+    def leer(k, ttl, fn):
+        try:
+            return cacheado(k, ttl, fn, forzar) if cacheado else fn()
+        except Exception:  # noqa: BLE001 — conserva las dependencias del cuerpo si falla GitHub
+            return None
+
+    gh = github({"repo": repo, "gh_bin": gh_bin})
+    rel = leer(f"bloqueo:{repo}#{n}", 120, lambda: gh.bloqueada_por(n))
+    for r in rel if isinstance(rel, list) else []:
+        deps[(r["repo"].lower(), r["numero"])] = r
+    pendientes = []
+    for clave, d in deps.items():
+        otro = indice.get(clave)
+        if otro:
+            estado, abierta, url = otro["estado"], otro["abierta"], otro["url"]
+        elif "abierta" in d:
+            estado, abierta, url = None, d["abierta"], d["url"]
+        else:
+            st = leer(f"estado-issue:{d['repo']}#{d['numero']}", 300, lambda d=d: gh.issue(d["numero"]))
+            st = st if isinstance(st, dict) else {}
+            estado, abierta = None, st.get("state") != "CLOSED"
+            url = st.get("url") or f"https://github.com/{d['repo']}/issues/{d['numero']}"
+        if abierta and estado not in (T.REVIEW, T.DONE, T.PRO):
+            pendientes.append({"numero": d["numero"], "repo": d["repo"], "url": url, "estado": estado,
+                               "texto": f"#{d['numero']}" if d["repo"].lower() == repo.lower()
+                               else f"{d['repo']}#{d['numero']}"})
+    return pendientes
+
+
+def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, requeridos_por_repo=None, topes=()):
     """Calcula y publica una única recomendación con las mismas PR que usa el orden."""
     prs, errores = {}, {}
-    rec, orden = {}, None
+    rec, orden, deps = {}, None, {}
     try:
         por_repo = {repo.lower(): repo for repo in repos}
         for it in items:
@@ -188,7 +229,10 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, re
                     prs[nombre, n] = pr
             except T.ErrorTablero as e:
                 errores[nombre] = str(e)
-        rec = T.recomendar(items, prs, solapes=solapes, repos_sin_prs=set(errores))
+        indice = {clave(it): it for it in items}
+        deps = {clave(it): dependencias_pendientes(it, indice, github, t.gh_bin, cacheado, forzar)
+                for it in items if it["abierta"] and it["estado"] == T.TODO}
+        rec = T.recomendar(items, prs, solapes=solapes, repos_sin_prs=set(errores), topes=topes, pendientes=deps)
         escribir = parado and T.CAMPO_SIGUIENTE in t.campos
         rec["escritas"] = None
         if errores:
@@ -201,7 +245,8 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, re
                 rec["escritas"] = T.escribir_siguiente(t, items, {**rec, "tarjetas": tarjetas},
                                                        solo=todo | set(rec["distintivos"]))
         else:
-            orden = consultar(items, t.gh_bin, github, prs=prs, cacheado=cacheado, forzar=forzar)
+            disponibles = {k: pr for k, pr in prs.items() if rec["motivos"].get(k) != "tope"}
+            orden = consultar(items, t.gh_bin, github, prs=disponibles, cacheado=cacheado, forzar=forzar)
             rec = actualizar_recomendacion(rec, orden, items)
             if escribir:
                 rec["escritas"] = T.escribir_siguiente(t, items, rec)
@@ -209,7 +254,7 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, re
         rec["error"] = str(e)[:300]
         if orden is None:
             orden = {"error": rec["error"]}
-    return {"items": items, "siguiente": rec, "orden_integracion": orden}
+    return {"items": items, "dependencias": deps, "siguiente": rec, "orden_integracion": orden}
 
 
 def comando(cargar_config, github):
