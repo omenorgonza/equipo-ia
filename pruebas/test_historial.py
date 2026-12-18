@@ -1,0 +1,78 @@
+"""Pruebas del informe local de coordinación."""
+
+import io
+import sqlite3
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import equipo
+from iateam import autonomo, historial
+
+
+class Historial(unittest.TestCase):
+    def setUp(self):
+        carpeta = TemporaryDirectory(dir=".")
+        self.addCleanup(carpeta.cleanup)
+        self.raiz = Path(carpeta.name)
+        self.estado = self.raiz / "demo" / "estado"
+        self.estado.mkdir(parents=True)
+        (self.estado.parent / "config.json").write_text("{}")
+
+    def registro(self, n):
+        con = sqlite3.connect(self.estado / "registro.db", isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE tareas (estado, repo, issue, actualizada)")
+        autonomo.preparar_resumen(con)
+        for i in range(n):
+            autonomo.anotar_integrada(con, "org/a", i)
+        con.execute("INSERT INTO actividad_diaria VALUES ('2025-01-01','Desbloqueado','org/a',0)")
+        con.execute("INSERT INTO actividad_diaria VALUES ('2025-01-02','Integrado','org/a',0)")
+        return con
+
+    def test_fuentes_independientes_y_umbral(self):
+        self.assertEqual(historial.informe(self.estado).count("sin datos"), 4)
+        self.assertFalse(list(self.estado.iterdir()))
+        con = self.registro(4)
+        self.assertIn("datos insuficientes", historial.informe(self.estado))
+        autonomo.anotar_integrada(con, "org/b", 0)
+        informe = historial.informe(self.estado)
+        self.assertIn("4 de 5", informe)
+        self.assertEqual(informe.count("sin datos"), 3)
+
+    def test_log(self):
+        (self.estado / "vigilar.log").write_text(
+            "[12:00:00] #1: 'local' falló (sin cambios); intento 2/3 desde un worktree limpio\n"
+            "#2: 'otro' falló (sin cambios); intento 3/3 desde un worktree limpio\n"
+            "#2: error transitorio de red; reintento en 30 s\n"
+            "#2: 'otro' falló 1 vez; escala al senior 'pro'\n"
+            "#3: esperando la CI (test) en la PR #4\n"
+            "#4: sin cuota; la reanudo sola a las 10:00\n", encoding="utf-8")
+        informe = historial.informe(self.estado)
+        self.assertIn("Reintentos por causa: red (1), sin cambios (2)", informe)
+        self.assertIn("Esperas: CI (1), cuota (1)", informe)
+        self.assertIn("Relevos: fallos (1)", informe)
+        self.assertIn("sin datos", informe)
+
+    def test_comando_solo_lectura(self):
+        self.registro(5).close()
+
+        def contenido():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.estado.iterdir()}
+
+        antes = contenido()
+        salida = io.StringIO()
+        with patch.object(equipo, "PROYECTOS", self.raiz), redirect_stdout(salida), \
+                patch.object(sys, "argv", ["equipo.py", "demo", "evaluar-equipo"]), \
+                patch.object(equipo, "script") as script, patch.object(equipo.T, "Tablero") as tablero, \
+                patch("subprocess.Popen") as proceso:
+            equipo.main()
+        script.assert_not_called()
+        tablero.assert_not_called()
+        proceso.assert_not_called()
+        self.assertEqual(antes, contenido())
+        self.assertIn("4 de 5", salida.getvalue())

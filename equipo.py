@@ -7,7 +7,7 @@
   python3 equipo.py vigilante | autoarranque --activar/--desactivar
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion|orden-integracion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
-  python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar]
+  python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar] | evaluar-equipo
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
   python3 equipo.py <proyecto> estandares init --perfil PERFIL [--opcion CLAVE=VALOR …]
   python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
@@ -982,13 +982,11 @@ def main() -> None:
         sys.exit(0 if res["ok"] else 1)
     if a[0] == "estandares" and (
             len(a) == 1 or a[1] in ("init", "-h", "--help") or "estandares" not in proyectos()):
-        comando_estandares(a[1:])
-        return
+        return comando_estandares(a[1:])
     if a[0] == "panel":
         import panel
         puerto = int(a[a.index("--puerto") + 1]) if "--puerto" in a else 8765
-        panel.servir(puerto, abrir=not {"--sin-navegador", "--no-abrir"} & set(a))  # #244: reinicio sin navegador
-        return
+        return panel.servir(puerto, abrir=not {"--sin-navegador", "--no-abrir"} & set(a))  # #244: reinicio sin navegador
     if a[0] in ("importar", "nuevo"):
         ap = argparse.ArgumentParser(prog=f"equipo.py {a[0]}")
         ap.add_argument("nombre")
@@ -996,8 +994,7 @@ def main() -> None:
         ap.add_argument("--stack", default="vacio", choices=STACKS)
         ap.add_argument("--descripcion", default="")
         x = ap.parse_args(a[1:])
-        crear_proyecto(x.nombre, x.repo, crear_repos=a[0] == "nuevo", stack=x.stack, descripcion=x.descripcion)
-        return
+        return crear_proyecto(x.nombre, x.repo, crear_repos=a[0] == "nuevo", stack=x.stack, descripcion=x.descripcion)
     nombre, resto = a[0], a[1:]
     if resto[:1] == ["evaluar"]:
         sys.exit(script(nombre, "herramientas/evaluar_agente.py", *resto[1:]).returncode)
@@ -1005,6 +1002,10 @@ def main() -> None:
         sys.exit(f"No existe el proyecto «{nombre}». Proyectos: {', '.join(proyectos()) or '(ninguno)'}")
     if not resto:
         sys.exit("Falta el comando: vigilar, una-vez, estado, parar, reanudar N, tablero ver…")
+    if resto[0] == "evaluar-equipo":
+        from iateam.historial import informe
+        print(informe(PROYECTOS / nombre / "estado"))
+        return
     if resto[0] == "preparar":
         try:
             preparar_proyecto(nombre)
@@ -1012,8 +1013,7 @@ def main() -> None:
             sys.exit(str(e))
         return
     if resto[0] == "estandares":
-        comando_estandares(resto[1:], nombre)
-        return
+        return comando_estandares(resto[1:], nombre)
     if resto[0] == "tablero":
         sys.exit(script(nombre, "tablero.py", *resto[1:]).returncode)
     if resto[0] in COMANDOS_ENSAYO:
