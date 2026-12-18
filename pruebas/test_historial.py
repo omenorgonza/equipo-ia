@@ -85,6 +85,14 @@ class Historial(unittest.TestCase):
         spec.loader.exec_module(demo)
         demo.comprobar(demo.ejecutar())
 
+    def test_ci_pendiente_y_sustituida(self):
+        (self.estado / "vigilar.log").write_text(
+            "#1: esperando la CI (test) en la PR #11\n#2: esperando la CI (test) en la PR #12\n#2: CI en verde\n"
+            "#3: PR #13 con «ensayo:completo» (tarjeta suelta)\n#3: esperando la CI (test) en la PR #13\n"
+            "#3: CI en verde\n", encoding="utf-8")
+        equipo_ = historial.conclusiones(self.estado)[0]
+        self.assertIn("CI en verde (#2), CI cancelada y sustituida en verde (#3), CI pendiente (#1)", equipo_)
+
     def test_muestra_pequena_pide_mas_datos(self):
         (self.estado / "vigilar.log").write_text(
             "".join(f"#{n}: invocando agente 'local'\n#{n}: 'local' falló (sin cambios); intento 2/3\n"

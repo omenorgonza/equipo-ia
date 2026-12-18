@@ -1,6 +1,6 @@
 """Demo sin cuota de `evaluar-equipo` (E3 de #335) con el historial de prueba de esta carpeta.
 
-En el log, #8 tuvo una CI cancelada y sustituida (solo se ve la espera y el verde) y #3 un fallo real.
+En el log, la etiqueta «ensayo:completo» relanza la CI de #8 (cancela la anterior) y #3 tiene un fallo real.
 Uso: `python3 pruebas-dobles/historial/demo.py` desde la raíz del equipo.
 """
 
@@ -19,7 +19,8 @@ import equipo  # noqa: E402
 LOG = Path(__file__).with_name("vigilar.txt")  # .txt: el .gitignore excluye *.log
 ESPERADO = (
     "- Equipo: ajustar la coordinación — 11 tareas en el log; atascos entre roles: conflicto entre tareas (#6), "
-    "revisión sin acuerdo (#7); CI en rojo (#3), CI resuelta sin fallo (#4, #8)",
+    "revisión sin acuerdo (#7); CI en rojo (#3), CI en verde (#4), CI cancelada y sustituida en verde (#8), "
+    "CI pendiente (#11)",
     "- claude: mantener — 0 de 5 tareas con fallo propio (sin fallos propios); 2 con atasco entre roles",
     "- local: probar sustituto — 3 de 5 tareas con fallo propio (CI en rojo ×1, escalado por fallos ×1, "
     "sin cambios ×2)",

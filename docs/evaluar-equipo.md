@@ -32,8 +32,10 @@ el informe no cambia agentes, configuración ni tablero.
   Cuenta en su contra.
 - **Atasco entre roles**: conflicto entre tareas (PR con conflictos) o revisión sin acuerdo entre
   autor y revisor (escalado o rondas agotadas). Se cuenta para el equipo y no en contra del autor.
-- **CI resuelta sin fallo**: la tarea esperó a la CI y no quedó bloqueada por CI en rojo. Aquí entra
-  una ejecución cancelada que otra sustituye en verde. Solo el bloqueo por CI en rojo es un fallo real.
+- **CI**: cuenta el último desenlace de cada tarea. Solo el bloqueo por CI en rojo es un fallo real.
+  «CI cancelada y sustituida en verde» indica que la etiqueta `ensayo:completo` o un commit nuevo
+  relanzó la CI. La ejecución nueva cancela la anterior y acaba en verde. «CI pendiente» indica que
+  la tarea espera a la CI y aún no hay resultado.
 
 Cada autor recibe uno de estos veredictos según cuántas tareas suyas del log tuvieron algún fallo propio:
 
@@ -53,8 +55,9 @@ El equipo necesita también 5 tareas. Con dos o más tareas atascadas entre role
 [`pruebas-dobles/historial/vigilar.txt`](../pruebas-dobles/historial/vigilar.txt). No lanza agentes ni
 procesos, y comprueba que no cambia ningún archivo. En la demo, `claude` tiene dos atascos entre roles
 (#6 y #7) y aun así se mantiene. `local` falla en 3 de 5 tareas, así que la conclusión es probar
-sustituto. `local-plus` solo tiene 2 tareas, así que hay que recopilar más datos. La CI de #8 se
-canceló y otra ejecución la sustituyó en verde: no cuenta como fallo, y el rojo real de #3 sí.
+sustituto. `local-plus` solo tiene 2 tareas, así que hay que recopilar más datos. En #8, la etiqueta
+canceló la primera CI y la sustituta acabó en verde. No cuenta como fallo, y el rojo real de #3 sí.
+La CI de #11 sigue pendiente y no se presenta como resuelta.
 El grupo 11 del ensayo lanza esta demo.
 
 ## Consulta en el panel

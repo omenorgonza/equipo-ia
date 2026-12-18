@@ -88,13 +88,15 @@ def _eventos(ruta: Path, autores, revisores):
 
 
 MUESTRA_MINIMA = 5  # tareas por agente (o del equipo) para concluir algo distinto de «más datos»
+CI_ESTADOS = {"rojo": "CI en rojo", "verde": "CI en verde", "sustituida": "CI cancelada y sustituida en verde",
+              "pendiente": "CI pendiente"}  # último desenlace de cada tarea en el log
 ATASCOS = (("PR con conflictos", "conflicto entre tareas"), ("Revisión entre agentes", "revisión sin acuerdo"))
 
 
 def _evidencias(ruta: Path) -> dict:
     """Separa por tarea los fallos propios del autor, los atascos entre roles y el desenlace de la CI."""
     tareas, propios, actual = defaultdict(set), defaultdict(Counter), {}
-    atascos, ci_rojo, ci_espera = defaultdict(set), set(), set()
+    atascos, ci, relanzada = defaultdict(set), {}, set()
     try:
         lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -111,11 +113,16 @@ def _evidencias(ruta: Path) -> dict:
             propios[fallo[1]][(n, fallo[2] or "escalado por fallos")] += 1
             tareas[fallo[1]].add(n)
         elif texto.startswith("BLOQUEADA — CI en rojo"):
-            ci_rojo.add(n)
+            ci[n] = "rojo"
             if n in actual:
                 propios[actual[n]][(n, "CI en rojo")] += 1
         elif texto.startswith("esperando la CI ("):
-            ci_espera.add(n)
+            ci[n] = "pendiente"
+        elif texto == "CI en verde":
+            ci[n] = "sustituida" if n in relanzada else "verde"
+            relanzada.discard(n)
+        elif re.match(r"PR #\d+ con «ensayo:completo»|la rama de la PR tiene commits nuevos", texto):
+            relanzada.add(n)  # la ejecución nueva cancela la anterior (cancel-in-progress de la CI)
         elif texto.startswith("escala de '"):
             atascos["revisión sin acuerdo"].add(n)
         elif texto.startswith("BLOQUEADA — "):
@@ -123,7 +130,7 @@ def _evidencias(ruta: Path) -> dict:
                 if texto[12:].startswith(prefijo):
                     atascos[tipo].add(n)
     return {"tareas": tareas, "propios": propios, "atascos": atascos,
-            "ci_rojo": ci_rojo, "ci_resuelta": ci_espera - ci_rojo}
+            "ci": {e: {n for n, v in ci.items() if v == e} for e in CI_ESTADOS}}
 
 
 def _veredicto(tareas: int, con_fallo: int) -> str:
@@ -139,7 +146,7 @@ def conclusiones(estado: Path) -> list[str]:
     ev = _evidencias(estado / "vigilar.log")
     total = len(set().union(*ev["tareas"].values()))
     atascos = ", ".join(f"{k} {_nums(v)}" for k, v in sorted(ev["atascos"].items())) or "ninguno"
-    ci = f"CI en rojo {_nums(ev['ci_rojo'])}, CI resuelta sin fallo {_nums(ev['ci_resuelta'])}"
+    ci = ", ".join(f"{texto} {_nums(ev['ci'][e])}" for e, texto in CI_ESTADOS.items())
     n_atascos = len(set().union(*ev["atascos"].values()))
     equipo = ("recopilar más datos" if total < MUESTRA_MINIMA
               else "ajustar la coordinación" if n_atascos >= 2 else "mantener la coordinación")
