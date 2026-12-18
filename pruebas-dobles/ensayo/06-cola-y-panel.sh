@@ -1,11 +1,17 @@
 # Grupo 6 del ensayo: vista «Tablero», siguiente paso, dependencias, cola de To Do (secciones 4 bis, 4 sexies,
 # 4 octies y 4 decies) y el panel local (5, 5b, 5c, 5a bis, 5d y 5e). Van juntas porque el panel comprueba el
 # estado que dejan las primeras: la agrupación de la vista (4 bis), las dependencias #ND/#NR/#NS (4 octies), la
-# cola con #QC/#QF y la tarjeta bloqueada #QD (4 decies). El panel usa el puerto 8791.
+# cola con #QC/#QF y la tarjeta bloqueada #QD (4 decies). El panel usa el puerto 8791. 4 decies ter (S3 de #335)
+# no usa el laboratorio: lleva su propio `gh` simulado (solapes_encadenados.py).
 
 python3 "$ORIG/pruebas-dobles/ensayo/orden_integracion.py" \
   && ok "Orden de integración: tres tarjetas de Review, con la misma línea en el panel y la CLI" \
   || mal "Orden de integración en el panel o en la CLI (se necesita node para el HTML)"
+
+echo "== 4 decies ter. Cola con dos solapes encadenados y una CI cancelada y sustituida (S3 de #335)"
+python3 "$ORIG/pruebas-dobles/ensayo/solapes_encadenados.py" > "$S.solapes-encadenados.log" 2>&1 \
+  && ok "solapes encadenados: Siguiente nombra cada PR que frena, recalcula al integrar y la CI sustituta cuenta" \
+  || { cat "$S.solapes-encadenados.log"; mal "solapes encadenados o CI cancelada sustituida (S3 de #335)"; }
 
 echo "== 4 bis. Vista «Tablero»: columnas por Estado (sin aviso) o por otro campo (aviso con el arreglo)"
 python3 - <<'PY'
