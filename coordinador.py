@@ -5629,7 +5629,7 @@ class Procesador:
                 avisado = remoto
                 log(f"#{numero}: la rama de la PR tiene commits nuevos ({remoto[:10]}); cuenta la CI de ese commit")
             rollup = datos.get("statusCheckRollup") if valido and remoto else None
-            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, None, sha_rest)
+            resultado = CI.estado_ci(self.gh, self.repo, rollup, remoto, requeridos, None, sha_rest, pr)
             consultas += 1
             motivo = resultado["motivo"] if remoto else "falló la lectura de la PR en la API de GitHub"
             progreso_actividad(numero, f"CI: consulta {consultas} de la PR #{pr} · {motivo}")

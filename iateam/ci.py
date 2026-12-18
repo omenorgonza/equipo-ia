@@ -34,6 +34,8 @@ def _ejecucion(gh, repo, rid):
         return {}
     try:
         run = json.loads(gh.run("api", f"repos/{repo}/actions/runs/{rid}"))
+    except RuntimeError:
+        return {"sin_acceso": True}
     except Exception:  # noqa: BLE001 — se vuelve a consultar en el siguiente sondeo
         return {}
     if not isinstance(run, dict) or not isinstance(run.get("status"), str):
@@ -59,7 +61,7 @@ def de_ejecucion_cancelada(gh, repo: str, check: dict) -> bool:
     return cancelada
 
 
-def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None) -> dict:
+def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None, pr=None) -> dict:
     """Devuelve estado, motivo, ejecución, checks vigentes y nombres ambiguos de la PR."""
     @cache
     def run(rid):
@@ -74,6 +76,16 @@ def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None)
             terminadas[clave] = datos
         return datos
 
+    @cache
+    def confirmar_rollup():
+        # Solo usamos la PR como fuente alternativa si Actions no aporta SHA en ninguna ejecución.
+        if not pr or sha_rest != sha or any(datos_de(c).get("head_sha") for c in rollup if _id(c)):
+            return None
+        actual, rest = leer_pr(gh, repo, pr)
+        if actual.get("headRefOid") != sha or rest.get("head", {}).get("sha") != sha:
+            return None
+        return actual["headRefOid"] if actual.get("statusCheckRollup") == rollup else None
+
     def sha_de(check):
         rid = _id(check)
         if not rid:
@@ -86,6 +98,8 @@ def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None)
         valor = datos.get("head_sha")
         if datos.get("status") == "completed" and not datos.get("conclusion"):
             return None
+        if "head_sha" not in datos and (datos.get("sin_acceso") or datos.get("status") == "completed"):
+            valor = check.get("headSha") or check.get("sha") or confirmar_rollup()
         return valor if isinstance(valor, str) else None
 
     return T.estado_ci(rollup, sha, lambda c: datos_de(c).get("conclusion") == "cancelled", sha_de, requeridos)
