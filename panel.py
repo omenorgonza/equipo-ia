@@ -23,6 +23,7 @@ from pathlib import Path
 
 import diagnosticos as D
 import equipo as E
+from iateam import historial
 
 T, C = E.T, E.C
 TOKEN = secrets.token_urlsafe(24)
@@ -1341,6 +1342,9 @@ class Manejador(BaseHTTPRequestHandler):
         m = re.match(r"^/api/trabajos/(\w+)$", ruta)
         if m and m.group(1) in TRABAJOS:
             return self._json(TRABAJOS[m.group(1)])
+        m = re.match(r"^/api/proyecto/([a-z0-9-]+)/evaluar-equipo$", ruta)
+        if m and m.group(1) in E.proyectos():
+            return self._json(historial.evaluacion(E.PROYECTOS / m.group(1) / "estado"))
         m = re.match(r"^/api/proyecto/([a-z0-9-]+)/log$", ruta)
         if m and m.group(1) in E.proyectos():
             return self._json({"log": log_proyecto(m.group(1))})
