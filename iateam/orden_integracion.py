@@ -92,12 +92,15 @@ def calcular(items: list[dict], prs: dict, bloqueos: dict | None = None) -> list
     return orden
 
 
-def consultar(items: list[dict], gh_bin: list[str], github, *, prs=None, cacheado=None, forzar=False) -> list[dict]:
+def consultar(items: list[dict], gh_bin: list[str], github, *, prs=None, cacheado=None, forzar=False,
+              requeridos_por_repo=None) -> list[dict]:
     """Lee las PR y dependencias de Review sin modificar el tablero ni GitHub."""
     review = [it for it in items if it["abierta"] and it["estado"] == T.REVIEW]
     if prs is None:
         repos = {it["repo"] for it in review}
-        prs = {(repo.lower(), n): pr for repo in sorted(repos) for n, pr in T.prs_abiertas(repo, gh_bin).items()}
+        req = requeridos_por_repo or {}
+        prs = {(repo.lower(), n): pr for repo in sorted(repos)
+               for n, pr in T.prs_abiertas(repo, gh_bin, requeridos=req.get(repo.lower())).items()}
     consultas = {}
 
     def leer(clave_cache, ttl, fn):
@@ -169,7 +172,7 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict]) ->
     return {**rec, "acciones": acciones, "tarjetas": tarjetas, "resumen": resumen}
 
 
-def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar):
+def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, requeridos_por_repo=None):
     """Calcula y publica una única recomendación con las mismas PR que usa el orden."""
     prs, errores = {}, {}
     rec, orden = {}, None
@@ -180,7 +183,8 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar):
                 por_repo.setdefault(it["repo"].lower(), it["repo"])
         for nombre, repo in por_repo.items():
             try:
-                for n, pr in T.prs_abiertas(repo, t.gh_bin, t.env).items():
+                for n, pr in T.prs_abiertas(repo, t.gh_bin, t.env,
+                                            requeridos=(requeridos_por_repo or {}).get(nombre)).items():
                     prs[nombre, n] = pr
             except T.ErrorTablero as e:
                 errores[nombre] = str(e)
@@ -217,7 +221,7 @@ def comando(cargar_config, github):
             raise SystemExit("El proyecto no tiene tablero configurado.")
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
         try:
-            orden = consultar(t.items(), cfg["gh_bin"], github)
+            orden = consultar(t.items(), cfg["gh_bin"], github, requeridos_por_repo=T.checks_por_repo(cfg))
         except (RuntimeError, Transitorio, T.ErrorTablero) as e:
             raise SystemExit(f"No se pudo calcular el orden de integración: {e}") from e
         print(linea(orden))

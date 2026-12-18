@@ -799,7 +799,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 pass
         its = t.items() if its is None else its
         return C.orden_integracion.lectura_panel(t, its, repos, parado, T.respetar_solapes(cfg),
-                                                 C.GH, cacheado, forzar)
+                                                 C.GH, cacheado, forzar, T.checks_por_repo(cfg))
 
     def vistas():
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), E.gh_bin())
