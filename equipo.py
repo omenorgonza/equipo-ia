@@ -7,7 +7,7 @@
   python3 equipo.py vigilante | autoarranque --activar/--desactivar
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion|orden-integracion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
-  python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar] | evaluar-equipo
+  python3 equipo.py <proyecto> evaluar AGENTE [--solo-preparar] | evaluar-equipo [--dias N]
   python3 equipo.py <proyecto> preparar             Repite la preparación de GitHub (etiquetas de todos sus agentes…)
   python3 equipo.py <proyecto> estandares init --perfil PERFIL [--opcion CLAVE=VALOR …]
   python3 equipo.py estandares init --perfil PERFIL [--opcion CLAVE=VALOR …] [--proyecto PROYECTO]
@@ -1003,8 +1003,8 @@ def main() -> None:
     if not resto:
         sys.exit("Falta el comando: vigilar, una-vez, estado, parar, reanudar N, tablero ver…")
     if resto[0] == "evaluar-equipo":
-        from iateam.historial import informe
-        print(informe(PROYECTOS / nombre / "estado"))
+        from iateam.historial import comando
+        comando(PROYECTOS / nombre / "estado", resto[1:])
         return
     if resto[0] == "preparar":
         try:

@@ -18,9 +18,11 @@ import equipo  # noqa: E402
 
 LOG = Path(__file__).with_name("vigilar.txt")  # .txt: el .gitignore excluye *.log
 ESPERADO = (
-    "- Equipo: ajustar la coordinación — 12 tareas en el log; atascos entre roles: conflicto entre tareas (#6), "
-    "revisión sin acuerdo (#7); CI en rojo (#3), CI en verde (#4), CI cancelada y sustituida en verde (#8), "
-    "CI relanzada en verde sin constancia de cancelación (#12), CI pendiente (#11)",
+    "- Equipo: mantener la coordinación — 12 tareas en el log; atascos entre roles: "
+    "conflicto entre tareas (1 en total: #6), "
+    "revisión sin acuerdo (1 en total: #7); CI en rojo (1 en total: #3), CI en verde (1 en total: #4), "
+    "CI cancelada y sustituida en verde (1 en total: #8), "
+    "CI relanzada en verde sin constancia de cancelación (1 en total: #12), CI pendiente (1 en total: #11)",
     "- claude: mantener — 0 de 6 tareas con fallo propio (sin fallos propios); 2 con atasco entre roles",
     "- local: probar sustituto — 3 de 5 tareas con fallo propio (CI en rojo ×1, escalado por fallos ×1, "
     "sin cambios ×2)",
