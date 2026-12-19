@@ -11,6 +11,7 @@
   "max_por_proveedor": 1,
   "timeout_agente_s": 1500,
   "timeout_pruebas_s": 300,
+  "ensayo_local": true,
   "espera_reintento_s": 30,
   "ollama_url": "http://127.0.0.1:11434",
   "git_bin": [

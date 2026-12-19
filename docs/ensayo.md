@@ -7,6 +7,16 @@ contra el GitHub simulado. Antes era un solo script que tardaba unos 15 minutos 
 **grupos independientes**: cada uno monta su propio laboratorio simulado, así que la CI los lanza **a la vez**
 (un job por grupo) y el resultado llega en lo que tarda el grupo más lento.
 
+## Ensayo local antes de subir la rama
+
+Con `"ensayo_local": true` en la configuración del proyecto, el coordinador usa el selector rápido de la CI
+tras la entrega del autor. Si se omite la clave, se desactiva o falta el script, se salta este paso.
+Los grupos se ejecutan en serie con un presupuesto conjunto de `timeout_pruebas_s` por pasada.
+
+Al primer fallo, el autor recibe un extracto del log y puede corregir una vez. Se recalculan los grupos
+con los cambios nuevos. Si vuelve a fallar o se agota el tiempo, se anota y continúan las verificaciones
+habituales y la subida. La CI conserva la decisión final.
+
 ## Cómo está organizado
 
 Todo vive en `pruebas-dobles/`:
