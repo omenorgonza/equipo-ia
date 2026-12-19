@@ -55,7 +55,7 @@ from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_halla
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
 from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
-from iateam import motor_local as ML, vigilante as SV  # noqa: E402
+from iateam import motor_local as ML, vigilante as SV, ensayo_local  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -5107,10 +5107,11 @@ class Procesador:
             prompt += correccion
             prompt += prompt_reintento(t.get("fallos_agente") or [], agente,
                                        agente == self.cfg["revision"].get("senior"))
-            with self.turno(numero, agente), self._log_si_fuera(numero, f"agente-{agente}"):
-                r, evid = invocar_agente(self.cfg, agente, wt, prompt, PROMPTS / f"issue-{numero}.md",
-                                         al_linea=lambda texto: progreso_actividad(numero, texto),
-                                         cocina=(numero, "autor"))
+            def invocar(texto):
+                return invocar_agente(self.cfg, agente, wt, texto, PROMPTS / f"issue-{numero}.md",
+                                      al_linea=lambda linea: progreso_actividad(numero, linea),
+                                      cocina=(numero, "autor"))
+            r, evid = ensayo_local.entrega(self, numero, agente, wt, commit, datos, prompt, invocar)
             logp = self._log_archivo(numero, f"agente-{agente}", redactar(
                 f"CMD: {r.args}\nCODIGO: {r.returncode}\nEVIDENCIA: {json.dumps(evid)}\n"
                 f"--- STDOUT ---\n{r.stdout}\n--- STDERR ---\n{r.stderr}"))
