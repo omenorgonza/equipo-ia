@@ -80,6 +80,10 @@ def leer(items, estado, ruta):
     motivo = {n: rec["motivos"].get((REPO, n)) for n in range(1, 5)}
     for k, d in rec["distintivos"].items():  # S1: el distintivo repite el motivo de Siguiente, no da otro
         assert d["tipo"] != "en_cola" or d["motivo"] == rec["tarjetas"][k], (k, d, rec["tarjetas"][k])
+    # y al revés: cada tarjeta en cola conserva su distintivo (que no desaparezcan sin avisar)
+    con_distintivo = {n for (_, n), d in rec["distintivos"].items() if d["tipo"] == "en_cola"}
+    en_cola = {e["numero"] for e in rec["en_cola"]}
+    assert con_distintivo == en_cola == {n for n in motivo if motivo[n] == "solape"}, (con_distintivo, rec)
     assert not any("--desde agente" in (a["comando"] or "") or a["tipo"] == "reanudar" for a in rec["acciones"]), rec
     return rec, texto, motivo
 
