@@ -868,6 +868,10 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                                            "texto": f"#{it['numero']} en pausa",
                                            "caso": diag["caso"], "diagnostico": diag["titulo"],
                                            "url": it["url"], "repo": it["repo"], **aviso})
+            elif e in (T.TODO, T.DOING) and it["bloqueo"] and tarjeta["motivo"] == "pr_por_integrar":
+                salida["atencion"].append({"nivel": "alta", "tipo": "revision", "numero": it["numero"],
+                                           "texto": f"#{it['numero']} · {tarjeta['siguiente']}",
+                                           "url": it["url"]})
             elif e == T.REVIEW:
                 salida["atencion"].append({"nivel": "alta", "tipo": "revision",
                                            "texto": f"PR para revisar: #{it['numero']} {it['titulo'][:70]}",

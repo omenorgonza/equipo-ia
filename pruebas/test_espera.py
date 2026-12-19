@@ -2,9 +2,11 @@
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import coordinador as C
+import panel as P
 from iateam import orden_integracion as O
 
 T = C.T
@@ -69,6 +71,29 @@ class Espera(unittest.TestCase):
             self.assertEqual(rec["motivos"][K], "pr_por_integrar")
         self.assertFalse(t.method_calls)
 
+    def test_descarte_sin_bloqueos_no_inventa_dependencias(self):
+        items = [tarjeta()]
+        rec = O.actualizar_recomendacion(T.recomendar(items, {K: pr()}), [], items)
+        self.assertFalse(rec["acciones"])
+        self.assertEqual(rec["motivos"][K], "pr_por_integrar")
+        self.assertNotIn("dependencia", rec["tarjetas"][K])
+
+    def test_cache_de_dependencias_entre_ciclos(self):
+        gh = Mock()
+        gh.return_value.bloqueada_por.return_value = []
+        gh.return_value.issue.return_value = {"state": "OPEN"}
+        cfg = dict(fuente_cola="tablero", tablero=dict(owner="o", numero=1), repo="O/R", gh_bin=["gh"])
+        with patch.object(C, "_cache_siguiente", {}), patch.object(C, "GH", gh), patch.object(C, "log"), \
+                patch.object(T, "Tablero") as tablero, patch.object(T, "prs_abiertas", return_value={}), \
+                patch.object(C.A, "topes_hoy", return_value=set()), patch.object(C.time, "monotonic") as reloj:
+            tablero.return_value.items.return_value = [tarjeta(1, T.TODO, "#2")]
+            tablero.return_value.campos = {}
+            for ahora, relaciones, issues in [(0, 1, 1), (60, 1, 1), (120, 2, 1), (300, 3, 2)]:
+                reloj.return_value = ahora
+                self.assertEqual(C.actualizar_siguiente(cfg)["motivos"][K], "dependencia")
+                self.assertEqual(gh.return_value.bloqueada_por.call_count, relaciones)
+                self.assertEqual(gh.return_value.issue.call_count, issues)
+
     def test_motivos(self):
         otra = tarjeta(2, T.DOING)
         casos = [
@@ -103,14 +128,32 @@ class Espera(unittest.TestCase):
             self.assertEqual(rec["motivos"][K], motivo)
             self.assertFalse(rec["acciones"])
 
+    def test_panel_avisa_de_pasar_a_review_solo_en_verde(self):
+        it = dict(tarjeta(1, T.DOING), bloqueo="CI en rojo: test")
+        cfg = dict(repo="O/R", tablero=dict(numero=1))
+        for ci in ("verde", "pendiente"):
+            lectura = dict(items=[it], siguiente=T.recomendar([it], {K: pr(ci)}))
+            with patch.object(P.E, "cfg_proyecto", return_value=cfg), \
+                    patch.object(P, "datos_repo", return_value=dict(alertas={}, ci={}, secreto=True)), \
+                    patch.object(P.E, "coordinador_activo", return_value=False), \
+                    patch.object(P, "cacheado", side_effect=[lectura, {}]), \
+                    patch.object(P, "prs_registro", return_value={}), patch.object(P, "progreso_tareas", return_value={}):
+                avisos = P.estado_proyecto("demo")["atencion"]
+            self.assertEqual([a["tipo"] for a in avisos], ["revision"] if ci == "verde" else [])
+            if avisos:
+                self.assertIn("pasar a Review", avisos[0]["texto"])
+                self.assertNotIn("reanudar", avisos[0])
+
     def test_tope_caduca_al_cambiar_de_dia(self):
         cuenta = '{"fecha":"2026-01-01","n":1,"avisos_tope":["o/r#11"]}'
-        with patch.object(C.A, "leer", return_value={"activo": True}), \
+        with TemporaryDirectory(dir=".") as carpeta, patch.object(C.A, "leer", return_value={"activo": True}), \
                 patch.object(C.A, "max_integraciones", return_value=1), \
-                patch.object(Path, "read_text", return_value=cuenta), \
                 patch.object(C.A.time, "strftime", side_effect=["2026-01-01", "2026-01-02"]):
-            self.assertEqual(C.A.topes_hoy(Path(".")), {"o/r#11"})
-            self.assertEqual(C.A.topes_hoy(Path(".")), set())
+            proyecto = Path(carpeta)
+            (proyecto / "estado").mkdir()
+            (proyecto / "estado" / "integraciones.json").write_text(cuenta, encoding="utf-8")
+            self.assertEqual(C.A.topes_hoy(proyecto), {"o/r#11"})
+            self.assertEqual(C.A.topes_hoy(proyecto), set())
 
     def test_dependencia_nativa_precede_al_solape(self):
         gh = Mock()

@@ -555,8 +555,7 @@ function pintar() {
           ${t.e === "To Do" ? htmlSinCuota((p.sin_cuota || []).filter(s => s.motor === t.agente), false) : ""}
           ${t.orden_integracion ? `<span class="pill" title="Orden de integración">${t.orden_integracion}º</span>` : ""}
           ${htmlDistintivo(t)}${htmlSubtareas(t)}
-          ${t.motivo === "dependencia" && t.espera?.length ? `<span class="espera"><a
-            href="${esc(t.espera[0].url)}" target="_blank" rel="noopener">${esc(t.siguiente)}</a></span>` :
+          ${t.motivo === "dependencia" && t.espera?.length ? `<span class="espera">${htmlDependencias(t)}</span>` :
             t.siguiente ? `<span class="sig-t">${esc(t.siguiente)}</span>` : ""}
           ${t.que_ha_pasado ? botonesPausa(p.nombre, t) + htmlAvisoPausa(t) : ""}</div>`).join("")}</details>` : ""}
       ${htmlEscalado(p)}
@@ -595,6 +594,15 @@ async function cambiarAgente(p, n, repo, sel) {
   toast(r.ok ? r.mensaje : (r.error || "No se pudo cambiar el agente"));
   cargar(true);
 }
+function htmlDependencias(t) {
+  const enlaces = t.espera.map(d => {
+    const estado = d.estado ? "en " + d.estado : "fuera del tablero";
+    const pr = d.pr ? ` (PR #${esc(d.pr)})` : "";
+    return `<a href="${esc(d.url)}" title="${esc(estado)}" target="_blank" rel="noopener">${esc(d.texto)}</a>${pr} (${esc(estado)})`;
+  });
+  return `${t.distintivo ? "🟡" : "⏳"} espera dependencia ${enlaces.join(", ")}`;
+}
+
 // Distintivo de una tarjeta de To Do: 🟢 independiente / orden libre o 🟡 en cola tras #N; el motivo, al pasar por encima.
 function htmlDistintivo(t) {
   const d = t.distintivo;

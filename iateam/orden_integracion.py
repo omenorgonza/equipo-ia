@@ -173,9 +173,12 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
                 nombre = f"#{n}" if repo == k[0] else f"{repo}#{n}"
                 pr = (prs or {}).get((repo, n))
                 referencias.append(f"{nombre} (PR #{pr['pr']})" if pr else nombre)
-            detalle = "dependencia " + ", ".join(referencias) if referencias else "una dependencia"
-            tarjetas[k] = f"⏸ espera {detalle} antes de integrar"
-            motivos[clave(a)] = "dependencia"
+            if referencias:
+                tarjetas[k] = f"⏸ espera dependencia {', '.join(referencias)} antes de integrar"
+                motivos[k] = "dependencia"
+            else:
+                tarjetas[k] = "⏸ PR pendiente de entrar en el orden de integración"
+                motivos[k] = "pr_por_integrar"
     for i, a in enumerate(acciones, 1):
         if a["tipo"] == "integrar":
             motivos[clave(a)] = "pr_por_integrar"
@@ -244,6 +247,10 @@ def lectura_panel(t, items, repos, parado, solapes, github, cacheado, forzar, re
         indice = {clave(it): it for it in items}
         deps = {clave(it): dependencias_pendientes(it, indice, github, t.gh_bin, cacheado, forzar)
                 for it in items if it["abierta"] and it["estado"] == T.TODO}
+        for pendientes in deps.values():
+            for d in pendientes:
+                if pr := prs.get(clave(d)):
+                    d["pr"] = pr["pr"]
         rec = T.recomendar(items, prs, solapes=solapes, repos_sin_prs=set(errores), topes=topes, pendientes=deps)
         escribir = parado and T.CAMPO_SIGUIENTE in t.campos
         rec["escritas"] = None
