@@ -5,8 +5,10 @@
 Ejecuta `python3 equipo.py <proyecto> evaluar-equipo` desde la raíz del equipo.
 Añade `--dias 7` para incluir hoy y los seis días naturales anteriores, según la fecha local.
 Se filtran tanto las filas de actividad como los eventos del log antes de calcular los indicadores.
-El informe cuenta y excluye las líneas sin fecha válida. El formato `[AAAA-MM-DD HH:MM:SS]`
-permite fecharlas. Si el coordinador solo escribe `[HH:MM:SS]`, esas líneas quedan fuera.
+Para las líneas con `[HH:MM:SS]`, el informe parte de la fecha de última modificación del log
+y retrocede un día cada vez que la hora aumenta al leer hacia atrás. Es una estimación que
+puede omitir días sin actividad. Las fechas explícitas `[AAAA-MM-DD HH:MM:SS]` tienen prioridad.
+Las líneas que no se pueden fechar se excluyen y se cuentan como «sin fecha».
 Sin `--dias` se usa todo el historial disponible, también en el panel.
 
 El informe sale por pantalla. No lanza agentes, consume cuota ni consulta o modifica el tablero.

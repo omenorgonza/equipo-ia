@@ -49,24 +49,45 @@ def _firma(*rutas):
     return firmas
 
 
+_FECHA = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})(?=[ T\]])")
+_HORA = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)\]")
+
+
+def _filtrar_periodo(lineas, periodo, dia):
+    """Retrocede desde la última modificación y detecta medianoches por el reloj."""
+    hora, sin_fecha, seleccion = None, 0, []
+    for linea in reversed(lineas):
+        marca = _FECHA.match(linea)
+        reloj = _HORA.match("[" + linea[marca.end() + 1:] if marca else linea)
+        if marca:
+            try:
+                dia = date.fromisoformat(marca[1])
+            except ValueError:
+                sin_fecha += 1
+                continue
+        elif not reloj:
+            sin_fecha += 1
+            continue
+        elif hora and reloj[1] > hora:
+            dia -= timedelta(days=1)
+        hora = reloj[1] if reloj else None
+        if periodo[0] <= dia.isoformat() <= periodo[1]:
+            seleccion.append(linea)
+    return reversed(seleccion), sin_fecha
+
+
 def _leer(ruta, periodo):
     """Filtra una sola vez para que todos los indicadores usen las mismas líneas."""
     try:
         log = ruta.read_text(encoding="utf-8", errors="replace")
+        lineas, sin_fecha = log.splitlines(), 0
+        if periodo:
+            lineas, sin_fecha = _filtrar_periodo(lineas, periodo, date.fromtimestamp(ruta.stat().st_mtime))
     except OSError:
         return None, 0
-    eventos, sin_fecha = [], 0
-    for linea in log.splitlines():
-        marca = re.match(r"^\[?(\d{4}-\d{2}-\d{2})(?=[ T\]])", linea)
-        try:
-            dia = date.fromisoformat(marca[1]).isoformat() if marca else None
-        except ValueError:
-            dia = None
-        if periodo and not dia:
-            sin_fecha += 1
-            continue
-        if periodo and not periodo[0] <= dia <= periodo[1]:
-            continue
+    eventos = []
+    for linea in lineas:
+        marca = _FECHA.match(linea)
         if marca:
             linea = re.sub(r"^[ T]?\d{2}:\d{2}:\d{2}(?:Z)?", "", linea[marca.end():]).lstrip("] ")
         if evento := re.match(r"(?:\[\d\d:\d\d:\d\d\] )?#(\d+): (.*)", linea):
