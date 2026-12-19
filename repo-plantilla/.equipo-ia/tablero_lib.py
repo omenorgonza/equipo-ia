@@ -2,12 +2,15 @@
 Campos: Estado (verdad), Prioridad, Bloqueo, Siguiente (`recomendar`) y Agente (`plan_agentes`). Solo stdlib."""
 from __future__ import annotations
 
+from functools import cache
 import fnmatch
 import json
 import os
 import re
 import subprocess
 import shutil
+
+from ci_lib import _comparar, _orden_check, _resultado, checks_por_repo, estado_ci, resumen_ci  # noqa: F401
 
 BACKLOG, PLANNING, TODO, DOING, REVIEW, DONE, PRO = (
     "Backlog", "Planning", "To Do", "Doing", "Testing / Review", "Done", "PRO")
@@ -19,21 +22,13 @@ CAMPO_AGENTE = "Agente"
 SIN_AGENTE = "sin-agente-activo"   # única opción del campo Agente si no queda ningún agente activo (se revierte)
 AGENTE_EDITABLE = (BACKLOG, PLANNING, TODO)  # columnas en las que el agente de una tarjeta se puede cambiar
 NOMBRE_AGENTE_OK = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
-VISTA_TABLERO = "Tablero"
-ARREGLO_AGRUPACION = f"Vista {VISTA_TABLERO} → Column by → {CAMPO_ESTADO} → Save"
-ARREGLO_AGENTE_VISIBLE = (f"Vista {VISTA_TABLERO} → menú ▾ de la vista → Fields → marca {CAMPO_AGENTE} → Save "
-                          f"(se verá y se podrá cambiar en cada tarjeta, también en el móvil)")
-VACIOS = ("", "_No response_", "-", "ninguna", "ninguno", "Ninguna", "Ninguno")
-SECCION_SUBTAREAS = "subtareas"      # «### Subtareas» de la madre: una línea «- #N título» por hija, en orden
-SECCION_MADRE = "tarea madre"        # «### Tarea madre» de cada hija: «#N»
-SIN_DIVIDIR = "sin-dividir"          # etiqueta: la tarea grande se hace entera, sin pasar por planificar
-ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
 
 
 def rango_prioridad(valor: str | None) -> int:
     """P0 → 0 … P3 → 3; sin prioridad, después de P3."""
-    return int(valor[1]) if valor and valor.startswith("P") and valor[1:2].isdigit() else 9
-
+    if valor and len(valor) >= 2 and valor[0] == "P" and valor[1].isdigit():
+        return int(valor[1])
+    return 9
 
 def prioridad_por_codigo(codigo: str) -> str:
     return next((p for p in PRIORIDADES if p.startswith(codigo)), "P2 normal")
@@ -42,13 +37,13 @@ def prioridad_por_codigo(codigo: str) -> str:
 class ErrorTablero(RuntimeError):
     pass
 
-
+VISTA_TABLERO = "Tablero"
+ARREGLO_AGRUPACION = f"Vista {VISTA_TABLERO} → Column by → {CAMPO_ESTADO} → Save"
 
 def agrupacion_vista(vista: dict) -> list[str]:
     """Campos por los que una vista agrupa en columnas (ProjectV2View.verticalGroupByFields)."""
     nodos = ((vista or {}).get("verticalGroupByFields") or {}).get("nodes") or []
     return [n["name"] for n in nodos if n and n.get("name")]
-
 
 def aviso_agrupacion(info: dict) -> str | None:
     """Aviso si la vista «Tablero» (Board) no agrupa sus columnas por Estado; None si está bien o no existe."""
@@ -65,14 +60,14 @@ def aviso_agrupacion(info: dict) -> str | None:
     actual = ", ".join(campos) or "ningún campo"
     return f"La vista «{VISTA_TABLERO}» agrupa las columnas por {actual}, no por {CAMPO_ESTADO}: {ARREGLO_AGRUPACION}"
 
-
+ARREGLO_AGENTE_VISIBLE = (f"Vista {VISTA_TABLERO} → menú ▾ de la vista → Fields → marca {CAMPO_AGENTE} → Save "
+                          f"(se verá y se podrá cambiar en cada tarjeta, también en el móvil)")
 
 def campos_visibles(vista: dict) -> list[str] | None:
     """Campos que muestra una vista (ProjectV2View.fields). None si la lectura no los trae."""
     if not isinstance((vista or {}).get("fields"), dict):
         return None
     return [n["name"] for n in vista["fields"].get("nodes") or [] if n and n.get("name")]
-
 
 def aviso_agente_visible(info: dict) -> str | None:
     """Aviso si la vista «Tablero» no muestra el campo Agente (la API no deja mostrarlo: `ARREGLO_AGENTE_VISIBLE`).
@@ -91,10 +86,10 @@ class Tablero:
     def __init__(self, owner: str, numero: int, owner_tipo: str = "user", gh_bin: list[str] | None = None,
                  env: dict | None = None):
         self.owner, self.numero, self.owner_tipo = owner, int(numero), owner_tipo
-        self.gh_bin = gh_bin or ["gh"]
+        gh_bin = gh_bin or ["gh"]
+        self.gh_bin = [shutil.which(gh_bin[0]) or gh_bin[0], *gh_bin[1:]]
         self.env = env
-        self._id = None
-        self._campos = None
+        self._id = self._campos = None
 
     def graphql(self, query: str, **variables) -> dict:
         args = ["api", "graphql", "-f", f"query={query}"]
@@ -244,8 +239,7 @@ class Tablero:
 
     def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None,
                   solapes: bool = True, requeridos_por_repo: dict | None = None) -> dict:
-        """`recomendar` con las PR abiertas de `repos`; con `escribir`, actualiza el campo Siguiente que cambie.
-        Añade `escritas` (None si no se escribió) y `error_prs`; `solapes` activa el distintivo 🟢/🟡 de To Do."""
+        """Recomienda con las PR abiertas y, si se pide, actualiza el campo Siguiente."""
         items = self.items() if items is None else items
         prs, error, sin_prs = {}, None, set()
         for repo in repos:
@@ -267,7 +261,8 @@ class Tablero:
             rec["escritas"] = escribir_siguiente(self, items, parcial, solo=todo | set(rec["distintivos"]))
         return rec
 
-
+# --------------------------------------------------------------------------- siguiente paso recomendado
+VACIOS = ("", "_No response_", "-", "ninguna", "ninguno", "Ninguna", "Ninguno")
 
 def datos_cuerpo(cuerpo: str) -> dict:
     """Agente, archivos permitidos, dependencias y prueba de una issue con el formato de la plantilla."""
@@ -292,7 +287,10 @@ def datos_cuerpo(cuerpo: str) -> dict:
             "subtareas": numeros_de_lista(v(SECCION_SUBTAREAS)),
             "madre": (numeros_de_lista(v(SECCION_MADRE)) or [None])[0]}
 
-
+# --------------------------------------------------------------------------- tareas grandes y subtareas (#68)
+SECCION_SUBTAREAS = "subtareas"      # «### Subtareas» de la madre: una línea «- #N título» por hija, en orden
+SECCION_MADRE = "tarea madre"        # «### Tarea madre» de cada hija: «#N»
+SIN_DIVIDIR = "sin-dividir"          # etiqueta: la tarea grande se hace entera, sin pasar por planificar
 
 def numeros_de_lista(texto: str) -> list[int]:
     """Números de issue al principio de cada línea («- #12 título» o «#12»): un «#5» dentro de un título no cuenta."""
@@ -303,20 +301,16 @@ def numeros_de_lista(texto: str) -> list[int]:
             salida.append(int(m.group(1)))
     return salida
 
-
 def sin_dividir(etiquetas) -> bool:
     return SIN_DIVIDIR in {str(e).strip().lower() for e in etiquetas or []}
-
 
 def archivos_de_codigo(archivos: list[str]) -> list[str]:
     """Archivos permitidos que son código: sin README, docs ni ensayos (los mismos que no cuentan como solape)."""
     return [a for a in archivos or [] if a and not solape_inofensivo(a)]
 
-
 def es_madre(it: dict) -> bool:
     """Tarjeta dividida en subtareas (su cuerpo tiene la sección «### Subtareas»)."""
     return bool(datos_cuerpo(it.get("cuerpo") or "")["subtareas"])
-
 
 def hija_hecha(it: dict) -> bool:
     """Hecha solo con la issue cerrada: Done o PRO con la issue abierta no basta (la madre se cerraría antes)."""
@@ -362,11 +356,10 @@ def archivos_compartidos(a: list[str], b: list[str]) -> list[str]:
                     comunes.add(concreto)
     return sorted(comunes)
 
-
+ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
 
 def orden_libre(etiquetas) -> bool:
     return ORDEN_LIBRE in {str(e).strip().lower() for e in etiquetas or []}
-
 
 def respetar_solapes(cfg: dict | None) -> bool:
     """`solapes.respetar` del config.json (por defecto sí; «false», «no», 0… lo apagan)."""
@@ -421,10 +414,7 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
                     "texto": f"🟡 en cola tras #{o['numero']}: comparte {', '.join(c[:3])} y va antes en To Do"}
     return None
 
-
-from ci_lib import (_comparar, _orden_check, _resultado, checks_por_repo,  # noqa: E402,F401  — #349: CI aparte
-                    estado_ci, resumen_ci)
-
+_terminadas: dict[str, dict] = {}
 
 def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = None, requeridos=None) -> dict[int, dict]:
     """PR abiertas de `repo` por número de issue (rama …/issue-N o «Closes #N»): CI, conflicto y archivos."""
@@ -432,26 +422,48 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
             "number,url,headRefName,headRefOid,body,isDraft,mergeable,statusCheckRollup,files", env=env)
     if r.returncode != 0:
         raise ErrorTablero(f"gh pr list {repo} falló: {(r.stderr or r.stdout).strip()[:300]}")
-    salida, runs = {}, {}
+    salida, runs, terminadas, anteriores = {}, {}, {}, _terminadas.get(repo.lower(), {})
+
+    def consultar(*args):
+        try:
+            resp = _gh(gh_bin or ["gh"], *args, env=env)
+            datos = json.loads(resp.stdout) if not resp.returncode else {"sin_acceso": True}
+            return datos if isinstance(datos, dict) else {}
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return {}
 
     def ejecucion(c):
-        rid = _orden_check(c)[0]
-        if rid and rid not in runs:
-            try:
-                resp = _gh(gh_bin or ["gh"], "api", f"repos/{repo}/actions/runs/{rid}", env=env)
-                run = json.loads(resp.stdout) if not resp.returncode else {}
-            except (OSError, subprocess.TimeoutExpired, ValueError):
-                run = {}
-            runs[rid] = run if isinstance(run, dict) and isinstance(run.get("status"), str) else {}
-        return runs.get(rid, {})
+        rid, fecha, url = _orden_check(c)
+        if not rid or requeridos is not None and (c.get("name") or c.get("context")) not in requeridos:
+            return {}
+        # Un reintento conserva el run_id, pero cambia el job.
+        clave = sha, url, fecha
+        if clave in anteriores:
+            return terminadas.setdefault(clave, anteriores[clave])
+        if rid not in runs:
+            runs[rid] = consultar("api", f"repos/{repo}/actions/runs/{rid}")
+        run = runs[rid]
+        if run.get("status") == "completed" and run.get("conclusion") and run.get("head_sha") and (fecha or "/job/" in url):
+            terminadas[clave] = run
+        return run
+
+    @cache
+    def confirmar(numero):
+        campos = "headRefOid,statusCheckRollup" if sha else "statusCheckRollup"
+        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", campos)
+        if vista.get("statusCheckRollup") != rollup or (sha and vista.get("headRefOid") != sha):
+            return None
+        head = {"sha": sha} if sha else consultar("api", f"repos/{repo}/pulls/{numero}").get("head")
+        return head.get("sha") if isinstance(head, dict) and isinstance(head.get("sha"), str) else None
 
     def sha_de(c):
-        if not _orden_check(c)[0]:
-            return c.get("headSha") or c.get("sha")
         run = ejecucion(c)
-        sha = run.get("head_sha")
-        if run.get("status") != "completed" or run.get("conclusion"):
-            return sha if isinstance(sha, str) else None
+        if run.get("status") == "completed" and not run.get("conclusion"):
+            return None
+        valor = run.get("head_sha", c.get("headSha") or c.get("sha"))
+        if not valor and (run.get("sin_acceso") or not p.get("headRefOid")):
+            return confirmar(p["number"])
+        return valor if isinstance(valor, str) and ("head_sha" not in run or isinstance(run.get("status"), str)) else None
 
     for p in json.loads(r.stdout or "[]"):
         m = re.search(r"issue-(\d+)$", p.get("headRefName") or "")
@@ -459,16 +471,20 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
             [int(n) for n in re.findall(r"(?i)\b(?:closes|fixes|resolves)\s+#(\d+)", p.get("body") or "")]
         if not nums:
             continue
-        sha = p.get("headRefOid")
-        ci = estado_ci(p.get("statusCheckRollup"), sha, lambda c: ejecucion(c).get("conclusion") == "cancelled", sha_de, requeridos)
-        if not sha and p.get("statusCheckRollup") and not (env or os.environ).get("FAKE_GH_STATE"):
+        sha, rollup = p.get("headRefOid"), p.get("statusCheckRollup")
+        if not sha and rollup and p.get("mergeable") != "CONFLICTING":
+            sha = confirmar(p["number"])
+        if not sha and rollup:
             ci = dict(estado="ambiguo", motivo="SHA de la PR desconocido", ejecucion=None)
+        else:
+            ci = estado_ci(rollup, sha, lambda c: ejecucion(c).get("conclusion") == "cancelled", sha_de, requeridos)
         info = {"pr": p["number"], "url": p.get("url"), "ci": ci["estado"],
                 "ci_motivo": ci["motivo"], "ci_ejecucion": ci["ejecucion"],
                 "borrador": bool(p.get("isDraft")), "conflicto": p.get("mergeable") == "CONFLICTING",
                 "archivos": [f["path"] for f in p.get("files") or [] if f and f.get("path")]}
         for n in nums:
             salida.setdefault(n, info)
+    _terminadas[repo.lower()] = terminadas
     return salida
 
 
@@ -491,9 +507,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     textos: dict[tuple[str, int], str] = {}
     for k, it in madres.items():
         textos[k] = texto_dividida(progreso_subtareas(it, items))
-    acciones, esperas, en_cola, distintivos = [], [], [], {}
-
-    motivos = {}
+    acciones, esperas, en_cola, distintivos, motivos = [], [], [], {}, {}
 
     def agente(it):
         return next((e.split(":", 1)[1] for e in it["etiquetas"] if e.startswith("agent:")), None) \
@@ -558,12 +572,11 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             textos[_clave(it)] = "🔍 revisar en GitHub: no encuentro su PR abierta"
             continue
         k = _clave(it)
-        if pr["conflicto"]:
+        if pr["conflicto"] or pr["ci"] == "rojo":
             motivos[k] = "fallo_real"
-            arreglos.append((it, f"PR #{pr['pr']} con conflictos: resolver en GitHub", None))
-        elif pr["ci"] == "rojo":
-            motivos[k] = "fallo_real"
-            arreglos.append((it, f"CI en rojo en la PR #{pr['pr']}: reanudar {n} --desde agente", f"reanudar {n} --desde agente"))
+            comando = f"reanudar {n} --desde agente"
+            fallo = f"PR #{pr['pr']} con conflictos" if pr["conflicto"] else f"CI en rojo en la PR #{pr['pr']}"
+            arreglos.append((it, f"{fallo}: {comando}", comando))
         elif pr["ci"] in ("verde", "sin_ci") and not pr["borrador"] and f"{k[0]}#{pr['pr']}" in topes:
             espera(it, f"PR #{pr['pr']}: tope diario de integraciones alcanzado, espera a mañana", "tope")
         elif pr["ci"] != "verde" or pr["borrador"]:
@@ -742,7 +755,7 @@ def escribir_siguiente(t: Tablero, items: list[dict], rec: dict, solo: set | Non
             escritas += 1
     return escritas
 
-
+# --------------------------------------------------------------------------- agente asignado (campo Agente)
 def clave_tarjeta(it: dict) -> str:
     """Clave de una tarjeta en el recuerdo de la sincronización del campo Agente: «owner/repo#N»."""
     return f"{it['repo'].lower()}#{it['numero']}"
