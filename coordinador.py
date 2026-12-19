@@ -1271,8 +1271,6 @@ def crear_cola(cfg: dict, gh: GH):
 
 
 _ultimo_siguiente: dict[str, str] = {}
-
-
 _cache_siguiente = {}
 
 
@@ -1280,22 +1278,20 @@ def _consulta_siguiente(clave, ttl, fn, forzar=False):
     """Reutiliza las consultas de dependencias entre ciclos de vigilar."""
     entrada = _cache_siguiente.get(clave)
     if forzar or not entrada or entrada[0] <= time.monotonic():
-        entrada = (time.monotonic() + ttl, fn())
-        _cache_siguiente[clave] = entrada
+        _cache_siguiente[clave] = entrada = (time.monotonic() + ttl, fn())
     return entrada[1]
 
 
 def actualizar_siguiente(cfg: dict) -> dict | None:
     """Actualiza Siguiente como el panel y registra los cambios sin interrumpir la cola."""
-    if cfg.get("fuente_cola") != "tablero" or not (cfg.get("tablero") or {}).get("numero"):
+    tb = cfg.get("tablero") or {}
+    if cfg.get("fuente_cola") != "tablero" or not tb.get("numero"):
         return None
-    tb = cfg["tablero"]
     try:
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
         ahora = time.monotonic()
-        for clave, (vence, _) in list(_cache_siguiente.items()):
-            if vence <= ahora:
-                del _cache_siguiente[clave]
+        for clave in [k for k, (vence, _) in _cache_siguiente.items() if vence <= ahora]:
+            del _cache_siguiente[clave]
         rec = orden_integracion.lectura_panel(t, t.items(), cfg.get("repos") or [cfg["repo"]], True,
             T.respetar_solapes(cfg), GH, _consulta_siguiente, False,
             T.checks_por_repo(cfg), A.topes_hoy(PD))["siguiente"]

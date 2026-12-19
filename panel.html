@@ -595,8 +595,12 @@ async function cambiarAgente(p, n, repo, sel) {
   cargar(true);
 }
 function htmlDependencias(t) {
+  const estadoDe = d => d.estado ? "en " + d.estado : "fuera del tablero";
+  if (t.espera.length === 1 && t.siguiente) {
+    return `<a href="${esc(t.espera[0].url)}" title="${esc(estadoDe(t.espera[0]))}" target="_blank" rel="noopener">${esc(t.siguiente)}</a>`;
+  }
   const enlaces = t.espera.map(d => {
-    const estado = d.estado ? "en " + d.estado : "fuera del tablero";
+    const estado = estadoDe(d);
     const pr = d.pr ? ` (PR #${esc(d.pr)})` : "";
     return `<a href="${esc(d.url)}" title="${esc(estado)}" target="_blank" rel="noopener">${esc(d.texto)}</a>${pr} (${esc(estado)})`;
   });
