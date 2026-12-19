@@ -155,10 +155,7 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
         if entrada["conflicto"] or motivos.get(clave(entrada)) == "tope":
             continue
         it = indice[clave(entrada)]
-        titulo = it["titulo"]
-        if len(titulo) > 60:
-            titulo = titulo[:59] + "…"
-        texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {titulo})"
+        texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {T.titulo(it)})"
         if entrada.get("nota"):
             texto += " · " + T.resumir_detalles(entrada["nota"].split(" · "))
         integraciones.append({"tipo": "integrar", "numero": it["numero"], "repo": it["repo"], "texto": texto,

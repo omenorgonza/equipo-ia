@@ -372,13 +372,10 @@ def respetar_solapes(cfg: dict | None) -> bool:
 
 def ocupantes(items: list[dict], prs: dict[tuple[str, int], dict]) -> list[dict]:
     """Lo que ocupa archivos en la cola: PR abiertas y tarjetas en Doing sin PR ([{repo, numero, pr, archivos…}])."""
-    salida, con_pr = [], set()
-    for (repo, n), pr in prs.items():
-        con_pr.add((repo, n))
-        salida.append({"repo": repo, "numero": n, "pr": pr.get("pr"), "archivos": pr.get("archivos") or [],
-                       "donde": "pr"})
+    salida = [{"repo": repo, "numero": n, "pr": pr.get("pr"), "archivos": pr.get("archivos") or [], "donde": "pr"}
+              for (repo, n), pr in prs.items()]
     for it in items:  # una madre dividida no ocupa archivos: los ocupan sus subtareas
-        if it.get("abierta") and it.get("estado") == DOING and _clave(it) not in con_pr and not es_madre(it):
+        if it.get("abierta") and it.get("estado") == DOING and _clave(it) not in prs and not es_madre(it):
             salida.append({"repo": it["repo"].lower(), "numero": it["numero"], "pr": None,
                            "archivos": datos_cuerpo(it.get("cuerpo") or "")["archivos"], "donde": "doing"})
     return salida
@@ -400,33 +397,26 @@ def resumir_detalles(detalles: list[str], separador: str = " · ") -> str:
 
 def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict],
                 por_delante: list[dict] = ()) -> dict | None:
-    """Por qué espera una tarjeta de To Do ({tras, pr, archivos, texto}; None si puede arrancar): comparte archivos
-    con una PR abierta, una tarea en curso o una de `por_delante` ([{repo, numero, archivos}])."""
-    repo = repo.lower()
-    coincidencias = []
-    for o in ocupado:  # solo el trabajo del mismo repo: un archivo con igual nombre en otro repo no es solape
-        if o["repo"].lower() != repo or o["numero"] == numero:
-            continue
-        c = archivos_compartidos(archivos, o["archivos"])
-        if not c:
-            continue
-        coincidencias.append((o, c))
-    if coincidencias:
-        o, c = coincidencias[0]
+    """Devuelve el primer bloqueo y un resumen de los solapes del mismo repositorio."""
+    for grupo, en_todo in ((ocupado, False), (por_delante, True)):
         detalles = []
-        for otra, comunes in coincidencias:
-            con = f"su PR #{otra['pr']}" if otra["donde"] == "pr" else "esa tarea en curso"
-            detalles.append(f"tras #{otra['numero']}: comparte {', '.join(comunes[:3])} con {con}")
-        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "donde": "pr" if o["donde"] == "pr" else "doing",
-                "texto": "🟡 en cola " + resumir_detalles(detalles)}
-    for o in por_delante:
-        if o["repo"].lower() != repo or o["numero"] == numero:
-            continue
-        c = archivos_compartidos(archivos, o["archivos"])
-        if c:
-            detalle = f"tras #{o['numero']}: comparte {', '.join(c[:3])} y va antes en To Do"
-            return {"tras": o["numero"], "pr": None, "archivos": c, "donde": "todo",
-                    "texto": "🟡 en cola " + resumir_detalles([detalle])}
+        for o in grupo:
+            if o["repo"].lower() != repo.lower() or o["numero"] == numero:
+                continue
+            comunes = archivos_compartidos(archivos, o["archivos"])
+            if not comunes:
+                continue
+            donde = "todo" if en_todo else "pr" if o["donde"] == "pr" else "doing"
+            if not detalles:
+                primero = {"tras": o["numero"], "pr": None if en_todo else o["pr"], "archivos": comunes, "donde": donde}
+            con = "y va antes en To Do" if en_todo else "con esa tarea en curso"
+            if donde == "pr":
+                con = f"con su PR #{o['pr']}"
+            detalles.append(f"tras #{o['numero']}: comparte {', '.join(comunes[:3])} {con}")
+            if en_todo:
+                break
+        if detalles:
+            return {**primero, "texto": "🟡 en cola " + resumir_detalles(detalles)}
     return None
 
 _terminadas: dict[str, dict] = {}
@@ -507,6 +497,10 @@ def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
 
 
+def titulo(it):
+    t = it.get("titulo") or ""
+    return t if len(t) <= 60 else t[:59] + "…"
+
 def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True,
                prs_ok: bool = True, repos_sin_prs: set[str] | None = None, topes=(), pendientes=None) -> dict:
     """Siguiente paso para Óscar (integrar, arreglar, reanudar, pasar a To Do) y distintivo 🟢/🟡 de la cola.
@@ -552,11 +546,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         return f"{nombre} (PR #{pr['pr']})" if pr else nombre
 
     def describir(it, deps):
-        return ", ".join(f"{dependencia(it['repo'], n, f'#{n}')} ({estado})" for n, estado in deps)
-
-    def titulo(it):
-        t = it.get("titulo") or ""
-        return t if len(t) <= 60 else t[:59] + "…"
+        return resumir_detalles([f"{dependencia(it['repo'], n, f'#{n}')} ({estado})" for n, estado in deps], ", ")
 
     # Lo autorizado (To Do, también bloqueado), en curso o en Review ocupa sus archivos (los de la PR o los permitidos).
     ocupados = []  # (tarjeta, archivos, descripción)
@@ -637,18 +627,14 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             bloquean = [(d, donde) for d, donde in faltan if not donde.startswith("en review")]
             externas = (pendientes or {}).get(k)
             if externas or bloquean:
-                dep = externas[0] if externas else None
-                numero = dep["numero"] if dep else bloquean[0][0]
                 if externas:
-                    nombres = []
-                    for d in externas:
-                        ref = dependencia(d["repo"], d["numero"], d["texto"])
-                        donde = f"en {d['estado']}" if d["estado"] else "fuera del tablero"
-                        nombres.append(f"{ref} ({donde})")
-                    detalle = ", ".join(nombres)
+                    numero, nombre = externas[0]["numero"], externas[0]["texto"]
+                    detalle = resumir_detalles([
+                        dependencia(d["repo"], d["numero"], d["texto"]) +
+                        (f" (en {d['estado']})" if d["estado"] else " (fuera del tablero)") for d in externas], ", ")
                 else:
-                    detalle = describir(it, bloquean)
-                nombre = dep["texto"] if dep else f"#{numero}"
+                    numero = bloquean[0][0]
+                    nombre, detalle = f"#{numero}", describir(it, bloquean)
                 motivos[k] = "dependencia"
                 prefijo = "🟡" if solapes else "⏳"
                 texto = f"{prefijo} espera dependencia {nombre}"
