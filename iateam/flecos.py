@@ -15,16 +15,16 @@ def semana_actual():
     return f"{anio}-W{semana:02d}"
 
 
-def publicar(gh, repo, config, numero, titulo, etiqueta, cuerpo):
+def publicar(gh, config, numero, titulo, etiqueta, cuerpo):
     """Devuelve el número de tarjeta y si hay que añadirla al tablero."""
-    if config.get("agrupar") == "tarea":
+    if config.get("agrupar") != "semana":
         return gh.crear_issue(titulo, etiqueta, cuerpo), True
 
     semana = semana_actual()
     nombre = f"Flecos de la semana {semana}"
     marca = f"<!-- flecos:{semana} -->"
     with _cerrojo:
-        salida = gh.run("issue", "list", "--repo", repo, "--state", "all", "--author", "@me",
+        salida = gh.run("issue", "list", "--repo", gh.repo, "--state", "all", "--author", "@me",
                         "--limit", "1000", "--json", "number,title,body")
         hija = next((i["number"] for i in json.loads(salida)
                      if i["title"] == nombre and marca in (i["body"] or "")), None)

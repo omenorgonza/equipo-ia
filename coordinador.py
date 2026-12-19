@@ -6520,7 +6520,7 @@ class Procesador:
         flecos = flecos if isinstance(flecos, dict) else {}
         cuerpo = FLECOS.contenido(numero, titulo, datos, f, autor, menores, publicable, _corto)
         try:
-            hija, nueva = FLECOS.publicar(self.gh, self.repo, flecos, numero,
+            hija, nueva = FLECOS.publicar(self.gh, flecos, numero,
                                           _corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
         except Exception as e:  # noqa: BLE001
             log(f"#{numero}: no pude publicar los flecos ({str(e)[:160]}); la tarea sigue")

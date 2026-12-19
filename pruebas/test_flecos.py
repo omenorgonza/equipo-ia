@@ -23,7 +23,7 @@ class TarjetaFlecos(unittest.TestCase):
                 cola = Mock(spec=C.ColaTablero)
                 cola.t = Mock()
                 cola.t.anadir.return_value = "I10"
-                gh = Mock()
+                gh = Mock(repo="oscar/repo")
                 gh.crear_issue.return_value = 10
                 gh.run.return_value = '{"id":"N10"}'
                 proc = SimpleNamespace(
@@ -62,6 +62,12 @@ class TarjetaFlecos(unittest.TestCase):
                 self.assertEqual(gh.crear_issue.call_args.args[0], "Flecos de #7: Tarea")
                 self.assertIn("Aclarar el nombre", hija_en_tablero["cuerpo"])
 
+    def test_sin_agrupar_conserva_la_tarjeta_individual(self):
+        gh = SimpleNamespace(crear_issue=Mock(return_value=99))
+        args = ("Flecos de #7: Tarea", "agent:local", "Hallazgos")
+        self.assertEqual(C.FLECOS.publicar(gh, {}, 7, *args), (99, True))
+        gh.crear_issue.assert_called_once_with(*args)
+
     def test_una_tarjeta_por_semana(self):
         import json
 
@@ -72,7 +78,7 @@ class TarjetaFlecos(unittest.TestCase):
             tarjetas.append({"number": len(tarjetas) + 10, "title": titulo, "body": cuerpo})
             return tarjetas[-1]["number"]
 
-        gh = Mock()
+        gh = Mock(repo="oscar/repo")
         gh.run.side_effect = lambda *args: json.dumps(tarjetas)
         gh.crear_issue.side_effect = crear
         gh.comentar.side_effect = lambda n, texto: comentarios.append((n, texto))
@@ -80,7 +86,8 @@ class TarjetaFlecos(unittest.TestCase):
         revision = {"completa_sha": "s", "rondas": [{"autor": "local", "hallazgos": [
             {"gravedad": "menor", "archivo": "a.py", "detalle": "Aclarar el nombre"},
         ]}]}
-        proc = SimpleNamespace(cfg={"revision": {"tarjeta_flecos": True}, "agentes": {}},
+        proc = SimpleNamespace(cfg={"revision": {"tarjeta_flecos": True}, "agentes": {},
+                                    "flecos": {"agrupar": "semana"}},
                                gh=gh, cola=None, repo="oscar/repo", _guardar_meta=Mock(),
                                _tiempos=lambda con, n: {"revision": revision})
 

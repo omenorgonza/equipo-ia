@@ -1,8 +1,8 @@
 # Flecos de las revisiones
 
-Con `revision.tarjeta_flecos` activo, cada tarea aprobada con hallazgos menores
+Con `revision.tarjeta_flecos` activo y `flecos.agrupar` en `"semana"`, cada tarea aprobada con hallazgos menores
 añade un comentario a la tarjeta de la semana ISO local (de lunes a domingo).
-El valor predeterminado de `flecos.agrupar` es `"semana"`.
+El ejemplo activa este modo. Si falta la clave, se conserva una tarjeta por tarea.
 
 La tarjeta se crea en Backlog o en la columna indicada en `flecos.columna`.
 No lleva etiqueta de agente. Óscar puede copiar los comentarios elegidos a
