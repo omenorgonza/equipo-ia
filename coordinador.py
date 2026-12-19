@@ -55,7 +55,7 @@ from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_halla
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
 from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
-from iateam import motor_local as ML, vigilante as SV, ensayo_local  # noqa: E402
+from iateam import motor_local as ML, vigilante as SV, ensayo_local, flecos as FLECOS  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
@@ -6505,7 +6505,7 @@ class Procesador:
             self.gh.comentar(numero, f"`{e['a']}` delega en `{e['de']}` la subtarea #{hija} (pendiente de que Óscar la autorice).")
 
     def tarjeta_flecos(self, con, numero: int, titulo: str, datos: dict, f) -> int | None:
-        """Crea una tarjeta por tarea aprobada con menores si revision.tarjeta_flecos está activo."""
+        """Publica los menores de una tarea aprobada si revision.tarjeta_flecos está activo."""
         if not self.cfg["revision"].get("tarjeta_flecos"):
             return None
         t = self._tiempos(con, numero)
@@ -6516,41 +6516,16 @@ class Procesador:
             return None
         autor = (meta.get("escalada") or {}).get("de") or rev["rondas"][0]["autor"]
         ag = self.cfg["agentes"].get(autor) or {}
-        archivos = list(dict.fromkeys(_ruta_hallazgo(h["archivo"]) for h in menores
-                                      if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
-
-        def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
-            """Incluye todos los menores. Con largo_criterio cero, un único criterio remite a la lista."""
-            lista = []
-            for h in menores:
-                ruta = _corto(publicable(h["archivo"]), largo_ruta).replace("`", "'")
-                nota = (" (el revisor lo marcó bloqueante; cuenta como menor por el criterio de revisión)"
-                        if h.get("rebajado") else "")
-                lista.append(f"- `{ruta}`: {_corto(publicable(h['detalle']), largo_detalle)}{nota}")
-            criterios = ("\n".join(f"- Resuelto: `{_corto(publicable(h['archivo']), largo_ruta).replace('`', chr(39))}`: "
-                                   f"{_corto(publicable(h['detalle']), largo_criterio)}" for h in menores)
-                         if largo_criterio else
-                         f"- Resueltos (o borrados de la lista por Óscar) los {len(menores)} hallazgos del objetivo.")
-            return (f"### Objetivo\n\nFlecos de la revisión entre agentes de #{numero} ({_corto(publicable(titulo), 120)}): "
-                    f"{len(menores)} hallazgo(s) menor(es) que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles "
-                    "merecen arreglo (borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
-                    + f"\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{f['rama_base']}\n\n### Commit base\n\n_No response_"
-                    "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
-                    + "\n\n### Criterios de aceptación\n\n" + criterios
-                    + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
-
-        # GitHub admite cuerpos de hasta 65536 caracteres: se acortan los textos, nunca se quitan hallazgos.
-        for largos in ((600, 300, 200), (300, 150, 160), (300, 0, 160), (150, 0, 120), (60, 0, 80)):
-            cuerpo = armar(*largos)
-            if len(cuerpo) <= 60000:
-                break
-        try:
-            hija = self.gh.crear_issue(_corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
-        except Exception as e:  # noqa: BLE001
-            log(f"#{numero}: no pude crear la tarjeta de flecos ({str(e)[:160]}); la tarea sigue")
-            return None
         flecos = self.cfg.get("flecos")
-        valor = flecos.get("columna", T.BACKLOG) if isinstance(flecos, dict) else T.BACKLOG
+        flecos = flecos if isinstance(flecos, dict) else {}
+        cuerpo = FLECOS.contenido(numero, titulo, datos, f, autor, menores, publicable, _corto)
+        try:
+            hija, nueva = FLECOS.publicar(self.gh, flecos, numero,
+                                          _corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
+        except Exception as e:  # noqa: BLE001
+            log(f"#{numero}: no pude publicar los flecos ({str(e)[:160]}); la tarea sigue")
+            return None
+        valor = flecos.get("columna", T.BACKLOG)
         nombre = valor.strip().casefold() if isinstance(valor, str) else ""
         columnas = {c.casefold(): c for c in (T.BACKLOG, T.PLANNING)}
         if nombre not in columnas:
@@ -6559,7 +6534,7 @@ class Procesador:
         meta["flecos"] = {"issue": hija, "menores": len(menores), "sha": rev["completa_sha"], "columna": columna}
         self._guardar_meta(con, numero, flecos=meta["flecos"])
         log(f"#{numero}: {len(menores)} hallazgo(s) menor(es) → tarjeta de flecos #{hija} en {columna}")
-        if isinstance(self.cola, ColaTablero):
+        if nueva and isinstance(self.cola, ColaTablero):
             try:
                 nodo = json.loads(self.gh.run("issue", "view", str(hija), "--repo", self.repo, "--json", "id"))["id"]
                 item = self.cola.t.anadir(nodo)
