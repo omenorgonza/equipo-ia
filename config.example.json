@@ -166,6 +166,8 @@
     "max_inyectadas": 10
   },
   "flecos": {
+    "_agrupar": "semana reúne los menores en comentarios de una tarjeta semanal. tarea crea una tarjeta por tarea.",
+    "agrupar": "semana",
     "_columna": "Las tarjetas de flecos se crean en Backlog. Usa Planning para que entren en la gestión automática.",
     "columna": "Backlog"
   },

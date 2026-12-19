@@ -27,7 +27,8 @@ class TarjetaFlecos(unittest.TestCase):
                 gh.crear_issue.return_value = 10
                 gh.run.return_value = '{"id":"N10"}'
                 proc = SimpleNamespace(
-                    cfg={**config, "revision": {"tarjeta_flecos": True}, "agentes": agentes},
+                    cfg={"flecos": {"agrupar": "tarea", **config.get("flecos", {})},
+                         "revision": {"tarjeta_flecos": True}, "agentes": agentes},
                     gh=gh, cola=cola, repo="oscar/repo",
                     _tiempos=lambda con, n: {"revision": revision}, _guardar_meta=Mock(),
                 )
@@ -57,3 +58,46 @@ class TarjetaFlecos(unittest.TestCase):
                 else:
                     self.assertEqual(movidas, [])
                     cola.t.mover.assert_not_called()
+                gh.comentar.assert_not_called()
+                self.assertEqual(gh.crear_issue.call_args.args[0], "Flecos de #7: Tarea")
+                self.assertIn("Aclarar el nombre", hija_en_tablero["cuerpo"])
+
+    def test_una_tarjeta_por_semana(self):
+        import json
+
+        tarjetas, comentarios = [], []
+
+        def crear(titulo, etiqueta, cuerpo):
+            self.assertEqual(etiqueta, "")
+            tarjetas.append({"number": len(tarjetas) + 10, "title": titulo, "body": cuerpo})
+            return tarjetas[-1]["number"]
+
+        gh = Mock()
+        gh.run.side_effect = lambda *args: json.dumps(tarjetas)
+        gh.crear_issue.side_effect = crear
+        gh.comentar.side_effect = lambda n, texto: comentarios.append((n, texto))
+        gh.comentarios.side_effect = lambda n: [{"cuerpo": t} for i, t in comentarios if i == n]
+        revision = {"completa_sha": "s", "rondas": [{"autor": "local", "hallazgos": [
+            {"gravedad": "menor", "archivo": "a.py", "detalle": "Aclarar el nombre"},
+        ]}]}
+        proc = SimpleNamespace(cfg={"revision": {"tarjeta_flecos": True}, "agentes": {}},
+                               gh=gh, cola=None, repo="oscar/repo", _guardar_meta=Mock(),
+                               _tiempos=lambda con, n: {"revision": revision})
+
+        def publicar(n):
+            return C.Procesador.tarjeta_flecos(proc, None, n, "Tarea", {"archivos": ["*.py"], "prueba": "ci"},
+                                               {"pr_numero": n + 100, "rama_base": "main"})
+
+        with patch.object(C.FLECOS, "semana_actual", return_value="2026-W53") as semana:
+            self.assertEqual(publicar(7), 10)
+            self.assertEqual(publicar(8), 10)
+            self.assertEqual(publicar(7), 10)
+            self.assertEqual(len(tarjetas), 1)
+            self.assertEqual([n for n, _ in comentarios], [10, 10])
+            for n, (_, texto) in enumerate(comentarios, 7):
+                self.assertIn(f"de #{n} ", texto)
+                self.assertIn("Aclarar el nombre", texto)
+            semana.return_value = "2027-W01"
+            self.assertEqual(publicar(9), 11)
+            self.assertEqual(len(tarjetas), 2)
+            self.assertEqual([n for n, _ in comentarios], [10, 10, 11])
