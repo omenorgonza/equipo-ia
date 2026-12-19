@@ -384,6 +384,20 @@ def ocupantes(items: list[dict], prs: dict[tuple[str, int], dict]) -> list[dict]
     return salida
 
 
+def resumir_detalles(detalles: list[str], separador: str = " · ") -> str:
+    """Muestra hasta tres detalles en 160 caracteres y cuenta los omitidos."""
+    for cantidad in range(min(3, len(detalles)), 0, -1):
+        texto = separador.join(detalles[:cantidad])
+        resto = len(detalles) - cantidad
+        sufijo = f"{separador}+{resto} más" if resto else ""
+        limite = 160 - len(sufijo)
+        if len(texto) <= limite:
+            return texto + sufijo
+        if cantidad == 1:  # Conserva la referencia a la PR al final de un solape largo.
+            return texto[:limite - 61] + "…" + texto[-60:] + sufijo
+    return ""
+
+
 def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict],
                 por_delante: list[dict] = ()) -> dict | None:
     """Por qué espera una tarjeta de To Do ({tras, pr, archivos, texto}; None si puede arrancar): comparte archivos
@@ -403,15 +417,16 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
         for otra, comunes in coincidencias:
             con = f"su PR #{otra['pr']}" if otra["donde"] == "pr" else "esa tarea en curso"
             detalles.append(f"tras #{otra['numero']}: comparte {', '.join(comunes[:3])} con {con}")
-        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "donde": o["donde"],
-                "texto": "🟡 en cola " + " · ".join(detalles)}
+        return {"tras": o["numero"], "pr": o["pr"], "archivos": c, "donde": "pr" if o["donde"] == "pr" else "doing",
+                "texto": "🟡 en cola " + resumir_detalles(detalles)}
     for o in por_delante:
         if o["repo"].lower() != repo or o["numero"] == numero:
             continue
         c = archivos_compartidos(archivos, o["archivos"])
         if c:
+            detalle = f"tras #{o['numero']}: comparte {', '.join(c[:3])} y va antes en To Do"
             return {"tras": o["numero"], "pr": None, "archivos": c, "donde": "todo",
-                    "texto": f"🟡 en cola tras #{o['numero']}: comparte {', '.join(c[:3])} y va antes en To Do"}
+                    "texto": "🟡 en cola " + resumir_detalles([detalle])}
     return None
 
 _terminadas: dict[str, dict] = {}
@@ -697,7 +712,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         choques = [f"comparte {', '.join(c[:3])} con {desc}" for otra, archivos, desc in ocupados
                    if otra is not it and (c := archivos_compartidos(d["archivos"], archivos))]
         if choques:
-            espera(it, "espera: " + " · ".join(choques))
+            espera(it, "espera: " + resumir_detalles(choques))
             continue
         previa = next(((otra, c) for otra, archivos in recomendadas
                        for c in [archivos_compartidos(d["archivos"], archivos)] if c), None)

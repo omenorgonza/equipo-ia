@@ -160,7 +160,7 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
             titulo = titulo[:59] + "…"
         texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {titulo})"
         if entrada.get("nota"):
-            texto += f" · {entrada['nota']}"
+            texto += " · " + T.resumir_detalles(entrada["nota"].split(" · "))
         integraciones.append({"tipo": "integrar", "numero": it["numero"], "repo": it["repo"], "texto": texto,
                               "comando": None, "url": entrada["url"] or it["url"]})
     acciones = integraciones + otras
@@ -173,8 +173,16 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
                 nombre = f"#{n}" if repo == k[0] else f"{repo}#{n}"
                 pr = (prs or {}).get((repo, n))
                 referencias.append(f"{nombre} (PR #{pr['pr']})" if pr else nombre)
-            if referencias:
-                tarjetas[k] = f"⏸ espera dependencia {', '.join(referencias)} antes de integrar"
+            actual = (prs or {}).get(k, {})
+            if actual.get("conflicto") or actual.get("ci") == "rojo":
+                tarjetas[k] = "⏸ resolver conflictos" if actual.get("conflicto") else "⏸ corregir la CI en rojo"
+                motivos[k] = "fallo_real"
+            elif actual.get("borrador") or actual.get("ci") == "pendiente":
+                tarjetas[k] = "⏳ PR en borrador" if actual.get("borrador") else "⏳ CI pendiente"
+                motivos[k] = "ci_pendiente"
+            elif referencias:
+                detalle = T.resumir_detalles(referencias, ", ")
+                tarjetas[k] = f"⏸ espera dependencia {detalle} antes de integrar"
                 motivos[k] = "dependencia"
             else:
                 tarjetas[k] = "⏸ PR pendiente de entrar en el orden de integración"
