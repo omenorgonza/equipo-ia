@@ -12,5 +12,7 @@ de RAM libre o que ya está cargada en Ollama. El ejemplo da prioridad a
 Ajusta los mínimos según la memoria que aporte tu gráfica. Si ninguna cabe,
 `NoDisponible` activa el escalado habitual.
 
-Sin variantes o con la lista vacía se conservan `modelo` y `ram_minima_gb`
-del agente. Con Ollama remoto o sin lectura de RAM se usa el modelo del agente.
+Una variante sin `ram_minima_gb` o con 0 se elige al momento, sin mirar la memoria,
+y las variantes que van detrás dejan de probarse. Si no se puede leer la RAM,
+se usa la primera variante. Sin variantes o con la lista vacía se conservan
+`modelo` y `ram_minima_gb` del agente; con Ollama remoto se usa el modelo del agente.

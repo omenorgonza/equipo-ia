@@ -128,12 +128,14 @@ def elegir_modelo(cfg, agente, residentes):
     for variante in variantes:
         modelo = variante.get("modelo")
         minimo = variante.get("ram_minima_gb", 0)
-        if not isinstance(minimo, (int, float)) or minimo <= 0:
+        # bool no cuenta como número aquí: se trata como mínimo ausente.
+        if isinstance(minimo, bool) or not isinstance(minimo, (int, float)) or minimo <= 0:
             return modelo
         if libre is None:
             libre = ram_libre_gb()
         if libre is None:
-            return agente.get("modelo")
+            # Sin lectura de RAM manda la primera variante, no el RELLENAR_ de ejemplo.
+            return modelo or agente.get("modelo")
         if libre >= minimo:
             return modelo
         if modelo and residentes:
