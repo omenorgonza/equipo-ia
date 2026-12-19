@@ -1,5 +1,7 @@
 # Flecos de las revisiones
 
+[← Índice de la documentación](README.md)
+
 Con `revision.tarjeta_flecos` activo y `flecos.agrupar` en `"semana"`, cada tarea aprobada con hallazgos menores
 añade un comentario a la tarjeta de la semana ISO local (de lunes a domingo).
 El ejemplo activa este modo. Si falta la clave, se conserva una tarjeta por tarea.
