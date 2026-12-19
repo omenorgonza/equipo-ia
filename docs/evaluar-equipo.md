@@ -4,7 +4,7 @@
 
 Ejecuta `python3 equipo.py <proyecto> evaluar-equipo` desde la raíz del equipo.
 Añade `--dias 7` para incluir hoy y los seis días naturales anteriores, según la fecha local.
-Se filtran tanto las filas de actividad como los eventos del log antes de calcular los indicadores.
+El periodo de «Sin intervención humana» se aplica a la primera entrada registrada en revisión.
 Para las líneas con `[HH:MM:SS]`, el informe parte de la fecha de última modificación del log
 y retrocede un día cada vez que la hora aumenta al leer hacia atrás. Es una estimación que
 puede omitir días sin actividad. Las fechas explícitas `[AAAA-MM-DD HH:MM:SS]` tienen prioridad.
@@ -17,10 +17,17 @@ auxiliares allí, consulta una copia temporal privada de `registro.db` y su WAL 
 
 ## Cómo interpretar las cifras
 
-- **Sin intervención** es una estimación. «4 de 5» significa que cuatro de las cinco tareas
-  integradas en `actividad_diaria` no tienen ningún desbloqueo registrado. Cada pareja de repositorio
-  e issue cuenta una vez. El registro incluye desbloqueos automáticos y puede omitir intervenciones
-  que no pasaron por un bloqueo. Con menos de cinco integraciones se muestra «datos insuficientes».
+- **Sin intervención humana** estima cuántas tarjetas llegaron a Testing / Review sin ayuda.
+  Cuenta una vez cada número del proyecto en `revision` de los resúmenes `Ciclo` de `vigilar.log`.
+  Ni una integración, ni `ya_en_revision`, ni una ronda entre agentes acreditan la entrada.
+  Solo usa fechas explícitas para cruzar los ciclos con `actividad_diaria` de `registro.db`.
+  Si solo hay horas, faltan los ciclos fechados o falta el registro, muestra «sin datos».
+  Una orden aplicada o una aceptación de Óscar hasta el día de llegada cuenta como ayuda.
+  Un desbloqueo con reanudación automática el mismo día no penaliza. Si algún desbloqueo anterior
+  o de ese día carece de origen comprobable, o el número no identifica un único repositorio,
+  la tarjeta queda en el total como desconocida. Así, «1 de 3» con una desconocida indica una
+  sin ayuda registrada, una con ayuda y una incierta. Con menos de cinco se avisa de la muestra pequeña.
+  El registro diario agrupa varios desbloqueos del mismo día y puede omitir ayudas externas.
 - **Reintentos por causa** agrupa los nuevos intentos anunciados en `vigilar.log` por el motivo
   registrado del fallo del agente o por error transitorio de red.
 - **Esperas** cuenta los avisos de inicio de espera de CI y las pausas por cuota. No mide duración.

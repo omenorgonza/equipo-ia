@@ -37,15 +37,42 @@ class Historial(unittest.TestCase):
         con.execute("INSERT INTO actividad_diaria VALUES ('2025-01-02','Integrado','org/a',0)")
         return con
 
-    def test_fuentes_independientes_y_umbral(self):
+    def revisiones(self):
+        con = self.registro(0)
+        hoy = date.today()
+        antes = hoy - timedelta(days=15)
+        for n in range(1, 6):
+            con.execute("INSERT INTO tareas VALUES ('revision', 'org/a', ?, ?)", (n, hoy.isoformat()))
+        for n in (1, 2, 3):
+            con.execute("INSERT INTO actividad_diaria VALUES (?, 'Desbloqueado', 'org/a', ?)", (hoy.isoformat(), n))
+        autonomo.anotar_integrada(con, "org/a", 5)
+        (self.estado / "vigilar.log").write_text(
+            f"[{antes} 12:00:00] Ciclo: {{'revision': [4]}}\n"
+            f"[{hoy} 12:00:00] Ciclo: {{'revision': [1, 2, 3], 'reanudadas_solas': [1], "
+            "'ordenes_aplicadas': [2]}\n"
+            f"[{hoy} 13:00:00] Ciclo: {{'revision': [1], 'ya_en_revision': [5]}}\n", encoding="utf-8")
+        return con
+
+    def test_revisiones_por_periodo(self):
+        self.revisiones()
+        for dias, cifra in ((7, "1 de 3"), (30, "2 de 4")):
+            informe = historial.informe(self.estado, dias)
+            self.assertIn(f"Sin intervención humana: {cifra} en revisión (origen desconocido: 1)", informe)
+            self.assertIn("datos insuficientes", informe)
+
+    def test_desbloqueo_sin_fecha_no_se_atribuye_al_automatico(self):
+        con = self.revisiones()
+        con.execute("INSERT INTO actividad_diaria VALUES (NULL, 'Desbloqueado', 'org/a', 1)")
+        self.assertIn("0 de 3 en revisión (origen desconocido: 2)", historial.informe(self.estado, 7))
+
+    def test_fuentes_independientes(self):
         self.assertEqual(historial.informe(self.estado).count("sin datos"), 4)
         self.assertFalse(list(self.estado.iterdir()))
-        con = self.registro(4)
-        self.assertIn("datos insuficientes", historial.informe(self.estado))
-        autonomo.anotar_integrada(con, "org/b", 0)
-        informe = historial.informe(self.estado)
-        self.assertIn("4 de 5", informe)
-        self.assertEqual(informe.count("sin datos"), 3)
+        self.registro(5)
+        ruta = self.estado / "vigilar.log"
+        for linea in ("", "Ciclo: {'revision': [1]}", "[12:00:00] Ciclo: {'revision': [1]}"):
+            ruta.write_text(linea, encoding="utf-8")
+            self.assertIn("Sin intervención humana: sin datos", historial.informe(self.estado, 7))
 
     def test_log(self):
         (self.estado / "vigilar.log").write_text(
@@ -62,7 +89,7 @@ class Historial(unittest.TestCase):
         self.assertIn("sin datos", informe)
 
     def test_comando_solo_lectura(self):
-        self.registro(5).close()
+        self.revisiones().close()
 
         def contenido():
             return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.estado.iterdir()}
@@ -78,7 +105,7 @@ class Historial(unittest.TestCase):
         tablero.assert_not_called()
         proceso.assert_not_called()
         self.assertEqual(antes, contenido())
-        self.assertIn("4 de 5", salida.getvalue())
+        self.assertIn("2 de 4", salida.getvalue())
 
     def test_demo_distingue_atascos_y_cancelaciones(self):
         ruta = Path(__file__).resolve().parents[1] / "pruebas-dobles" / "historial" / "demo.py"
@@ -139,7 +166,7 @@ class Historial(unittest.TestCase):
         with patch.object(equipo, "PROYECTOS", self.raiz), redirect_stdout(salida), \
                 patch.object(sys, "argv", ["equipo.py", "demo", "evaluar-equipo", "--dias", "7"]):
             equipo.main()
-        for dato in ("7 de 7", "7 tareas en el log", "sin fecha: 1", "Esperas: CI (7)", "local: mantener"):
+        for dato in ("Sin intervención humana: sin datos", "7 tareas en el log", "sin fecha: 1", "Esperas: CI (7)", "local: mantener"):
             self.assertIn(dato, salida.getvalue())
         self.assertNotIn("otro", salida.getvalue())
 

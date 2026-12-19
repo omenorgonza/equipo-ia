@@ -1,6 +1,7 @@
 """Métricas locales de coordinación a partir del registro y del log de vigilancia."""
 
 import argparse
+import ast
 import re
 import shutil
 import sqlite3
@@ -11,8 +12,44 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def _ciclos(ruta):
+    """Solo una fecha explícita permite cruzar el ciclo con el registro diario."""
+    eventos = defaultdict(lambda: defaultdict(set))
+    for linea in ruta.read_text(encoding="utf-8", errors="replace").splitlines():
+        marca = _FECHA.match(linea)
+        if not marca:
+            continue
+        try:
+            dia = date.fromisoformat(marca[1]).isoformat()
+        except ValueError:
+            continue
+        texto = re.sub(r"^[ T]?\d{2}:\d{2}:\d{2}Z?", "", linea[marca.end():]).lstrip("] ")
+        if texto.startswith("Ciclo: "):
+            try:
+                ciclo = ast.literal_eval(texto[7:])
+            except (ValueError, SyntaxError, RecursionError):
+                continue
+            if not isinstance(ciclo, dict):
+                continue
+            for clave in ("revision", "reanudadas_solas", "ordenes_aplicadas"):
+                numeros = ciclo.get(clave)
+                if isinstance(numeros, list):
+                    for n in numeros:
+                        if type(n) is int:
+                            eventos[n][clave].add(dia)
+        elif evento := re.match(r"#(\d+): (.*)", texto):
+            n, accion = int(evento[1]), evento[2]
+            if accion.startswith("Óscar acepta el código") or re.fullmatch("orden desde la issue .* → aplicada", accion):
+                eventos[n]["ordenes_aplicadas"].add(dia)
+            elif (accion == "la cuota ya se ha renovado; reanudo la tarea"
+                  or re.fullmatch(r".*index\.lock.*; reanudo la tarea", accion)
+                  or re.fullmatch(r"desatascador: .*; tarea reanudada", accion)):
+                eventos[n]["reanudadas_solas"].add(dia)
+    return eventos
+
+
 def _actividad(ruta: Path, periodo) -> str:
-    """Cuenta integraciones únicas sin desbloqueos registrados, incluso con varios repos."""
+    """Cruza entradas a revisión con desbloqueos hasta el día de llegada."""
     if not ruta.is_file():
         return "sin datos"
     try:
@@ -27,17 +64,38 @@ def _actividad(ruta: Path, periodo) -> str:
             if antes != _firma(ruta, wal):
                 return "sin datos (registro en actualización)"
             with closing(sqlite3.connect(copia.as_uri() + "?mode=ro", uri=True)) as con:
-                filtro = "WHERE fecha BETWEEN ? AND ?" if periodo else ""
-                filas = con.execute(f"""
-                    SELECT repo, issue, MAX(tipo = 'Desbloqueado')
-                    FROM actividad_diaria {filtro} GROUP BY repo, issue HAVING MAX(tipo = 'Integrado')
-                """, periodo).fetchall()
+                filas = con.execute("SELECT repo, issue, fecha FROM actividad_diaria "
+                                    "WHERE tipo = 'Desbloqueado'").fetchall()
+                repos = con.execute("SELECT DISTINCT repo, issue FROM tareas").fetchall()
+        eventos = _ciclos(ruta.parent / "vigilar.log")
     except (OSError, sqlite3.Error):
         return "sin datos"
-    total = len(filas)
-    if total < 5:
-        return f"datos insuficientes ({total} integradas)"
-    return f"{sum(1 for _, _, pausa in filas if not pausa)} de {total}"
+    pausas, propietarios = defaultdict(set), defaultdict(set)
+    for repo, n in repos:
+        propietarios[n].add(repo)
+    for repo, n, fecha in filas:
+        propietarios[n].add(repo)
+        try:
+            pausas[n].add(date.fromisoformat(fecha).isoformat())
+        except (ValueError, TypeError):
+            pausas[n].add("")
+    total = desconocidas = libres = 0
+    for n, marcas in eventos.items():
+        llegada = min(marcas["revision"], default=None)
+        if not llegada or (periodo and not periodo[0] <= llegada <= periodo[1]):
+            continue
+        total += 1
+        if any(d <= llegada for d in marcas["ordenes_aplicadas"]):
+            continue
+        pendientes = pausas[n] - marcas["reanudadas_solas"]
+        if len(propietarios[n]) != 1 or any(d <= llegada for d in pendientes):
+            desconocidas += 1
+        else:
+            libres += 1
+    if not total:
+        return "sin datos"
+    muestra = " · datos insuficientes" if total < 5 else ""
+    return f"{libres} de {total} en revisión (origen desconocido: {desconocidas}){muestra}"
 
 
 def _firma(*rutas):
@@ -235,7 +293,7 @@ def evaluacion(estado: Path, dias=None) -> dict:
     eventos, sin_fecha = _leer(estado / "vigilar.log", periodo)
     reintentos, esperas, relevos = _eventos(eventos, autores, revisores)
     equipo = "\n".join((
-        f"Sin intervención (estimación sin desbloqueos): {_actividad(estado / 'registro.db', periodo)}",
+        f"Sin intervención humana: {_actividad(estado / 'registro.db', periodo)}",
         f"Reintentos por causa: {reintentos}",
         f"Esperas: {esperas}",
         f"Relevos: {relevos}",
