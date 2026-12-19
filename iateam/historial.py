@@ -1,15 +1,17 @@
 """Métricas locales de coordinación a partir del registro y del log de vigilancia."""
 
+import argparse
 import re
 import shutil
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def _actividad(ruta: Path) -> str:
+def _actividad(ruta: Path, periodo) -> str:
     """Cuenta integraciones únicas sin desbloqueos registrados, incluso con varios repos."""
     if not ruta.is_file():
         return "sin datos"
@@ -25,10 +27,11 @@ def _actividad(ruta: Path) -> str:
             if antes != _firma(ruta, wal):
                 return "sin datos (registro en actualización)"
             with closing(sqlite3.connect(copia.as_uri() + "?mode=ro", uri=True)) as con:
-                filas = con.execute("""
+                filtro = "WHERE fecha BETWEEN ? AND ?" if periodo else ""
+                filas = con.execute(f"""
                     SELECT repo, issue, MAX(tipo = 'Desbloqueado')
-                    FROM actividad_diaria GROUP BY repo, issue HAVING MAX(tipo = 'Integrado')
-                """).fetchall()
+                    FROM actividad_diaria {filtro} GROUP BY repo, issue HAVING MAX(tipo = 'Integrado')
+                """, periodo).fetchall()
     except (OSError, sqlite3.Error):
         return "sin datos"
     total = len(filas)
@@ -46,43 +49,81 @@ def _firma(*rutas):
     return firmas
 
 
-def _eventos(ruta: Path, autores, revisores):
+_FECHA = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})(?=[ T\]])")
+_HORA = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)\]")
+
+
+def _filtrar_periodo(lineas, periodo, dia):
+    """Retrocede desde la última modificación y detecta medianoches por el reloj."""
+    hora, sin_fecha, seleccion = None, 0, []
+    for linea in reversed(lineas):
+        marca = _FECHA.match(linea)
+        reloj = _HORA.match("[" + linea[marca.end() + 1:] if marca else linea)
+        if marca:
+            try:
+                dia = date.fromisoformat(marca[1])
+            except ValueError:
+                sin_fecha += 1
+                continue
+        elif not reloj:
+            sin_fecha += 1
+            continue
+        elif hora and reloj[1] > hora:
+            dia -= timedelta(days=1)
+        hora = reloj[1] if reloj else None
+        if periodo[0] <= dia.isoformat() <= periodo[1]:
+            seleccion.append(linea)
+    return reversed(seleccion), sin_fecha
+
+
+def _leer(ruta, periodo):
+    """Filtra una sola vez para que todos los indicadores usen las mismas líneas."""
+    try:
+        log = ruta.read_text(encoding="utf-8", errors="replace")
+        lineas, sin_fecha = log.splitlines(), 0
+        if periodo:
+            lineas, sin_fecha = _filtrar_periodo(lineas, periodo, date.fromtimestamp(ruta.stat().st_mtime))
+    except OSError:
+        return None, 0
+    eventos = []
+    for linea in lineas:
+        marca = _FECHA.match(linea)
+        if marca:
+            linea = re.sub(r"^[ T]?\d{2}:\d{2}:\d{2}(?:Z)?", "", linea[marca.end():]).lstrip("] ")
+        if evento := re.match(r"(?:\[\d\d:\d\d:\d\d\] )?#(\d+): (.*)", linea):
+            eventos.append((int(evento[1]), evento[2]))
+    return eventos if log else None, sin_fecha
+
+
+def _eventos(eventos, autores, revisores):
     """Agrupa los mensajes del coordinador sin contar cada consulta de una espera."""
     causas, esperas, relevos = Counter(), Counter(), Counter()
-    try:
-        if not ruta.stat().st_size:
-            return ("sin datos",) * 3
-        with ruta.open(encoding="utf-8", errors="replace") as log:
-            for linea in log:
-                evento = re.match(r"(?:\[\d\d:\d\d:\d\d\] )?#\d+: (.*)", linea)
-                if not evento:
-                    continue
-                texto = evento[1]
-                fallo = re.match(r"'([^']+)' falló \((.+)\); intento \d+/\d+", texto)
-                if fallo:
-                    causas[fallo[2]] += 1
-                    autores[fallo[1]]["reintentos"] += 1
-                elif texto.startswith("error transitorio de red; reintento en "):
-                    causas["red"] += 1
-                elif texto.startswith("esperando la CI ("):
-                    esperas["CI"] += 1
-                elif texto.startswith("sin cuota; la reanudo") or "vuelve a To Do (sin Bloqueo)" in texto:
-                    esperas["cuota"] += 1
-                elif origen := re.match(r"'([^']+)' falló \d+ (?:vez|veces); escala ", texto):
-                    relevos["fallos"] += 1
-                    autores[origen[1]]["relevos"] += 1
-                elif texto.startswith("escala de '"):
-                    relevos["revisión"] += 1
-                elif texto.startswith("los archivos suman ") and "; salta a " in texto:
-                    relevos["tamaño"] += 1
-                elif revision := re.match(r"revisión \d+ \((.+?)\): \d+ hallazgo", texto):
-                    revisores[revision[1]] += 1
-                if texto.startswith(("escala de '", "los archivos suman ")):
-                    origen = re.search(r"de '([^']+)'(?: al senior|; salta a )", texto)
-                    if origen:
-                        autores[origen[1]]["relevos"] += 1
-    except OSError:
+    if eventos is None:
         return ("sin datos",) * 3
+    for _, texto in eventos:
+        fallo = re.match(r"'([^']+)' falló \((.+)\); intento \d+/\d+", texto)
+        if fallo:
+            causas[fallo[2]] += 1
+            autores[fallo[1]]["reintentos"] += 1
+        elif texto.startswith("error transitorio de red; reintento en "):
+            causas["red"] += 1
+        elif texto.startswith("esperando la CI ("):
+            esperas["CI"] += 1
+        elif texto.startswith("sin cuota; la reanudo") or "vuelve a To Do (sin Bloqueo)" in texto:
+            esperas["cuota"] += 1
+        elif origen := re.match(r"'([^']+)' falló \d+ (?:vez|veces); escala ", texto):
+            relevos["fallos"] += 1
+            autores[origen[1]]["relevos"] += 1
+        elif texto.startswith("escala de '"):
+            relevos["revisión"] += 1
+        elif texto.startswith("los archivos suman ") and "; salta a " in texto:
+            relevos["tamaño"] += 1
+        elif revision := re.match(r"revisión \d+ \((.+?)\): \d+ hallazgo", texto):
+            revisores[revision[1]] += 1
+        if texto.startswith(("escala de '", "los archivos suman ")):
+            origen = re.search(r"de '([^']+)'(?: al senior|; salta a )", texto)
+            if origen:
+                autores[origen[1]]["relevos"] += 1
     return tuple(", ".join(f"{k} ({v})" for k, v in sorted(c.items())) or "0"
                  for c in (causas, esperas, relevos))
 
@@ -95,19 +136,11 @@ CANCELADA = re.compile(r"ejecución \d+ de la CI cancelada\b")  # única prueba 
 ATASCOS = (("PR con conflictos", "conflicto entre tareas"), ("Revisión entre agentes", "revisión sin acuerdo"))
 
 
-def _evidencias(ruta: Path) -> dict:
+def _evidencias(eventos) -> dict:
     """Separa por tarea los fallos propios del autor, los atascos entre roles y el desenlace de la CI."""
     tareas, propios, actual, rojo = defaultdict(set), defaultdict(Counter), {}, {}
     atascos, ci, relanzada, cancelada = defaultdict(set), {}, set(), set()
-    try:
-        lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        lineas = []
-    for linea in lineas:
-        evento = re.match(r"(?:\[\d\d:\d\d:\d\d\] )?#(\d+): (.*)", linea)
-        if not evento:
-            continue
-        n, texto = int(evento[1]), evento[2]
+    for n, texto in eventos or ():
         if quien := re.match(r"invocando agente '([^']+)'", texto):
             actual[n] = quien[1]
             tareas[quien[1]].add(n)
@@ -154,22 +187,23 @@ def _veredicto(tareas: int, con_fallo: int) -> str:
     return "probar sustituto" if tasa >= 0.5 else "ajustar" if tasa >= 0.2 else "mantener"
 
 
-def conclusiones(estado: Path) -> list[str]:
+def _conclusiones(eventos) -> list[str]:
     """Una conclusión del equipo y una por autor, cada una con la evidencia que la sostiene."""
-    ev = _evidencias(estado / "vigilar.log")
-    total = len(set().union(*ev["tareas"].values()))
+    ev = _evidencias(eventos)
+    bloqueadas = set().union(*ev["atascos"].values())
+    total = len(bloqueadas.union(*ev["tareas"].values(), *ev["ci"].values()))
     atascos = ", ".join(f"{k} {_nums(v)}" for k, v in sorted(ev["atascos"].items())) or "ninguno"
     ci = ", ".join(f"{texto} {_nums(ev['ci'][e])}" for e, texto in CI_ESTADOS.items())
-    n_atascos = len(set().union(*ev["atascos"].values()))
+    ajustar = len(bloqueadas) >= 2 and len(bloqueadas) / total >= 0.2
     equipo = ("recopilar más datos" if total < MUESTRA_MINIMA
-              else "ajustar la coordinación" if n_atascos >= 2 else "mantener la coordinación")
+              else "ajustar la coordinación" if ajustar else "mantener la coordinación")
     salida = [f"Equipo: {equipo} — {total} tareas en el log; atascos entre roles: {atascos}; {ci}"]
     for agente in sorted(ev["tareas"]):
         propios = ev["propios"][agente]
         fallidas = {n for n, _ in propios}
         causas = Counter(causa for _, causa in propios.elements())
         detalle = ", ".join(f"{c} ×{v}" for c, v in sorted(causas.items())) or "sin fallos propios"
-        ajenas = len(ev["tareas"][agente] & set().union(*ev["atascos"].values()))
+        ajenas = len(ev["tareas"][agente] & bloqueadas)
         salida.append(f"{agente}: {_veredicto(len(ev['tareas'][agente]), len(fallidas))} — "
                       f"{len(fallidas)} de {len(ev['tareas'][agente])} tareas con fallo propio ({detalle}); "
                       f"{ajenas} con atasco entre roles, que no cuentan en su contra")
@@ -177,24 +211,52 @@ def conclusiones(estado: Path) -> list[str]:
 
 
 def _nums(issues) -> str:
-    return "(" + ", ".join(f"#{n}" for n in sorted(issues)) + ")" if issues else "(0)"
+    ejemplos = ", ".join(f"#{n}" for n in sorted(issues)[:5])
+    return f"({len(issues)} en total: {ejemplos})" if issues else "(0)"
 
 
-def evaluacion(estado: Path) -> dict:
+def _periodo(dias):
+    if dias is None:
+        return ()
+    hoy = date.today()
+    if not 1 <= dias <= hoy.toordinal():
+        raise ValueError("--dias debe ser positivo y estar dentro del calendario")
+    return (hoy - timedelta(days=dias - 1)).isoformat(), hoy.isoformat()
+
+
+def conclusiones(estado: Path, dias=None) -> list[str]:
+    return _conclusiones(_leer(estado / "vigilar.log", _periodo(dias))[0])
+
+
+def evaluacion(estado: Path, dias=None) -> dict:
     """Devuelve los indicadores disponibles sin arrancar el coordinador."""
     autores, revisores = defaultdict(Counter), Counter()
-    reintentos, esperas, relevos = _eventos(estado / "vigilar.log", autores, revisores)
+    periodo = _periodo(dias)
+    eventos, sin_fecha = _leer(estado / "vigilar.log", periodo)
+    reintentos, esperas, relevos = _eventos(eventos, autores, revisores)
     equipo = "\n".join((
-        f"Sin intervención (estimación sin desbloqueos): {_actividad(estado / 'registro.db')}",
+        f"Sin intervención (estimación sin desbloqueos): {_actividad(estado / 'registro.db', periodo)}",
         f"Reintentos por causa: {reintentos}",
         f"Esperas: {esperas}",
         f"Relevos: {relevos}",
         "Conclusiones (solo sugerencias, no cambian nada):",
-        *(f"- {c}" for c in conclusiones(estado)),
+        *(f"- {c}" for c in _conclusiones(eventos)),
     ))
+    if periodo:
+        equipo = f"Periodo: {periodo[0]} a {periodo[1]} · líneas sin fecha: {sin_fecha} (excluidas)\n" + equipo
     return {"equipo": equipo, "autores": dict(autores), "revisores": revisores}
 
 
-def informe(estado: Path) -> str:
+def informe(estado: Path, dias=None) -> str:
     """Informe de equipo para la terminal."""
-    return evaluacion(estado)["equipo"]
+    return evaluacion(estado, dias)["equipo"]
+
+
+def comando(estado, argumentos):
+    ap = argparse.ArgumentParser(prog="evaluar-equipo")
+    ap.add_argument("--dias", type=int, help="últimos N días, incluido hoy")
+    opciones = ap.parse_args(argumentos)
+    try:
+        print(informe(estado, opciones.dias))
+    except ValueError as error:
+        ap.error(str(error))

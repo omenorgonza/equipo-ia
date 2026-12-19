@@ -2,10 +2,12 @@
 
 import importlib.util
 import io
+import os
 import sqlite3
 import sys
 import unittest
 from contextlib import redirect_stdout
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -97,8 +99,9 @@ class Historial(unittest.TestCase):
             encoding="utf-8")
         equipo_ = historial.conclusiones(self.estado)[0]
         # #4: etiqueta antes de la primera CI; #5: commit nuevo sin constancia de que se cancelara la anterior
-        self.assertIn("CI en verde (#2, #4), CI cancelada y sustituida en verde (#3), "
-                      "CI relanzada en verde sin constancia de cancelación (#5), CI pendiente (#1)", equipo_)
+        self.assertIn("CI en verde (2 en total: #2, #4), CI cancelada y sustituida en verde (1 en total: #3), "
+                      "CI relanzada en verde sin constancia de cancelación (1 en total: #5), CI pendiente (1 en total: #1)",
+                      equipo_)
 
     def test_rojo_superado_no_cuenta_como_fallo(self):
         log = "".join(f"#{n}: invocando agente 'local'\n" for n in range(1, 6))
@@ -121,3 +124,47 @@ class Historial(unittest.TestCase):
         self.assertTrue(equipo_.startswith("Equipo: recopilar más datos — 4 tareas"))
         self.assertTrue(local.startswith("local: recopilar más datos — 4 de 4 tareas"))
         self.assertNotIn("sustituto", historial.informe(self.estado))
+
+    def test_periodo_comando(self):
+        con = self.registro(0)
+        log = []
+        for n in reversed(range(30)):
+            dia = date.today() - timedelta(days=n)
+            con.execute("INSERT INTO actividad_diaria VALUES (?, 'Integrado', 'org/b', ?)", (dia.isoformat(), n))
+            log.append(f"[12:00:00] #{n}: invocando agente 'local'")
+            log.append(f"[12:01:00] #{n}: esperando la CI (test)")
+        log.append("#99: invocando agente 'otro'")
+        (self.estado / "vigilar.log").write_text("\n".join(log), encoding="utf-8")
+        salida = io.StringIO()
+        with patch.object(equipo, "PROYECTOS", self.raiz), redirect_stdout(salida), \
+                patch.object(sys, "argv", ["equipo.py", "demo", "evaluar-equipo", "--dias", "7"]):
+            equipo.main()
+        for dato in ("7 de 7", "7 tareas en el log", "sin fecha: 1", "Esperas: CI (7)", "local: mantener"):
+            self.assertIn(dato, salida.getvalue())
+        self.assertNotIn("otro", salida.getvalue())
+
+    def test_fecha_de_modificacion_y_marcas_explicitas(self):
+        hoy = date.today()
+        ayer = hoy - timedelta(days=1)
+        ruta = self.estado / "vigilar.log"
+        ruta.write_text(f"[{hoy} 10:00:00] #1: hoy\n[25:00:00] #2: inválida\n"
+                        "[11:00:00] #3: ayer\n[11:00:00] #4: también ayer", encoding="utf-8")
+        instante = datetime.combine(ayer, datetime.min.time()).replace(hour=12).timestamp()
+        os.utime(ruta, (instante, instante))
+        self.assertEqual(historial._leer(ruta, historial._periodo(1)), ([(1, "hoy")], 1))
+        self.assertEqual(historial._leer(ruta, historial._periodo(2)),
+                         ([(1, "hoy"), (3, "ayer"), (4, "también ayer")], 1))
+
+    def test_ejemplos_y_atascos_reales(self):
+        log = "".join(f"#{n}: CI en verde\n" for n in range(40))
+        ruta = self.estado / "vigilar.log"
+        ruta.write_text(log, encoding="utf-8")
+        self.assertIn("atascos entre roles: ninguno", historial.conclusiones(self.estado)[0])
+        log += "".join(f"#{n}: BLOQUEADA — PR con conflictos\n" for n in range(6))
+        ruta.write_text(log, encoding="utf-8")
+        linea = historial.conclusiones(self.estado)[0]
+        self.assertIn("Equipo: mantener", linea)
+        for total in (6, 40):
+            self.assertIn(f"({total} en total: #0, #1, #2, #3, #4)", linea)
+        ruta.write_text(log + "#6: BLOQUEADA — PR con conflictos\n#7: BLOQUEADA — PR con conflictos", encoding="utf-8")
+        self.assertIn("Equipo: ajustar", historial.conclusiones(self.estado)[0])

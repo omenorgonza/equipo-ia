@@ -3,6 +3,14 @@
 [← Índice de la documentación](README.md)
 
 Ejecuta `python3 equipo.py <proyecto> evaluar-equipo` desde la raíz del equipo.
+Añade `--dias 7` para incluir hoy y los seis días naturales anteriores, según la fecha local.
+Se filtran tanto las filas de actividad como los eventos del log antes de calcular los indicadores.
+Para las líneas con `[HH:MM:SS]`, el informe parte de la fecha de última modificación del log
+y retrocede un día cada vez que la hora aumenta al leer hacia atrás. Es una estimación que
+puede omitir días sin actividad. Las fechas explícitas `[AAAA-MM-DD HH:MM:SS]` tienen prioridad.
+Las líneas que no se pueden fechar se excluyen y se cuentan como «sin fecha».
+Sin `--dias` se usa todo el historial disponible, también en el panel.
+
 El informe sale por pantalla. No lanza agentes, consume cuota ni consulta o modifica el tablero.
 Lee los archivos conservados en `proyectos/<proyecto>/estado/`. Para que SQLite no cree archivos
 auxiliares allí, consulta una copia temporal privada de `registro.db` y su WAL que elimina al terminar.
@@ -51,7 +59,8 @@ Cada autor recibe uno de estos veredictos según cuántas tareas suyas del log t
 | Del 20 % al 50 % | ajustar |
 | Menos del 20 % | mantener |
 
-El equipo necesita también 5 tareas. Con dos o más tareas atascadas entre roles, la conclusión es
+El equipo necesita también 5 tareas. Cada tipo de atasco y estado de CI muestra el total y hasta cinco ejemplos.
+Si al menos dos tareas se atascan entre roles y representan el 20 % o más del total, la conclusión es
 «ajustar la coordinación». Si no, es «mantener la coordinación».
 
 ### Demo sin cuota
