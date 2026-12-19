@@ -26,6 +26,20 @@ def en_wsl():
     return os.name == "posix" and ("WSL_DISTRO_NAME" in os.environ or "microsoft" in platform.release().lower())
 
 
+def cliente_windows(binario):
+    ruta = Path(binario.lower())
+    return ruta.suffix in (".exe", ".cmd", ".bat") or (
+        not ruta.suffix and re.match(r"^/mnt/[a-z]/", str(ruta)) is not None
+        and (ruta.parent.name == "npm" or Path(binario + ".cmd").is_file()))
+
+
+def configurar_cliente(cfg, binario):
+    """En WSL con NAT, el localhost de un cliente Windows pertenece al anfitrión."""
+    if en_wsl() and cfg["ollama_url"].rstrip("/") in ("http://127.0.0.1:11434", "http://localhost:11434"):
+        return dict(cfg, _ollama_windows=cliente_windows(shutil.which(binario) or binario))
+    return cfg
+
+
 def powershell(comando):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", comando]
 
@@ -33,9 +47,15 @@ def powershell(comando):
 def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
     url = cfg["ollama_url"].rstrip("/") + ruta
     if cfg.get("_ollama_windows") and ruta in ("/api/tags", "/api/ps"):
-        consulta = powershell(f"(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:11434{ruta} "
-                                 f"-TimeoutSec {int(timeout)}).Content")
-        return json.loads(subprocess.check_output(consulta, timeout=timeout + 2, stderr=subprocess.DEVNULL))
+        destino = url.replace("'", "''")
+        consulta = (f"(Invoke-WebRequest -UseBasicParsing -Uri '{destino}' "
+                    f"-TimeoutSec {int(timeout)} -ErrorAction Stop).Content")
+        if cfg.get("_esperar_arranque") and ruta == "/api/tags":
+            # Un solo proceso de PowerShell para todos los sondeos de arranque.
+            consulta = ("foreach ($i in 1..10) { Start-Sleep -Seconds 1; try { " + consulta +
+                        "; break } catch { if ($i -eq 10) { throw } } }")
+            timeout = 10 * (timeout + 1)
+        return json.loads(subprocess.check_output(powershell(consulta), timeout=timeout + 2, stderr=subprocess.DEVNULL))
     data = json.dumps(cuerpo).encode() if cuerpo is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -119,6 +139,10 @@ def preparar(cfg, agente, comprobar, residentes=None):
             proceso = arrancar(windows=cfg.get("_ollama_windows"))
         except OSError as exc:
             raise NoDisponible("no se pudo arrancar Ollama") from exc
+        if cfg.get("_ollama_windows"):
+            if comprobar(dict(cfg, _esperar_arranque=True))[0]:
+                return
+            raise NoDisponible("Ollama no responde")
         for _ in range(10):
             time.sleep(1)
             ok, _ = comprobar(cfg)
@@ -135,12 +159,45 @@ CARGA = re.compile(r"CUDA error|(?:CUDA |GPU )?out of memory|requires more (?:sy
                    r"|no hay suficiente memoria", re.I)
 
 
+def _mensajes_error(dato, error=False):
+    if isinstance(dato, dict):
+        error = error or "error" in dato or any(
+            str(dato.get(k, "")).lower().endswith("error") for k in ("type", "level", "name"))
+        for clave, valor in dato.items():
+            if clave in ("error", "message", "detail", "reason", "cause") or isinstance(valor, (dict, list)):
+                yield from _mensajes_error(valor, error)
+    elif isinstance(dato, list):
+        for valor in dato:
+            yield from _mensajes_error(valor, error)
+    elif error and isinstance(dato, str):
+        yield dato
+
+
 def comprobar_carga(r, ultima_linea):
     for salida in (r.stderr, r.stdout):
-        linea = ultima_linea(salida)
-        # Solo el diagnóstico final, sin buscar coincidencias en código o trazas de pruebas.
-        prefijo = re.match(r"^(?:ollama(?::| error:)?\s+)?(?:error:\s*)?"
-                           r"(?:500 Internal Server Error:\s*)?(?:model\s+)?", linea, re.I)
-        fallo = CARGA.match(linea, prefijo.end())
-        if fallo:
-            raise NoDisponible(f"Ollama no pudo cargar el modelo ({fallo.group()})")
+        # Con éxito solo cuenta el diagnóstico final explícito del cliente.
+        lineas = (salida or "").splitlines() if r.returncode else [salida]
+        bloque = False
+        for texto in lineas:
+            linea = ultima_linea(texto)
+            if linea.startswith(("```", "~~~")):
+                bloque = not bloque
+                continue
+            if bloque or not linea:
+                continue
+            if r.returncode and linea.startswith("{"):
+                try:
+                    fallo = next((m for msg in _mensajes_error(json.loads(linea))
+                                  if (m := CARGA.search(msg))), None)
+                except (ValueError, RecursionError):
+                    continue
+            elif r.returncode and re.match(
+                    r"^(?:\[[^]]+\]\s*)?(?:error:|ERROR\s+service=|ollama(?: error)?:|API(?:Call)?Error:|500 Internal Server Error:)",
+                    linea, re.I):
+                fallo = CARGA.search(linea)
+            else:
+                prefijo = re.match(r"^(?:ollama(?::| error:)?\s+)?(?:error:\s*)?"
+                                   r"(?:500 Internal Server Error:\s*)?(?:model\s+)?", linea, re.I)
+                fallo = CARGA.match(linea, prefijo.end())
+            if fallo:
+                raise NoDisponible(f"Ollama no pudo cargar el modelo ({fallo.group()})")
