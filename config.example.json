@@ -74,6 +74,11 @@
       ],
       "modelo": "ollama/RELLENAR_CON_configurar-local_--agente_local-plus",
       "ram_minima_gb": 0,
+      "variantes": [],
+      "_ejemplo_variantes": [
+        {"modelo": "ollama/qwen4-64k", "ram_minima_gb": 21},
+        {"modelo": "ollama/batiai/qwen4-35b:iq3", "ram_minima_gb": 10}
+      ],
       "max_kb_archivos": 40,
       "args_extra": [
         "--auto",
