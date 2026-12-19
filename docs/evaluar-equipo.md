@@ -23,12 +23,14 @@ auxiliares allí, consulta una copia temporal privada de `registro.db` y su WAL 
   Para cruzar los ciclos con `actividad_diaria` de `registro.db`, usa la fecha explícita o,
   si el coordinador solo escribe la hora, la estimación por medianoches descrita arriba.
   Sin ciclos que se puedan fechar o sin registro, muestra «sin datos».
-  Una orden aplicada o una aceptación de Óscar hasta el día de llegada cuenta como ayuda.
-  Un desbloqueo con reanudación automática el mismo día no penaliza. Si algún desbloqueo anterior
+  Una orden aplicada, una aceptación de Óscar o una reanudación manual registrada hasta la
+  primera revisión cuenta como ayuda, aunque ese día también haya reanudaciones automáticas.
+  Cada reanudación automática solo explica un desbloqueo de esa tarjeta. El detalle del log
+  y su resumen de ciclo cuentan una sola vez. Si algún desbloqueo anterior
   o de ese día carece de origen comprobable, o el número no identifica un único repositorio,
   la tarjeta queda en el total como desconocida. Así, «1 de 3» con una desconocida indica una
   sin ayuda registrada, una con ayuda y una incierta. Con menos de cinco se avisa de la muestra pequeña.
-  El registro diario agrupa varios desbloqueos del mismo día y puede omitir ayudas externas.
+  SQLite agrupa los desbloqueos por día. Si el log no los distingue, pueden faltar ayudas externas.
 - **Reintentos por causa** agrupa los nuevos intentos anunciados en `vigilar.log` por el motivo
   registrado del fallo del agente o por error transitorio de red.
 - **Esperas** cuenta los avisos de inicio de espera de CI y las pausas por cuota. No mide duración.

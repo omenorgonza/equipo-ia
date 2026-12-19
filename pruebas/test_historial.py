@@ -75,6 +75,31 @@ class Historial(unittest.TestCase):
         self.assertIn("Sin intervención humana: sin datos", historial.informe(self.estado, 7))
         self.assertIn("de 4 en revisión", historial.informe(self.estado, 30))
 
+    def test_origen_hasta_la_primera_revision(self):
+        self.revisiones()
+        auto = "#1: la cuota ya se ha renovado; reanudo la tarea"
+        bloqueo = "#1: BLOQUEADA — cuota"
+        manual = "#1 marcada como pendiente (paso completado: commit)."
+        resumen = "Ciclo: {'reanudadas_solas': [1]}"
+        revision = "Ciclo: {'revision': [1]}"
+        casos = [
+            ([manual, auto], 0, 0),
+            ([auto, manual], 0, 0),
+            ([bloqueo, auto, resumen, bloqueo, auto], 1, 0),
+            ([bloqueo, auto, bloqueo, resumen], 0, 1),
+            ([bloqueo, bloqueo, auto], 0, 1),
+            (["Ciclo: {'reanudadas_solas': [2]}"], 0, 1),
+            ([revision, auto, manual], 0, 1),
+            ([auto, revision, manual], 1, 0),
+        ]
+        for acciones, libres, inciertas in casos:
+            with self.subTest(acciones=acciones):
+                lineas = [f"[{date.today()} 12:00:{i:02}] {accion}"
+                          for i, accion in enumerate(acciones + [revision])]
+                (self.estado / "vigilar.log").write_text("\n".join(lineas), encoding="utf-8")
+                esperado = f"{libres} de 1 en revisión (origen desconocido: {inciertas})"
+                self.assertIn(esperado, historial.informe(self.estado, 7))
+
     def test_desbloqueo_sin_fecha_no_se_atribuye_al_automatico(self):
         con = self.revisiones()
         con.execute("INSERT INTO actividad_diaria VALUES (NULL, 'Desbloqueado', 'org/a', 1)")

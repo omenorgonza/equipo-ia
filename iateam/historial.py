@@ -14,9 +14,32 @@ from tempfile import TemporaryDirectory
 
 def _ciclos(ruta):
     """Fecha todo el histórico antes de elegir la primera revisión de cada tarjeta."""
-    eventos = defaultdict(lambda: defaultdict(set))
+    eventos = defaultdict(lambda: {"automaticas": Counter()})
+    detalles = Counter()
+
+    def anotar(n, clave, dia, resumen=False):
+        marcas = eventos[n]
+        if marcas.get("revision"):
+            return
+        if clave in ("reanudadas_solas", "bloqueada"):
+            # El ciclo resume las acciones ya anunciadas en el log.
+            if resumen and detalles[n, clave]:
+                detalles[n, clave] -= 1
+                return
+            if not resumen:
+                detalles[n, clave] += 1
+        if clave == "reanudadas_solas":
+            marcas["automaticas"][dia] += 1
+            marcas["bloqueada"] = 0
+        elif clave == "bloqueada":
+            if marcas.get("bloqueada"):
+                marcas["sin_origen"] = 1
+            marcas[clave] = 1
+        else:
+            marcas[clave] = dia
+
     lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
-    for dia, linea in _fechadas(lineas, date.fromtimestamp(ruta.stat().st_mtime)):
+    for dia, linea in reversed(list(_fechadas(lineas, date.fromtimestamp(ruta.stat().st_mtime)))):
         if not dia:
             continue
         marca = _FECHA.match(linea)
@@ -28,20 +51,27 @@ def _ciclos(ruta):
                 continue
             if not isinstance(ciclo, dict):
                 continue
-            for clave in ("revision", "reanudadas_solas", "ordenes_aplicadas"):
+            for clave in ("reanudadas_solas", "ordenes_aplicadas", "bloqueada", "revision"):
                 numeros = ciclo.get(clave)
                 if isinstance(numeros, list):
                     for n in numeros:
                         if type(n) is int:
-                            eventos[n][clave].add(dia)
+                            anotar(n, clave, dia, resumen=True)
+            detalles.clear()
+        elif manual := re.match(r"#(\d+) marcada como pendiente \(paso completado:", texto):
+            anotar(int(manual[1]), "ordenes_aplicadas", dia)
         elif evento := re.match(r"#(\d+): (.*)", texto):
             n, accion = int(evento[1]), evento[2]
             if accion.startswith("Óscar acepta el código") or re.fullmatch("orden desde la issue .* → aplicada", accion):
-                eventos[n]["ordenes_aplicadas"].add(dia)
+                anotar(n, "ordenes_aplicadas", dia)
+            elif accion == "bloqueo retirado y tarjeta en To Do.":
+                anotar(n, "ordenes_aplicadas", dia)
+            elif accion.startswith("BLOQUEADA —"):
+                anotar(n, "bloqueada", dia)
             elif (accion == "la cuota ya se ha renovado; reanudo la tarea"
                   or re.fullmatch(r".*index\.lock.*; reanudo la tarea", accion)
                   or re.fullmatch(r"desatascador: .*; tarea reanudada", accion)):
-                eventos[n]["reanudadas_solas"].add(dia)
+                anotar(n, "reanudadas_solas", dia)
     return eventos
 
 
@@ -67,25 +97,26 @@ def _actividad(ruta: Path, periodo) -> str:
         eventos = _ciclos(ruta.parent / "vigilar.log")
     except (OSError, sqlite3.Error):
         return "sin datos"
-    pausas, propietarios = defaultdict(set), defaultdict(set)
+    pausas, propietarios = defaultdict(Counter), defaultdict(set)
     for repo, n in repos:
         propietarios[n].add(repo)
     for repo, n, fecha in filas:
         propietarios[n].add(repo)
         try:
-            pausas[n].add(date.fromisoformat(fecha).isoformat())
+            pausas[n][date.fromisoformat(fecha).isoformat()] += 1
         except (ValueError, TypeError):
-            pausas[n].add("")
+            pausas[n][""] += 1
     total = desconocidas = libres = 0
     for n, marcas in eventos.items():
-        llegada = min(marcas["revision"], default=None)
+        llegada = marcas.get("revision")
         if not llegada or (periodo and not periodo[0] <= llegada <= periodo[1]):
             continue
         total += 1
-        if any(d <= llegada for d in marcas["ordenes_aplicadas"]):
+        if marcas.get("ordenes_aplicadas"):
             continue
-        pendientes = pausas[n] - marcas["reanudadas_solas"]
-        if len(propietarios[n]) != 1 or any(d <= llegada for d in pendientes):
+        pendientes = (d for d, cantidad in pausas[n].items() if cantidad > marcas["automaticas"][d])
+        if (len(propietarios[n]) != 1 or marcas.get("sin_origen") or marcas.get("bloqueada")
+                or any(d <= llegada for d in pendientes)):
             desconocidas += 1
         else:
             libres += 1
