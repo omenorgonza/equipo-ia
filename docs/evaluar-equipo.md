@@ -20,8 +20,9 @@ auxiliares allí, consulta una copia temporal privada de `registro.db` y su WAL 
 - **Sin intervención humana** estima cuántas tarjetas llegaron a Testing / Review sin ayuda.
   Cuenta una vez cada número del proyecto en `revision` de los resúmenes `Ciclo` de `vigilar.log`.
   Ni una integración, ni `ya_en_revision`, ni una ronda entre agentes acreditan la entrada.
-  Solo usa fechas explícitas para cruzar los ciclos con `actividad_diaria` de `registro.db`.
-  Si solo hay horas, faltan los ciclos fechados o falta el registro, muestra «sin datos».
+  Para cruzar los ciclos con `actividad_diaria` de `registro.db`, usa la fecha explícita o,
+  si el coordinador solo escribe la hora, la estimación por medianoches descrita arriba.
+  Sin ciclos que se puedan fechar o sin registro, muestra «sin datos».
   Una orden aplicada o una aceptación de Óscar hasta el día de llegada cuenta como ayuda.
   Un desbloqueo con reanudación automática el mismo día no penaliza. Si algún desbloqueo anterior
   o de ese día carece de origen comprobable, o el número no identifica un único repositorio,

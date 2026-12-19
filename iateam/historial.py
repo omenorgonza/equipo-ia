@@ -13,17 +13,14 @@ from tempfile import TemporaryDirectory
 
 
 def _ciclos(ruta):
-    """Solo una fecha explícita permite cruzar el ciclo con el registro diario."""
+    """Fecha todo el histórico antes de elegir la primera revisión de cada tarjeta."""
     eventos = defaultdict(lambda: defaultdict(set))
-    for linea in ruta.read_text(encoding="utf-8", errors="replace").splitlines():
+    lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
+    for dia, linea in _fechadas(lineas, date.fromtimestamp(ruta.stat().st_mtime)):
+        if not dia:
+            continue
         marca = _FECHA.match(linea)
-        if not marca:
-            continue
-        try:
-            dia = date.fromisoformat(marca[1]).isoformat()
-        except ValueError:
-            continue
-        texto = re.sub(r"^[ T]?\d{2}:\d{2}:\d{2}Z?", "", linea[marca.end():]).lstrip("] ")
+        texto = re.sub(r"^[ T]?\d{2}:\d{2}:\d{2}Z?", "", linea[marca.end() if marca else 1:]).lstrip("] ")
         if texto.startswith("Ciclo: "):
             try:
                 ciclo = ast.literal_eval(texto[7:])
@@ -111,9 +108,9 @@ _FECHA = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})(?=[ T\]])")
 _HORA = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)\]")
 
 
-def _filtrar_periodo(lineas, periodo, dia):
+def _fechadas(lineas, dia):
     """Retrocede desde la última modificación y detecta medianoches por el reloj."""
-    hora, sin_fecha, seleccion = None, 0, []
+    hora = None
     for linea in reversed(lineas):
         marca = _FECHA.match(linea)
         reloj = _HORA.match("[" + linea[marca.end() + 1:] if marca else linea)
@@ -121,15 +118,23 @@ def _filtrar_periodo(lineas, periodo, dia):
             try:
                 dia = date.fromisoformat(marca[1])
             except ValueError:
-                sin_fecha += 1
+                yield None, linea
                 continue
         elif not reloj:
-            sin_fecha += 1
+            yield None, linea
             continue
         elif hora and reloj[1] > hora:
             dia -= timedelta(days=1)
         hora = reloj[1] if reloj else None
-        if periodo[0] <= dia.isoformat() <= periodo[1]:
+        yield dia.isoformat(), linea
+
+
+def _filtrar_periodo(lineas, periodo, dia):
+    sin_fecha, seleccion = 0, []
+    for fecha, linea in _fechadas(lineas, dia):
+        if not fecha:
+            sin_fecha += 1
+        elif periodo[0] <= fecha <= periodo[1]:
             seleccion.append(linea)
     return reversed(seleccion), sin_fecha
 

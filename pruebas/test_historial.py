@@ -60,6 +60,21 @@ class Historial(unittest.TestCase):
             self.assertIn(f"Sin intervención humana: {cifra} en revisión (origen desconocido: 1)", informe)
             self.assertIn("datos insuficientes", informe)
 
+    def test_ciclos_del_coordinador_cruzan_medianoche(self):
+        self.revisiones()
+        ruta = self.estado / "vigilar.log"
+        ruta.write_text(
+            "[23:59:00] Ciclo: {'revision': [4]}\n"
+            "[00:01:00] Ciclo: {'revision': [1, 2, 3], 'reanudadas_solas': [1], "
+            "'ordenes_aplicadas': [2]}\n"
+            "[00:02:00] Ciclo: {'revision': [1, 4], 'ya_en_revision': [5]}\n", encoding="utf-8")
+        self.assertIn("1 de 3 en revisión (origen desconocido: 1)", historial.informe(self.estado, 1))
+        self.assertIn("2 de 4 en revisión", historial.informe(self.estado, 7))
+        antes = (datetime.now() - timedelta(days=15)).timestamp()
+        os.utime(ruta, (antes, antes))
+        self.assertIn("Sin intervención humana: sin datos", historial.informe(self.estado, 7))
+        self.assertIn("de 4 en revisión", historial.informe(self.estado, 30))
+
     def test_desbloqueo_sin_fecha_no_se_atribuye_al_automatico(self):
         con = self.revisiones()
         con.execute("INSERT INTO actividad_diaria VALUES (NULL, 'Desbloqueado', 'org/a', 1)")
@@ -70,9 +85,11 @@ class Historial(unittest.TestCase):
         self.assertFalse(list(self.estado.iterdir()))
         self.registro(5)
         ruta = self.estado / "vigilar.log"
-        for linea in ("", "Ciclo: {'revision': [1]}", "[12:00:00] Ciclo: {'revision': [1]}"):
+        for linea in ("", "Ciclo: {'revision': [1]}", "[25:00:00] Ciclo: {'revision': [1]}"):
             ruta.write_text(linea, encoding="utf-8")
             self.assertIn("Sin intervención humana: sin datos", historial.informe(self.estado, 7))
+        ruta.write_text("[12:00:00] Ciclo: {'revision': [1]}", encoding="utf-8")
+        self.assertIn("0 de 1 en revisión (origen desconocido: 1)", historial.informe(self.estado, 7))
 
     def test_log(self):
         (self.estado / "vigilar.log").write_text(

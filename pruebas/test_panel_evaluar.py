@@ -54,7 +54,7 @@ class EvaluarEquipo(unittest.TestCase):
         con.commit()
         con.close()
         (self.estado / "vigilar.log").write_text(
-            "[2026-01-01 12:00:00] Ciclo: {'revision': [1]}\n"
+            "[12:00:00] Ciclo: {'revision': [1]}\n"
             "#1: 'local' falló (sin cambios); intento 2/3\n"
             "#1: escala de 'local' al senior 'pro': revisión\n"
             "#2: revisión 1 (pro): 0 hallazgo(s) bloqueante(s)\n", encoding="utf-8")
