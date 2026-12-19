@@ -120,6 +120,19 @@ class MotorLocal(unittest.TestCase):
             memoria.assert_not_called()
         self.assertIn(self.ag["modelo"], self.lanzar.call_args.args[0])
 
+    def test_variantes_sin_ram_legible(self):
+        # Regresión #411: sin lectura de RAM gana la primera variante, nunca el modelo por defecto.
+        grande = "ollama/qwen4-64k"
+        ligera = "ollama/batiai/qwen4-35b:iq3"
+        self.ag["variantes"] = [{"modelo": grande, "ram_minima_gb": 21},
+                                {"modelo": ligera, "ram_minima_gb": 10}]
+        residentes = Mock()
+        with patch.object(ML, "ram_libre_gb", return_value=None):
+            modelo = ML.elegir_modelo(self.cfg, self.ag, residentes)
+        self.assertEqual(modelo, grande)
+        self.assertNotEqual(modelo, self.ag["modelo"])
+        residentes.assert_not_called()
+
     def test_remoto(self):
         self.cfg["ollama_url"] = "http://otro:11434"
         self.sondeo.return_value = False, ""
