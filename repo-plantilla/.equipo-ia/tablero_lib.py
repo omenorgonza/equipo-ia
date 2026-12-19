@@ -239,8 +239,7 @@ class Tablero:
 
     def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None,
                   solapes: bool = True, requeridos_por_repo: dict | None = None) -> dict:
-        """`recomendar` con las PR abiertas de `repos`; con `escribir`, actualiza el campo Siguiente que cambie.
-        Añade `escritas` (None si no se escribió) y `error_prs`; `solapes` activa el distintivo 🟢/🟡 de To Do."""
+        """Recomienda con las PR abiertas y, si se pide, actualiza el campo Siguiente."""
         items = self.items() if items is None else items
         prs, error, sin_prs = {}, None, set()
         for repo in repos:
@@ -450,9 +449,12 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
 
     @cache
     def confirmar(numero):
-        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", "headRefOid,statusCheckRollup")
-        if vista.get("statusCheckRollup") == rollup and (not sha or vista.get("headRefOid") == sha):
-            return vista.get("headRefOid")
+        campos = "headRefOid,statusCheckRollup" if sha else "statusCheckRollup"
+        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", campos)
+        if vista.get("statusCheckRollup") != rollup or (sha and vista.get("headRefOid") != sha):
+            return None
+        head = {"sha": sha} if sha else consultar("api", f"repos/{repo}/pulls/{numero}").get("head")
+        return head.get("sha") if isinstance(head, dict) and isinstance(head.get("sha"), str) else None
 
     def sha_de(c):
         run = ejecucion(c)
@@ -470,7 +472,7 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
         if not nums:
             continue
         sha, rollup = p.get("headRefOid"), p.get("statusCheckRollup")
-        if not sha and rollup:
+        if not sha and rollup and p.get("mergeable") != "CONFLICTING":
             sha = confirmar(p["number"])
         if not sha and rollup:
             ci = dict(estado="ambiguo", motivo="SHA de la PR desconocido", ejecucion=None)
@@ -505,9 +507,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     textos: dict[tuple[str, int], str] = {}
     for k, it in madres.items():
         textos[k] = texto_dividida(progreso_subtareas(it, items))
-    acciones, esperas, en_cola, distintivos = [], [], [], {}
-
-    motivos = {}
+    acciones, esperas, en_cola, distintivos, motivos = [], [], [], {}, {}
 
     def agente(it):
         return next((e.split(":", 1)[1] for e in it["etiquetas"] if e.startswith("agent:")), None) \
