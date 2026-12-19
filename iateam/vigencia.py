@@ -9,8 +9,7 @@ import diagnosticos as D
 from iateam.sistema import log
 
 
-_INTERVALO_S = 300
-_proxima_revision = {}
+_INTERVALO_VACIO_S = 90
 
 
 def limpiar_pausas(estado, numeros) -> None:
@@ -34,17 +33,20 @@ def reconciliar(proc, con, estado, resumen, actualizar, T) -> None:
     """Reconcilia el tablero antes de que el ciclo atienda órdenes de pausa."""
     if proc.cola.nombre != "tablero":
         return
-    tb = getattr(proc.cola, "cfg", {}).get("tablero", {})
-    clave = (estado, proc.repo.lower(), tb.get("owner"), tb.get("numero"))
     bloqueadas = con.execute("SELECT issue FROM tareas WHERE repo=? AND estado='bloqueada'", (proc.repo,)).fetchall()
-    # Si hay pausas, comprueba los cierres antes de atender órdenes del móvil.
+    # Solo espaciamos lecturas si no había tarjetas y no puede haber pausas del móvil.
     ahora = time.monotonic()
-    if not bloqueadas and ahora < _proxima_revision.get(clave, 0):
+    if (not bloqueadas and ahora < getattr(proc.cola, "_vacio_hasta", 0)
+            and not (estado / D.MOVIL).exists()):
         return
-    _proxima_revision.pop(clave, None)
+    proc.cola._vacio_hasta = 0
     t = proc.cola.t
     try:
-        cerradas = {it["numero"]: it for it in t.items() if not it["abierta"]
+        items = t.items()
+        if not items:
+            proc.cola._vacio_hasta = ahora + _INTERVALO_VACIO_S
+            return
+        cerradas = {it["numero"]: it for it in items if not it["abierta"]
                     and it["repo"].lower() == proc.repo.lower() and it["estado"] != T.PRO}
     except Exception as e:  # noqa: BLE001
         log(f"No pude leer el tablero para reconciliar las issues cerradas ({str(e)[:160]})")
@@ -53,20 +55,16 @@ def reconciliar(proc, con, estado, resumen, actualizar, T) -> None:
     for (n,) in bloqueadas:
         if n in cerradas:
             actualizar(con, proc.repo, n, estado="cerrada", pid=0, causa=None, recuperacion=None)
-    fallo = False
     for n, it in cerradas.items():
         pendiente = it["estado"] != T.DONE
         try:
             _pasar_a_done(t, it, T)
         except Exception as e:  # noqa: BLE001
-            fallo = True
             log(f"#{n}: no pude reconciliar su tarjeta ({str(e)[:160]}); reintento en la próxima vuelta")
             continue
         if pendiente:
             resumen.setdefault("reconciliadas_done", []).append(n)
             log(f"#{n}: issue cerrada; tarjeta movida a Done")
-    if not fallo:
-        _proxima_revision[clave] = ahora + _INTERVALO_S
 
 
 def motivo_terminada(gh, repo: str, numero: int, fila) -> str | None:
