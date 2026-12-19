@@ -33,6 +33,13 @@ def cliente_windows(binario):
         and (ruta.parent.name == "npm" or Path(binario + ".cmd").is_file()))
 
 
+def configurar_cliente(cfg, binario):
+    """En WSL con NAT, el localhost de un cliente Windows pertenece al anfitrión."""
+    if en_wsl() and cfg["ollama_url"].rstrip("/") in ("http://127.0.0.1:11434", "http://localhost:11434"):
+        return dict(cfg, _ollama_windows=cliente_windows(shutil.which(binario) or binario))
+    return cfg
+
+
 def powershell(comando):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", comando]
 

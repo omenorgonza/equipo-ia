@@ -2875,10 +2875,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     archivo_prompt.write_text(prompt, encoding="utf-8")
     evidencia: dict = {}
     if ag["proveedor"] == "ollama":
-        if ML.en_wsl() and cfg["ollama_url"].rstrip("/") in ("http://127.0.0.1:11434", "http://localhost:11434"):
-            # Un cliente Windows usa el localhost del anfitrión incluso con WSL en modo NAT.
-            binario = shutil.which(ag["bin"][0]) or ag["bin"][0]
-            cfg = dict(cfg, _ollama_windows=ML.cliente_windows(binario))
+        cfg = ML.configurar_cliente(cfg, ag["bin"][0])
         ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
         modelo = ag["modelo"]
         extra = ag.get("args_extra", [])
@@ -4801,9 +4798,7 @@ class Procesador:
         return self.cfg["fallos_para_escalar"] * max(1, len(self.cfg.get("cadena_escalado") or []) - 1) + 1
 
     def _procesar_reintentando(self, con, issue_gh: dict, intentos: list[dict]) -> str:
-        """Fallo del agente por su culpa (código ≠ 0, sin cambios, fuera de alcance, pruebas en rojo): el junior repite
-        desde un worktree limpio hasta gastar `fallos_para_escalar` intentos y después la tarea pasa al senior.
-        El motor local no disponible escala directamente. Los intentos gastados se guardan en el registro: Bloqueo y `reanudar` no los reponen."""
+        """Reintenta los fallos del agente y escala directamente si el motor local no está disponible."""
         self._escalar_si_agotado(con, issue_gh, intentos)
         while True:
             try:
