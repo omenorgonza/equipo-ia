@@ -22,7 +22,7 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     def fiable(c):  # un prefijo solo identifica la cabeza con 7+ caracteres; más corto, el SHA es desconocido
         s = sha_de(c) if sha_de else c.get("headSha") or c.get("sha")
         corto = isinstance(s, str) and (s.startswith(sha) or sha.startswith(s)) and min(len(s), len(sha)) < 7
-        return s if isinstance(s, str) and s and (s == sha or not corto) else None
+        return s if isinstance(s, str) and s and not corto else None
     r = _estado_ci(rollup, sha, cancelada, fiable if sha else None, requeridos)
     return dict(r, ejecucion=None) if r["estado"] == "ambiguo" else r
 
