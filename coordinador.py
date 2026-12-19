@@ -2874,6 +2874,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     archivo_prompt.parent.mkdir(parents=True, exist_ok=True)
     archivo_prompt.write_text(prompt, encoding="utf-8")
     evidencia: dict = {}
+    timeout = ML.timeout_agente(cfg, nombre)
     if ag["proveedor"] == "ollama":
         cfg = ML.configurar_cliente(cfg, ag["bin"][0])
         modelo = ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
@@ -2884,7 +2885,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         cmd = ag["bin"] + ["run", *aislado, "--model", modelo] + \
             (args_opencode_solo_lectura(extra) if solo_lectura else extra) + \
             ["--file", str(archivo_prompt), "Sigue exactamente las instrucciones del archivo adjunto."]
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], env=entorno_opencode(),
+        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=timeout, env=ML.entorno_modelo(entorno_opencode(), ag, modelo),
                                 al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
         ML.comprobar_carga(r, _ultima_linea)
@@ -2893,14 +2894,13 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     elif ag["proveedor"] == "anthropic":
         args = ag.get("args", [])
         cmd = ag["bin"] + args_claude_en_directo(args_claude_solo_lectura(args) if solo_lectura else args)
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], stdin_text=prompt,
+        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=timeout, stdin_text=prompt,
                                 env=entorno_limpio(), resumir=resumir_evento_claude, al_linea=al_linea,
                                 al_crudo=al_crudo)
     elif ag["proveedor"] == "codex":
-        # Codex CLI con la sesión de `codex login` (cuenta ChatGPT): entorno_limpio quita OPENAI_*/CODEX_API_KEY, así
-        # que nunca pasa a la API de pago. Autor: sandbox de escritura en el worktree; revisor: solo lectura.
+        # entorno_limpio quita OPENAI_*/CODEX_API_KEY para usar la sesión de `codex login`.
         cmd = ag["bin"] + args_codex(ag.get("args") or ["exec", "--sandbox", "workspace-write"], solo_lectura)
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=cfg["timeout_agente_s"], stdin_text=prompt,
+        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=timeout, stdin_text=prompt,
                                 env=entorno_limpio(), resumir=resumir_evento_codex, al_linea=al_linea,
                                 al_crudo=al_crudo)
     else:
@@ -5079,7 +5079,7 @@ class Procesador:
             if not f["pr_numero"] and not self._tiempos(con, numero).get("revision"):
                 # #187: solo antes de la primera entrega; una corrección la hace quien ya escribió el código
                 agente = self._comprobar_tamano(con, issue_gh, numero, agente, wt, datos)
-            self._paso(numero, "agente", self.cfg["timeout_agente_s"])
+            self._paso(numero, "agente", ML.timeout_agente(self.cfg, agente))
             t0 = time.time()
             conflicto = json.loads(f["tiempos"] or "{}").get("conflicto")
             if conflicto:
@@ -5323,7 +5323,7 @@ class Procesador:
         Si escribe (o lo intenta) o su JSON no vale, la ronda no cuenta: se repite una vez y después Bloqueo."""
         p = self.cfg["planificacion"]
         planificador = planificador_de(self.cfg, autor)
-        self._paso(numero, "planificar", self.cfg["timeout_agente_s"])
+        self._paso(numero, "planificar", ML.timeout_agente(self.cfg, planificador))
         wt = carpeta_worktrees(self.cfg) / f"issue-{numero}-plan"
         with self.git_lock:
             self.git.run("fetch", "origin", "--prune")
@@ -6362,7 +6362,7 @@ class Procesador:
 
     def _corregir(self, con, numero: int, titulo: str, datos: dict, agente: str, wt: Path, rev: dict, meta: dict) -> None:
         n = len(rev["rondas"])
-        self._paso(numero, "agente", self.cfg["timeout_agente_s"])
+        self._paso(numero, "agente", ML.timeout_agente(self.cfg, agente))
         rev.setdefault("correccion_desde", self._head(wt))
         self._guardar_revision(con, numero, rev, meta)
         log(f"#{numero}: '{agente}' corrige los hallazgos de la revisión {n}")

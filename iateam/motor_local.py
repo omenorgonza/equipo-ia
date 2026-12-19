@@ -40,6 +40,27 @@ def configurar_cliente(cfg, binario):
     return cfg
 
 
+def timeout_agente(cfg, nombre):
+    """Usa el límite global si no hay configuración específica del agente."""
+    agente = cfg.get("agentes", {}).get(nombre, {})
+    return agente.get("timeout_agente_s", cfg["timeout_agente_s"])
+
+
+def entorno_modelo(env, agente, modelo):
+    """Aplica las opciones de OpenCode solo al proceso de esta tarea."""
+    env = env.copy()
+    if agente.get("max_salida_tokens"):
+        env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(agente["max_salida_tokens"])
+    if agente.get("razonamiento"):
+        proveedor, nombre = modelo.split("/", 1)
+        config = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+        proveedor_cfg = config.setdefault("provider", {}).setdefault(proveedor, {})
+        ficha = proveedor_cfg.setdefault("models", {}).setdefault(nombre, {})
+        ficha.setdefault("options", {})["reasoningEffort"] = agente["razonamiento"]
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+    return env
+
+
 def powershell(comando):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", comando]
 

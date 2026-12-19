@@ -76,6 +76,9 @@
       "modelo": "ollama/RELLENAR_CON_configurar-local_--agente_local-plus",
       "ram_minima_gb": 0,
       "variantes": [],
+      "razonamiento": "low",
+      "max_salida_tokens": 32768,
+      "timeout_agente_s": 2700,
       "_ejemplo_variantes": [
         {"modelo": "ollama/qwen4-64k", "ram_minima_gb": 21},
         {"modelo": "ollama/batiai/qwen4-35b:iq3", "ram_minima_gb": 10}
