@@ -88,6 +88,30 @@ class MotorLocal(unittest.TestCase):
         self.lanzar.assert_not_called()
         self.arranque.assert_not_called()
 
+    def test_variantes_por_tarea(self):
+        grande = "ollama/qwen4-64k"
+        ligera = "ollama/batiai/qwen4-35b:iq3"
+        self.ag["variantes"] = [{"modelo": grande, "ram_minima_gb": 21},
+                                {"modelo": ligera, "ram_minima_gb": 10}]
+        with patch.object(ML, "ram_libre_gb", side_effect=[30, 12, 5, 5, 5]):
+            for esperado in (grande, ligera):
+                self.invocar()
+                cmd = self.lanzar.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--model") + 1], esperado)
+            self.comprobar_escalado("RAM libre")
+            self.assertEqual(self.lanzar.call_count, 2)
+            for residente, esperado in [("qwen4-64k:latest", grande), ("batiai/qwen4-35b:iq3", ligera)]:
+                C.ollama_ps.return_value = [residente]
+                self.invocar()
+                self.assertIn(esperado, self.lanzar.call_args.args[0])
+        self.assertEqual(self.ag["modelo"], "ollama/qwen")
+
+    def test_sin_variantes(self):
+        with patch.object(ML, "ram_libre_gb") as memoria:
+            self.invocar()
+            memoria.assert_not_called()
+        self.assertIn(self.ag["modelo"], self.lanzar.call_args.args[0])
+
     def test_remoto(self):
         self.cfg["ollama_url"] = "http://otro:11434"
         self.sondeo.return_value = False, ""

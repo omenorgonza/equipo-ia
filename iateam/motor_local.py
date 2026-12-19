@@ -120,20 +120,37 @@ def arrancar(*, windows=None):
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+def elegir_modelo(cfg, agente, residentes):
+    """Prueba las variantes en orden con una sola lectura de RAM por tarea."""
+    variantes = agente.get("variantes") or [agente]
+    libre = None
+    cargados = None
+    for variante in variantes:
+        modelo = variante.get("modelo")
+        minimo = variante.get("ram_minima_gb", 0)
+        if not isinstance(minimo, (int, float)) or minimo <= 0:
+            return modelo
+        if libre is None:
+            libre = ram_libre_gb()
+        if libre is None:
+            return agente.get("modelo")
+        if libre >= minimo:
+            return modelo
+        if modelo and residentes:
+            if cargados is None:
+                cargados = {nombre.removesuffix(":latest") for nombre in residentes(cfg)}
+            if modelo.removeprefix("ollama/").removesuffix(":latest") in cargados:
+                return modelo
+    raise NoDisponible(f"RAM libre {libre:.1f} GB, mínimo {minimo} GB")
+
+
 def preparar(cfg, agente, comprobar, residentes=None):
     url = urlsplit(cfg["ollama_url"])
     local = url.hostname in ("localhost", "127.0.0.1", "::1")
-    minimo = agente.get("ram_minima_gb", 0)
-    if local and isinstance(minimo, (int, float)) and minimo > 0:
-        libre = ram_libre_gb()
-        if libre is not None and libre < minimo:
-            modelo = agente.get("modelo", "").removeprefix("ollama/").removesuffix(":latest")
-            if not modelo or not residentes or not any(
-                    nombre.removesuffix(":latest") == modelo for nombre in residentes(cfg)):
-                raise NoDisponible(f"RAM libre {libre:.1f} GB, mínimo {minimo} GB")
+    modelo = elegir_modelo(cfg, agente, residentes) if local else agente.get("modelo")
     ok, _ = comprobar(cfg)
     if ok:
-        return
+        return modelo
     if local and url.scheme == "http" and url.port == 11434:
         try:
             proceso = arrancar(windows=cfg.get("_ollama_windows"))
@@ -141,13 +158,13 @@ def preparar(cfg, agente, comprobar, residentes=None):
             raise NoDisponible("no se pudo arrancar Ollama") from exc
         if cfg.get("_ollama_windows"):
             if comprobar(dict(cfg, _esperar_arranque=True))[0]:
-                return
+                return modelo
             raise NoDisponible("Ollama no responde")
         for _ in range(10):
             time.sleep(1)
             ok, _ = comprobar(cfg)
             if ok:
-                return
+                return modelo
             if proceso.poll() not in (None, 0):
                 break
     raise NoDisponible("Ollama no responde")

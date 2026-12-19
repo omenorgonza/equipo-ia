@@ -2876,8 +2876,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     evidencia: dict = {}
     if ag["proveedor"] == "ollama":
         cfg = ML.configurar_cliente(cfg, ag["bin"][0])
-        ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
-        modelo = ag["modelo"]
+        modelo = ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
         extra = ag.get("args_extra", [])
         # `opencode run --standalone`: cada ejecución por su cuenta, sin compartir sesión con otro agente local.
         # Un OpenCode que no conozca la opción: "standalone": false en el agente.
