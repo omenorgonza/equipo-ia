@@ -7324,12 +7324,10 @@ def motivo_tras_pasada(proc: "Procesador", esperan_turno: list, resumen: dict) -
 # --------------------------------------------------------------------------- comandos
 
 def cmd_iniciar(_a) -> None:
-    # Un laboratorio nuevo puede heredar el proyecto del coordinador que lanza el ensayo.
-    dst = (PD if EQUIPO_JSON.exists() or PD.parent.is_dir() else LAB) / "config.json"
+    dst = PD / "config.json"
     if dst.exists():
         print("config.json ya existe; no lo toco.")
     else:
-        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(LAB / "config.example.json", dst)
         print("Creado config.json. Revisa repo, autor_autorizado y agentes.local.modelo.")
 
