@@ -106,6 +106,14 @@ class MotorLocal(unittest.TestCase):
                 self.assertIn(esperado, self.lanzar.call_args.args[0])
         self.assertEqual(self.ag["modelo"], "ollama/qwen")
 
+    def test_residente_ajeno_no_salva(self):
+        # Un modelo cargado que no es ninguna variante no evita el NoDisponible.
+        self.ag["variantes"] = [{"modelo": "ollama/qwen4-64k", "ram_minima_gb": 21}]
+        with patch.object(ML, "ram_libre_gb", return_value=5), \
+                patch.object(C, "ollama_ps", return_value=["otro-modelo:latest"]):
+            with self.assertRaises(ML.NoDisponible):
+                self.invocar()
+
     def test_sin_variantes(self):
         with patch.object(ML, "ram_libre_gb") as memoria:
             self.invocar()
