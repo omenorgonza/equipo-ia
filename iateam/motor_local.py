@@ -40,6 +40,12 @@ def configurar_cliente(cfg, binario):
     return cfg
 
 
+def timeout_agente(cfg, nombre):
+    """Usa el límite global si no hay configuración específica del agente."""
+    agente = cfg.get("agentes", {}).get(nombre, {})
+    return agente.get("timeout_agente_s", cfg["timeout_agente_s"])
+
+
 def entorno_modelo(env, agente, modelo):
     """Aplica las opciones de OpenCode solo al proceso de esta tarea."""
     env = env.copy()

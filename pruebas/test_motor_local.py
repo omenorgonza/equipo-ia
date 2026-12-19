@@ -39,6 +39,7 @@ class MotorLocal(unittest.TestCase):
 
     def test_iniciar_crea_directorio_y_respeta_config_existente(self):
         proyecto = self.wt / "proyectos" / "equipo-ia"
+        proyecto.parent.mkdir()
         destino = proyecto / "config.json"
         with patch.object(C, "PD", proyecto), patch("builtins.print"):
             C.cmd_iniciar(None)
@@ -46,6 +47,15 @@ class MotorLocal(unittest.TestCase):
             destino.write_text("{}")
             C.cmd_iniciar(None)
             self.assertEqual(destino.read_text(), "{}")
+
+    def test_iniciar_laboratorio_nuevo_con_proyecto_heredado(self):
+        proyecto = self.wt / "proyectos" / "equipo-ia"
+        ejemplo = (C.LAB / "config.example.json").read_bytes()
+        (self.wt / "config.example.json").write_bytes(ejemplo)
+        with patch.multiple(C, LAB=self.wt, PD=proyecto, EQUIPO_JSON=self.wt / "equipo.json"), patch("builtins.print"):
+            C.cmd_iniciar(None)
+        self.assertEqual((self.wt / "config.json").read_bytes(), ejemplo)
+        self.assertFalse(proyecto.exists())
 
     def test_opciones_del_modelo_elegido(self):
         self.ag.update(razonamiento="low", max_salida_tokens=32768, timeout_agente_s=2700,
@@ -72,6 +82,11 @@ class MotorLocal(unittest.TestCase):
         args = self.lanzar.call_args.kwargs
         self.assertEqual(args["timeout"], 1)
         self.assertEqual(args["env"], {"PATH": "bin"})
+
+    def test_timeout_global_sin_ficha_del_agente(self):
+        for cfg in ({"timeout_agente_s": 1}, {"timeout_agente_s": 1, "agentes": {}}):
+            with self.subTest(cfg=cfg):
+                self.assertEqual(ML.timeout_agente(cfg, "local"), 1)
 
     def test_arranca_una_vez(self):
         self.sondeo.side_effect = [(False, ""), (True, ""), (True, "")]

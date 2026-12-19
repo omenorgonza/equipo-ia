@@ -2874,7 +2874,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     archivo_prompt.parent.mkdir(parents=True, exist_ok=True)
     archivo_prompt.write_text(prompt, encoding="utf-8")
     evidencia: dict = {}
-    timeout = ag.get("timeout_agente_s", cfg["timeout_agente_s"])
+    timeout = ML.timeout_agente(cfg, nombre)
     if ag["proveedor"] == "ollama":
         cfg = ML.configurar_cliente(cfg, ag["bin"][0])
         modelo = ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
@@ -5079,7 +5079,7 @@ class Procesador:
             if not f["pr_numero"] and not self._tiempos(con, numero).get("revision"):
                 # #187: solo antes de la primera entrega; una corrección la hace quien ya escribió el código
                 agente = self._comprobar_tamano(con, issue_gh, numero, agente, wt, datos)
-            self._paso(numero, "agente", self.cfg["agentes"][agente].get("timeout_agente_s", self.cfg["timeout_agente_s"]))
+            self._paso(numero, "agente", ML.timeout_agente(self.cfg, agente))
             t0 = time.time()
             conflicto = json.loads(f["tiempos"] or "{}").get("conflicto")
             if conflicto:
@@ -5323,7 +5323,7 @@ class Procesador:
         Si escribe (o lo intenta) o su JSON no vale, la ronda no cuenta: se repite una vez y después Bloqueo."""
         p = self.cfg["planificacion"]
         planificador = planificador_de(self.cfg, autor)
-        self._paso(numero, "planificar", self.cfg["timeout_agente_s"])
+        self._paso(numero, "planificar", ML.timeout_agente(self.cfg, planificador))
         wt = carpeta_worktrees(self.cfg) / f"issue-{numero}-plan"
         with self.git_lock:
             self.git.run("fetch", "origin", "--prune")
@@ -6362,7 +6362,7 @@ class Procesador:
 
     def _corregir(self, con, numero: int, titulo: str, datos: dict, agente: str, wt: Path, rev: dict, meta: dict) -> None:
         n = len(rev["rondas"])
-        self._paso(numero, "agente", self.cfg["agentes"][agente].get("timeout_agente_s", self.cfg["timeout_agente_s"]))
+        self._paso(numero, "agente", ML.timeout_agente(self.cfg, agente))
         rev.setdefault("correccion_desde", self._head(wt))
         self._guardar_revision(con, numero, rev, meta)
         log(f"#{numero}: '{agente}' corrige los hallazgos de la revisión {n}")
@@ -7324,7 +7324,8 @@ def motivo_tras_pasada(proc: "Procesador", esperan_turno: list, resumen: dict) -
 # --------------------------------------------------------------------------- comandos
 
 def cmd_iniciar(_a) -> None:
-    dst = PD / "config.json"
+    # Un laboratorio nuevo puede heredar el proyecto del coordinador que lanza el ensayo.
+    dst = (PD if EQUIPO_JSON.exists() or PD.parent.is_dir() else LAB) / "config.json"
     if dst.exists():
         print("config.json ya existe; no lo toco.")
     else:
