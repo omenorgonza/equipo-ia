@@ -1,4 +1,5 @@
 """Recuperación y escalado del autor local sin arrancar procesos reales."""
+import json
 from pathlib import Path
 from subprocess import CompletedProcess
 import tempfile
@@ -35,6 +36,42 @@ class MotorLocal(unittest.TestCase):
 
     def invocar(self):
         return C.invocar_agente(self.cfg, "local-plus", self.wt, "", self.wt / "prompt", cocina=(351, "autor"))
+
+    def test_iniciar_crea_directorio_y_respeta_config_existente(self):
+        proyecto = self.wt / "proyectos" / "equipo-ia"
+        destino = proyecto / "config.json"
+        with patch.object(C, "PD", proyecto), patch("builtins.print"):
+            C.cmd_iniciar(None)
+            self.assertEqual(destino.read_bytes(), (C.LAB / "config.example.json").read_bytes())
+            destino.write_text("{}")
+            C.cmd_iniciar(None)
+            self.assertEqual(destino.read_text(), "{}")
+
+    def test_opciones_del_modelo_elegido(self):
+        self.ag.update(razonamiento="low", max_salida_tokens=32768, timeout_agente_s=2700,
+                       variantes=[{"modelo": "ollama/batiai/qwen4:iq3"}])
+        archivo = self.wt / "opencode.json"
+        archivo.write_text("{ }")
+        base = {"OPENCODE_CONFIG_CONTENT": '{"theme":"dark"}'}
+        with patch.object(C, "LAB", self.wt), patch.object(C, "entorno_limpio", return_value=base.copy()):
+            self.invocar()
+        args = self.lanzar.call_args.kwargs
+        self.assertEqual(args["timeout"], 2700)
+        env = args["env"]
+        self.assertEqual(env["OPENCODE_CONFIG"], str(archivo))
+        self.assertEqual(archivo.read_text(), "{ }")
+        self.assertEqual(env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"], "32768")
+        config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(config["theme"], "dark")
+        ficha = config["provider"]["ollama"]["models"]["batiai/qwen4:iq3"]
+        self.assertEqual(ficha["options"]["reasoningEffort"], "low")
+
+    def test_sin_opciones_conserva_entorno_y_timeout_global(self):
+        with patch.object(C, "entorno_opencode", return_value={"PATH": "bin"}):
+            self.invocar()
+        args = self.lanzar.call_args.kwargs
+        self.assertEqual(args["timeout"], 1)
+        self.assertEqual(args["env"], {"PATH": "bin"})
 
     def test_arranca_una_vez(self):
         self.sondeo.side_effect = [(False, ""), (True, ""), (True, "")]
