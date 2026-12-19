@@ -2878,7 +2878,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         if ML.en_wsl() and cfg["ollama_url"].rstrip("/") in ("http://127.0.0.1:11434", "http://localhost:11434"):
             # Un cliente Windows usa el localhost del anfitrión incluso con WSL en modo NAT.
             binario = shutil.which(ag["bin"][0]) or ag["bin"][0]
-            cfg = dict(cfg, _ollama_windows=binario.lower().endswith((".exe", ".cmd", ".bat")))
+            cfg = dict(cfg, _ollama_windows=ML.cliente_windows(binario))
         ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
         modelo = ag["modelo"]
         extra = ag.get("args_extra", [])
@@ -4164,6 +4164,8 @@ class Procesador:
             extra["reanudar_en"] = D.hora_local(cuando)
             log(f"#{numero}: sin cuota; la reanudo sola a las {extra['reanudar_en']}")
         diag = D.diagnosticar(b.causa, numero, texto_ev, extra)
+        if diag["caso"] == "motor-local":
+            diag["perdido"] = "Los commits se conservan. Al reintentar se pueden descartar cambios sin confirmar."
         diag["explicacion"] = publicable(diag["explicacion"])  # El log puede contener secretos o menciones.
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
@@ -4818,11 +4820,12 @@ class Procesador:
                            "evidencia": fallo.evidencia, "cuando": ahora()}
                 intentos.append(intento)
                 t = self._tiempos(con, n)
-                historial = (t.get("fallos_agente") or []) + [intento]
-                t["fallos_agente"] = historial[-6:]
+                t["fallos_agente"] = ((t.get("fallos_agente") or []) + [intento])[-6:]
+                cuenta = t.get("fallos_cuenta") or {}
+                cuenta[agente] = cuenta.get(agente, 0) + 1
+                t["fallos_cuenta"] = cuenta
                 actualizar(con, self.repo, n, tiempos=json.dumps(t))
-                veces = sum(x["agente"] == agente for x in historial)
-                self._escalar_por_fallos(con, issue_gh, agente, siguiente, historial, veces)
+                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, cuenta[agente])
             except Bloqueo as b:
                 if not (b.culpa and self.cfg["escalar_fallos"]) or len(intentos) > self._max_intentos():
                     raise
