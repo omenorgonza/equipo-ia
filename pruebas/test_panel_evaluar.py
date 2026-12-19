@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import panel
+from iateam import historial
 
 
 class EvaluarEquipo(unittest.TestCase):
@@ -47,13 +48,19 @@ class EvaluarEquipo(unittest.TestCase):
 
     def test_solo_lectura_y_roles(self):
         con = sqlite3.connect(self.estado / "registro.db")
-        con.execute("CREATE TABLE actividad_diaria (repo, issue, tipo)")
+        con.execute("CREATE TABLE actividad_diaria (repo, issue, tipo, fecha)")
+        con.execute("CREATE TABLE tareas (repo, issue)")
+        con.execute("INSERT INTO tareas VALUES ('org/a', 1)")
+        con.commit()
         con.close()
         (self.estado / "vigilar.log").write_text(
+            "[12:00:00] Ciclo: {'revision': [1]}\n"
             "#1: 'local' falló (sin cambios); intento 2/3\n"
             "#1: escala de 'local' al senior 'pro': revisión\n"
             "#2: revisión 1 (pro): 0 hallazgo(s) bloqueante(s)\n", encoding="utf-8")
         datos = self.consultar()
+        self.assertEqual(datos["equipo"], historial.informe(self.estado))
+        self.assertIn("Sin intervención humana: 1 de 1", datos["equipo"])
         self.assertIn("sin cambios (1)", datos["equipo"])
         self.assertEqual(datos["autores"], {"local": {"reintentos": 1, "relevos": 1}})
         self.assertEqual(datos["revisores"], {"pro": 1})
