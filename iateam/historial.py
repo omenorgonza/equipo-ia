@@ -43,7 +43,7 @@ def _ciclos(ruta):
         if not dia:
             continue
         marca = _FECHA.match(linea)
-        texto = re.sub(r"^[ T]?\d{2}:\d{2}:\d{2}Z?", "", linea[marca.end() if marca else 1:]).lstrip("] ")
+        texto = re.sub(r"^\[?[ T]?\d{2}:\d{2}:\d{2}Z?", "", linea[marca.end() if marca else 0:]).lstrip("] ")
         if texto.startswith("Ciclo: "):
             try:
                 ciclo = ast.literal_eval(texto[7:])
@@ -137,11 +137,18 @@ def _firma(*rutas):
 
 _FECHA = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})(?=[ T\]])")
 _HORA = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)\]")
+_ROTA = re.compile(r"^\[\d{1,2}:\d{2}:\d{2}\]")  # marca de reloj imposible: esa línea no se rellena
+DESORDEN_S = 3600  # un salto atrás del reloj de hasta una hora es desorden entre procesos, no una medianoche
+
+
+def _segundos(hora):
+    h, m, s = map(int, hora.split(":"))
+    return h * 3600 + m * 60 + s
 
 
 def _fechadas(lineas, dia):
     """Retrocede desde la última modificación y detecta medianoches por el reloj."""
-    hora = None
+    pares, hora = [], None
     for linea in reversed(lineas):
         marca = _FECHA.match(linea)
         reloj = _HORA.match("[" + linea[marca.end() + 1:] if marca else linea)
@@ -149,22 +156,34 @@ def _fechadas(lineas, dia):
             try:
                 dia = date.fromisoformat(marca[1])
             except ValueError:
-                yield None, linea
+                pares.append((None, linea))
                 continue
         elif not reloj:
-            yield None, linea
+            pares.append((None, linea))
             continue
-        elif hora and reloj[1] > hora:
+        elif hora and _segundos(reloj[1]) - _segundos(hora) > DESORDEN_S:
             dia -= timedelta(days=1)
         hora = reloj[1] if reloj else None
-        yield dia.isoformat(), linea
+        pares.append((dia.isoformat(), linea))
+    # Una línea sin marca entre dos marcas del mismo día (salida de varias líneas) es de ese día.
+    antes, previa = [None] * len(pares), None
+    for i in range(len(pares) - 1, -1, -1):
+        antes[i] = previa
+        previa = pares[i][0] or previa
+    despues = None
+    for i, (fecha, linea) in enumerate(pares):
+        if fecha:
+            despues = fecha
+        elif linea.strip() and despues == antes[i] and not (_ROTA.match(linea) or _FECHA.match(linea)):
+            fecha = despues
+        yield fecha, linea
 
 
 def _filtrar_periodo(lineas, periodo, dia):
     sin_fecha, seleccion = 0, []
     for fecha, linea in _fechadas(lineas, dia):
         if not fecha:
-            sin_fecha += 1
+            sin_fecha += bool(linea.strip())  # las líneas en blanco no son datos perdidos
         elif periodo[0] <= fecha <= periodo[1]:
             seleccion.append(linea)
     return reversed(seleccion), sin_fecha
@@ -225,7 +244,7 @@ def _eventos(eventos, autores, revisores):
 MUESTRA_MINIMA = 5  # tareas por agente (o del equipo) para concluir algo distinto de «más datos»
 CI_ESTADOS = {"rojo": "CI en rojo", "verde": "CI en verde", "sustituida": "CI cancelada y sustituida en verde",
               "relanzada": "CI relanzada en verde sin constancia de cancelación",
-              "pendiente": "CI pendiente"}  # último desenlace de cada tarea en el log
+              "pendiente": "CI pendiente"}  # último desenlace; «rojo» incluye los rojos ya arreglados
 CANCELADA = re.compile(r"ejecución \d+ de la CI cancelada\b")  # única prueba de cancelación que se acepta
 ATASCOS = (("PR con conflictos", "conflicto entre tareas"), ("Revisión entre agentes", "revisión sin acuerdo"))
 
@@ -233,7 +252,7 @@ ATASCOS = (("PR con conflictos", "conflicto entre tareas"), ("Revisión entre ag
 def _evidencias(eventos) -> dict:
     """Separa por tarea los fallos propios del autor, los atascos entre roles y el desenlace de la CI."""
     tareas, propios, actual, rojo = defaultdict(set), defaultdict(Counter), {}, {}
-    atascos, ci, relanzada, cancelada = defaultdict(set), {}, set(), set()
+    atascos, ci, relanzada, cancelada, rojas = defaultdict(set), {}, set(), set(), set()
     for n, texto in eventos or ():
         if quien := re.match(r"invocando agente '([^']+)'", texto):
             actual[n] = quien[1]
@@ -243,6 +262,7 @@ def _evidencias(eventos) -> dict:
             tareas[fallo[1]].add(n)
         elif texto.startswith("BLOQUEADA — CI en rojo"):
             ci[n] = "rojo"
+            rojas.add(n)
             if n in actual:
                 rojo[n] = actual[n]
         elif texto.startswith("esperando la CI ("):
@@ -266,11 +286,11 @@ def _evidencias(eventos) -> dict:
             for prefijo, tipo in ATASCOS:
                 if texto[12:].startswith(prefijo):
                     atascos[tipo].add(n)
-    for n, autor in rojo.items():  # el rojo solo cuenta si sigue siendo el último desenlace
+    for n, autor in rojo.items():  # contra el autor, solo el rojo que sigue siendo el último desenlace
         if ci.get(n) == "rojo":
             propios[autor][(n, "CI en rojo")] += 1
-    return {"tareas": tareas, "propios": propios, "atascos": atascos,
-            "ci": {e: {n for n, v in ci.items() if v == e} for e in CI_ESTADOS}}
+    estados = {e: {n for n, v in ci.items() if v == e} for e in CI_ESTADOS}
+    return {"tareas": tareas, "propios": propios, "atascos": atascos, "ci": {**estados, "rojo": rojas}}
 
 
 def _veredicto(tareas: int, con_fallo: int) -> str:

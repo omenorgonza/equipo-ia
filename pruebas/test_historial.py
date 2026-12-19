@@ -178,12 +178,15 @@ class Historial(unittest.TestCase):
         log += ("#3: BLOQUEADA — CI en rojo en la PR #13\n#3: esperando la CI (test) en la PR #13\n#3: CI en verde\n"
                 "#4: BLOQUEADA — CI en rojo en la PR #14\n")
         (self.estado / "vigilar.log").write_text(log, encoding="utf-8")
-        local = historial.conclusiones(self.estado)[1]
+        equipo_, local = historial.conclusiones(self.estado)
         self.assertTrue(local.startswith("local: probar sustituto — 3 de 5"), local)
+        self.assertIn("CI en rojo (2 en total: #3, #4)", equipo_)
         (self.estado / "vigilar.log").write_text(log.replace("#4: BLOQUEADA — CI en rojo en la PR #14\n", ""),
                                                  encoding="utf-8")
-        local = historial.conclusiones(self.estado)[1]
+        equipo_, local = historial.conclusiones(self.estado)
         self.assertTrue(local.startswith("local: ajustar — 2 de 5"), local)
+        # el rojo ya arreglado no cuenta contra el autor, pero sí en «CI en rojo» del equipo
+        self.assertIn("CI en rojo (1 en total: #3), CI en verde (1 en total: #3)", equipo_)
 
     def test_muestra_pequena_pide_mas_datos(self):
         (self.estado / "vigilar.log").write_text(
@@ -201,7 +204,8 @@ class Historial(unittest.TestCase):
             dia = date.today() - timedelta(days=n)
             con.execute("INSERT INTO actividad_diaria VALUES (?, 'Integrado', 'org/b', ?)", (dia.isoformat(), n))
             log.append(f"[12:00:00] #{n}: invocando agente 'local'")
-            log.append(f"[12:01:00] #{n}: esperando la CI (test)")
+            # 18:00 → 12:00 es otro día; un salto atrás de segundos sería desorden entre procesos
+            log.append(f"[18:00:00] #{n}: esperando la CI (test)")
         log.append("#99: invocando agente 'otro'")
         (self.estado / "vigilar.log").write_text("\n".join(log), encoding="utf-8")
         salida = io.StringIO()
@@ -223,6 +227,17 @@ class Historial(unittest.TestCase):
         self.assertEqual(historial._leer(ruta, historial._periodo(1)), ([(1, "hoy")], 1))
         self.assertEqual(historial._leer(ruta, historial._periodo(2)),
                          ([(1, "hoy"), (3, "ayer"), (4, "también ayer")], 1))
+
+    def test_madrugada_es_del_dia_siguiente(self):
+        ruta = self.estado / "vigilar.log"
+        ruta.write_text("[23:50:00] #1: antes\n[00:10:00] #2: después\n#3: salida sin marca\n\n"
+                        "[03:40:00] #4: madrugada\n[03:39:58] #5: otro proceso, desordenado\n", encoding="utf-8")
+        instante = datetime.combine(date.today(), datetime.min.time()).replace(hour=4).timestamp()
+        os.utime(ruta, (instante, instante))
+        madrugada = [(2, "después"), (3, "salida sin marca"), (4, "madrugada"), (5, "otro proceso, desordenado")]
+        self.assertEqual(historial._leer(ruta, historial._periodo(1)), (madrugada, 0))
+        self.assertEqual(historial._leer(ruta, historial._periodo(2)), ([(1, "antes")] + madrugada, 0))
+        self.assertIn("líneas sin fecha: 0", historial.informe(self.estado, 1))
 
     def test_ejemplos_y_atascos_reales(self):
         log = "".join(f"#{n}: CI en verde\n" for n in range(40))
