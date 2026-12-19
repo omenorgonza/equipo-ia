@@ -1,5 +1,7 @@
 # Selección de Qwen4 en local-plus
 
+[← Índice de la documentación](README.md)
+
 Para activarla, copia la lista de `_ejemplo_variantes` de `config.example.json`
 en `agentes.local-plus.variantes` de tu configuración. Instala ambas variantes
 en Ollama y registra sus identificadores en OpenCode.
