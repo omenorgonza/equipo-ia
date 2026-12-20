@@ -166,9 +166,20 @@ class Servicio:
         self.proceso = None
 
 
+class ArranqueRechazado(ValueError):
+    """El vigilante ha rechazado la petición de arranque del panel."""
+
+
 def servidor_panel(base, manejador, estado: Path, puerto: int):
+    class ManejadorPanel(manejador):
+        def do_POST(self):
+            try:
+                return super().do_POST()
+            except ArranqueRechazado as error:
+                return self._json({"ok": False, "mensaje": str(error)})
+
     if os.environ.get(GESTIONADO) != "1":
-        return base(("127.0.0.1", puerto), manejador)
+        return base(("127.0.0.1", puerto), ManejadorPanel)
 
     class PanelConLatido(base):
         ultimo = float("-inf")
@@ -179,7 +190,7 @@ def servidor_panel(base, manejador, estado: Path, puerto: int):
                 latir(estado / f"panel-{puerto}.latido")
                 self.ultimo = ahora
 
-    return PanelConLatido(("127.0.0.1", puerto), manejador)
+    return PanelConLatido(("127.0.0.1", puerto), ManejadorPanel)
 
 
 def pedir_arranque(E, nombre: str) -> bool:
@@ -188,7 +199,10 @@ def pedir_arranque(E, nombre: str) -> bool:
     with cerrojo(E.LAB / "estado") as libre:
         if libre:
             return False
-        seleccionar(E, [nombre], conservar=True)
+        try:
+            seleccionar(E, [nombre], conservar=True)
+        except ValueError as error:
+            raise ArranqueRechazado(str(error)) from error
         return True
 
 
