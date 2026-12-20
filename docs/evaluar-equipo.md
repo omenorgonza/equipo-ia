@@ -11,6 +11,14 @@ puede omitir días sin actividad. Las fechas explícitas `[AAAA-MM-DD HH:MM:SS]`
 Las líneas que no se pueden fechar se excluyen y se cuentan como «sin fecha».
 Sin `--dias` se usa todo el historial disponible, también en el panel.
 
+Hoy el coordinador escribe sus líneas de ciclo solo con `[HH:MM:SS]`, sin fecha: con `--dias`,
+esas fechas son la estimación anterior, no fechas literales del log. Además, el recuento
+«sin fecha» también cuenta las líneas que no son eventos (la salida de los agentes y
+las trazas de error): con `--dias` puede ser alto y confundir, aunque los indicadores
+no cambian. Y si pasan más de 24 horas entre eventos o dos días consecutivos comparten
+hora, esos días quedan fuera de la estimación y las tareas antiguas pueden recibir
+fechas más recientes.
+
 El informe sale por pantalla. No lanza agentes, consume cuota ni consulta o modifica el tablero.
 Lee los archivos conservados en `proyectos/<proyecto>/estado/`. Para que SQLite no cree archivos
 auxiliares allí, consulta una copia temporal privada de `registro.db` y su WAL que elimina al terminar.

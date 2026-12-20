@@ -15,6 +15,16 @@ from unittest.mock import patch
 import equipo
 from iateam import autonomo, historial
 
+FECHA_PRUEBA = date(2025, 1, 15)  # fecha fija: congelar «hoy» evita fallos intermitentes al correr a medianoche
+
+
+class _FechaFija(date):
+    """date cuyo today() es siempre FECHA_PRUEBA, para que el resultado no dependa de la hora."""
+
+    @classmethod
+    def today(cls):
+        return FECHA_PRUEBA
+
 
 class Historial(unittest.TestCase):
     def setUp(self):
@@ -201,7 +211,7 @@ class Historial(unittest.TestCase):
         con = self.registro(0)
         log = []
         for n in reversed(range(30)):
-            dia = date.today() - timedelta(days=n)
+            dia = FECHA_PRUEBA - timedelta(days=n)
             con.execute("INSERT INTO actividad_diaria VALUES (?, 'Integrado', 'org/b', ?)", (dia.isoformat(), n))
             log.append(f"[12:00:00] #{n}: invocando agente 'local'")
             # 18:00 → 12:00 es otro día; un salto atrás de segundos sería desorden entre procesos
@@ -209,7 +219,8 @@ class Historial(unittest.TestCase):
         log.append("#99: invocando agente 'otro'")
         (self.estado / "vigilar.log").write_text("\n".join(log), encoding="utf-8")
         salida = io.StringIO()
-        with patch.object(equipo, "PROYECTOS", self.raiz), redirect_stdout(salida), \
+        with patch.object(historial, "date", _FechaFija), \
+                patch.object(equipo, "PROYECTOS", self.raiz), redirect_stdout(salida), \
                 patch.object(sys, "argv", ["equipo.py", "demo", "evaluar-equipo", "--dias", "7"]):
             equipo.main()
         for dato in ("Sin intervención humana: sin datos", "7 tareas en el log", "sin fecha: 1", "Esperas: CI (7)", "local: mantener"):
@@ -217,16 +228,17 @@ class Historial(unittest.TestCase):
         self.assertNotIn("otro", salida.getvalue())
 
     def test_fecha_de_modificacion_y_marcas_explicitas(self):
-        hoy = date.today()
+        hoy = FECHA_PRUEBA
         ayer = hoy - timedelta(days=1)
         ruta = self.estado / "vigilar.log"
         ruta.write_text(f"[{hoy} 10:00:00] #1: hoy\n[25:00:00] #2: inválida\n"
                         "[11:00:00] #3: ayer\n[11:00:00] #4: también ayer", encoding="utf-8")
         instante = datetime.combine(ayer, datetime.min.time()).replace(hour=12).timestamp()
         os.utime(ruta, (instante, instante))
-        self.assertEqual(historial._leer(ruta, historial._periodo(1)), ([(1, "hoy")], 1))
-        self.assertEqual(historial._leer(ruta, historial._periodo(2)),
-                         ([(1, "hoy"), (3, "ayer"), (4, "también ayer")], 1))
+        with patch.object(historial, "date", _FechaFija):
+            self.assertEqual(historial._leer(ruta, historial._periodo(1)), ([(1, "hoy")], 1))
+            self.assertEqual(historial._leer(ruta, historial._periodo(2)),
+                             ([(1, "hoy"), (3, "ayer"), (4, "también ayer")], 1))
 
     def test_madrugada_es_del_dia_siguiente(self):
         ruta = self.estado / "vigilar.log"
