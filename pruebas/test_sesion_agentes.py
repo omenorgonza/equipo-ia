@@ -73,3 +73,36 @@ class Sesion(unittest.TestCase):
     def test_otro_fallo_no_caduca_la_sesion(self):
         self.assertFalse(S.caducada(CompletedProcess([], 1, "", "error de conexión")))
         self.assertFalse(S.caducada(CompletedProcess([], 0, ERROR, "")))
+
+    def test_dos_proyectos_comparten_sesion_y_aviso(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        aviso = MagicMock()
+        S.registrar(a, "claude", aviso)
+        with patch.object(C, "ESTADO", b):
+            self.invocar.return_value = (CompletedProcess([], 0, '{"veredicto":"aprobada"}', ""), {})
+            self.assertEqual(self.ronda(), "local")
+            self.assertEqual(self.invocar.call_args.args[1], "local")
+            S.registrar(b, "claude", aviso)
+        aviso.assert_called_once()
+        self.status.assert_not_called()
+
+    def test_sesion_antigua_se_recupera_para_ambos(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        S.D._escribir(a / S.ARCHIVO, {"claude": {"comprobar": 1100, "avisado": True}})
+        self.assertTrue(S.sin_sesion(b, self.cfg, "claude", dict))
+        self.reloj.return_value = 1200
+        self.status.return_value = CompletedProcess([], 0, '{"loggedIn":true}', "")
+        self.assertFalse(S.sin_sesion(b, self.cfg, "claude", dict))
+        self.assertFalse(S.sin_sesion(a, self.cfg, "claude", dict))
+        self.status.assert_called_once()
+
+    def test_dos_proyectos_comparten_cuota_y_aviso(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        for estado in (a, b):
+            with patch.object(C, "ESTADO", estado), patch.object(C, "reloj", return_value=1000):
+                if estado == b:
+                    self.invocar.return_value = (CompletedProcess([], 0, '{"veredicto":"aprobada"}', ""), {})
+                    self.assertEqual(self.ronda(), "local")
+                    self.assertEqual(self.invocar.call_args.args[1], "local")
+                C.Procesador._pausar_revisor_por_cuota(self.p, 466, "claude", "")
+        self.p.gh.comentar.assert_called_once()

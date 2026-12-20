@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from iateam.laboratorio import registros
 
 AVISOS = "avisos.json"            # estado/avisos.json: avisos del equipo vigentes (los reescribe cada ciclo)
 MEMORIA = "diagnosticos.json"     # estado/diagnosticos.json: huellas de los comentarios ya publicados
@@ -1180,7 +1181,7 @@ CUOTAS = "cuotas.json"   # estado/cuotas.json: {motor: {servicio, papel, desde, 
 #                                                         avisado_sin_cuota, avisado_disponible}}
 ESPERAS_SIN_HORA = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a partir de ahí siempre 4 h
 SERVICIOS = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
-_CERROJO_CUOTAS = threading.Lock()
+
 
 
 def servicio_de(agente: str, cfg: dict | None = None) -> str:
@@ -1210,8 +1211,8 @@ def espera_sin_hora(n_intento: int) -> int:
 
 
 def leer_cuotas(estado: Path) -> dict:
-    """Contenido de estado/cuotas.json (solo las entradas con forma de registro de cuota)."""
-    return {k: v for k, v in _leer(Path(estado) / CUOTAS).items() if isinstance(k, str) and isinstance(v, dict)}
+    with registros(estado, CUOTAS) as (_, cuotas):
+        return cuotas
 
 
 def registrar_sin_cuota(estado: Path, motor: str, servicio: str, papel: str, texto: str, ahora: float) -> dict:
@@ -1219,8 +1220,7 @@ def registrar_sin_cuota(estado: Path, motor: str, servicio: str, papel: str, tex
     si no, el reintento sigue las esperas crecientes (30 min, 1 h, 2 h, 4 h…). Si el motor ya estaba sin cuota
     conserva `desde` y suma un intento. Devuelve la entrada guardada."""
     renueva = renovacion_cuota(texto, ahora)
-    with _CERROJO_CUOTAS:
-        cuotas = leer_cuotas(estado)
+    with registros(estado, CUOTAS) as (ruta, cuotas):
         previa = cuotas.get(motor) or {}
         intentos = previa.get("intentos")
         intentos = (intentos if isinstance(intentos, int) and not isinstance(intentos, bool) and intentos > 0
@@ -1235,7 +1235,7 @@ def registrar_sin_cuota(estado: Path, motor: str, servicio: str, papel: str, tex
                    "avisado_sin_cuota": bool(previa.get("avisado_sin_cuota")) and previa.get("renueva") == renueva,
                    "avisado_disponible": False}
         cuotas[motor] = entrada
-        _escribir(Path(estado) / CUOTAS, cuotas)
+        _escribir(ruta, cuotas)
     return dict(entrada)
 
 
@@ -1252,21 +1252,19 @@ def marcar_avisado(estado: Path, motor: str, campo: str = "avisado_sin_cuota") -
     """Recuerda que ya se avisó (`avisado_sin_cuota` o `avisado_disponible`) para no repetirlo en cada ciclo."""
     if campo not in ("avisado_sin_cuota", "avisado_disponible"):
         raise ValueError(campo)
-    with _CERROJO_CUOTAS:
-        cuotas = leer_cuotas(estado)
+    with registros(estado, CUOTAS) as (ruta, cuotas):
         if motor in cuotas:
             cuotas[motor][campo] = True
-            _escribir(Path(estado) / CUOTAS, cuotas)
+            _escribir(ruta, cuotas)
 
 
 def marcar_disponible(estado: Path, motor: str) -> dict | None:
     """El motor vuelve a tener cuota: se quita de estado/cuotas.json. Devuelve la entrada que tenía (None si no
     estaba), por si hay que avisar de que vuelve a estar disponible."""
-    with _CERROJO_CUOTAS:
-        cuotas = leer_cuotas(estado)
+    with registros(estado, CUOTAS) as (ruta, cuotas):
         previa = cuotas.pop(motor, None)
         if previa is not None:
-            _escribir(Path(estado) / CUOTAS, cuotas)
+            _escribir(ruta, cuotas)
     return previa
 
 

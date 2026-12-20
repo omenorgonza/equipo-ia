@@ -2984,7 +2984,6 @@ def sin_sesion(cfg, motor):
 CUOTAS = D if all(hasattr(D, f) for f in ("servicio_de", "leer_cuotas", "registrar_sin_cuota", "motor_sin_cuota",
                                          "marcar_avisado", "marcar_disponible", "texto_aviso_cuota")) \
     else cuotas._respaldo_cuotas()
-_CERROJO_AVISO_CUOTA = threading.Lock()  # un solo aviso por pausa aunque dos tareas del motor fallen a la vez
 
 
 def texto_de_agente(cfg: dict, nombre: str, r: subprocess.CompletedProcess) -> str:
@@ -4177,7 +4176,7 @@ class Procesador:
         """Pausa el motor del autor, deja la tarea en To Do y avisa una sola vez por pausa."""
         motor = s.motor
         servicio = CUOTAS.servicio_de(motor, self.cfg)
-        with _CERROJO_AVISO_CUOTA:
+        with laboratorio.bloqueo(ESTADO, "aviso-cuota"):
             previa = CUOTAS.leer_cuotas(ESTADO).get(motor)
             e = CUOTAS.registrar_sin_cuota(ESTADO, motor, servicio, "autor", s.texto, reloj())
             ya_avisado = bool(previa and previa.get("avisado_sin_cuota"))
@@ -4190,7 +4189,7 @@ class Procesador:
         if not ya_avisado:
             cuando = ("cuando se renueve la cuota" if e["hora_conocida"]
                       else "a la hora del reintento; si sigue sin cuota, la espera crece (30 min, 1 h, 2 h, 4 h)")
-            with _CERROJO_AVISO_CUOTA:  # dos tareas del motor sin cuota a la vez: solo avisa la primera
+            with laboratorio.bloqueo(ESTADO, "aviso-cuota"):  # dos tareas del motor sin cuota a la vez: solo avisa la primera
                 if not (CUOTAS.leer_cuotas(ESTADO).get(motor) or {}).get("avisado_sin_cuota"):
                     try:
                         self.gh.comentar(numero, f"**⏸ {aviso}**\n\n`{motor}` se ha quedado sin cuota haciendo esta "
@@ -4208,7 +4207,7 @@ class Procesador:
 
     def _pausar_revisor_por_cuota(self, numero: int, motor: str, texto: str) -> None:
         servicio = CUOTAS.servicio_de(motor, self.cfg)
-        with _CERROJO_AVISO_CUOTA:
+        with laboratorio.bloqueo(ESTADO, "aviso-cuota"):
             previa = CUOTAS.leer_cuotas(ESTADO).get(motor) or {}
             e = CUOTAS.registrar_sin_cuota(ESTADO, motor, servicio, "revisor", texto, reloj())
             if previa.get("avisado_sin_cuota"):
@@ -4261,7 +4260,7 @@ class Procesador:
 
     def _motor_disponible(self, numero: int, motor: str) -> None:
         """Retira la pausa del motor tras un trabajo exitoso y avisa una vez de su disponibilidad."""
-        with _CERROJO_AVISO_CUOTA:
+        with laboratorio.bloqueo(ESTADO, "aviso-cuota"):
             previa = CUOTAS.marcar_disponible(ESTADO, motor) if motor in CUOTAS.leer_cuotas(ESTADO) else None
         if not previa:
             return
