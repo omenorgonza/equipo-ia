@@ -125,3 +125,18 @@ class Turnos(unittest.TestCase):
             self.assertEqual(sum(c.args[2] == "merge" for c in llamadas.call_args_list), 1)
             C._traer_si_toca.assert_called_once()
             C.comprobacion_humo.assert_called_once()
+
+    def test_otra_version_remota_tras_actualizacion_del_companero(self):
+        import coordinador as C
+        from unittest.mock import Mock
+
+        cfg = {"actualizacion": {"modo": "automatica"}, "git_bin": ["git"]}
+        nov = dict(head="r1", remoto="r2", nuevo=True, sin_cargar=True, arranque="base")
+        res = dict(ok=True, estado="hecha", texto="actualizado")
+        with patch.multiple(C, LAB=self.estado, CODIGO_ARRANQUE="base", novedades_lab=Mock(return_value=nov),
+                            tareas_en_curso_lab=Mock(return_value=[]), doing_tablero=Mock(return_value=[]),
+                            actualizar_lab=Mock(return_value=res), registrar_actualizacion=Mock(), log=Mock(),
+                            _actualizacion={}, PAUSA_ACTUALIZACION=""), patch.object(C.D, "sha_codigo", return_value="r1"):
+            C._guardar_estado_actualizacion(reiniciar_a="r1")
+            self.assertEqual(C.revisar_actualizacion(cfg), "reiniciar")
+            C.actualizar_lab.assert_called_once()
