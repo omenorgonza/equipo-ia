@@ -309,6 +309,7 @@
   <section id="motores-box" hidden>
     <h2>Motores · quién trabaja ahora</h2>
     <div class="motores">
+      <div id="compartidos"></div>
       <div class="diagrama" id="motores"><div class="vacio">Cargando…</div></div>
       <p class="activas" id="motores-activas"></p>
       <p class="leyenda">Rojo: trabajando ahora · ámbar: esperando turno de su proveedor · gris: inactivo. La flecha
@@ -1090,10 +1091,21 @@ function resumenMotores(m) {
   if (partes.length) return "Ahora: " + partes.join(" · ");
   return tareas.length ? "Tareas en curso, sin ningún modelo trabajando ahora mismo." : "Sin tareas en curso: todos inactivos.";
 }
+function htmlCompartidos(proyectos, filas) {
+  const referencias = lista => lista.map(t => esc(t.proyecto) + "#" + esc(t.numero)).join(", ");
+  return `<strong>Proyectos activos</strong> ${proyectos.map(p => esc(p)).join(", ") || "Ninguno"}` +
+    filas.map(f => {
+      const estado = [f.ocupantes.length ? "En uso por " + referencias(f.ocupantes) : "Sin ocupante",
+        f.esperan.length && "En espera " + referencias(f.esperan),
+        f.sin_cuota && "<b>Sin cuota</b>", f.sin_sesion && "<b>Sin sesión</b>"];
+      return `<p class="activas"><strong>${esc(f.motor)}</strong> · ${estado.filter(Boolean).join(" · ")}</p>`;
+    }).join("");
+}
 function pintarMotores(m) {
   const caja = document.getElementById("motores");
   const por = Object.fromEntries((m.agentes || []).map(a => [a.id || a.nombre, a]));
   const coord = m.coordinador || {estado: "inactivo", tareas: [], proyectos: []};
+  document.getElementById("compartidos").innerHTML = htmlCompartidos(coord.proyectos || [], m.compartidos || []);
   const ci = m.ci || {estado: "inactivo", tareas: []};
   const autores = (m.autores || []).filter(n => por[n]), revisores = (m.revisores || []).filter(n => por[n]);
   caja.innerHTML = `<svg class="flechas" aria-hidden="true"></svg>

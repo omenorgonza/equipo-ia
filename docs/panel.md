@@ -187,6 +187,8 @@ La casilla «Ver cuándo piensa» oculta o muestra los momentos en que piensa. S
 
 ## Vista Motores
 
+En la parte superior se ven los proyectos con coordinador activo y una fila por motor. Las ranuras bloqueadas en `estado/turnos/` indican quién lo ocupa. El progreso de cada proyecto indica quién espera. Los avisos **Sin cuota** y **Sin sesión** reflejan las pausas registradas en `estado/cuotas.json` y `estado/sesiones-agentes.json`. La ausencia de avisos no confirma el acceso al proveedor.
+
 El botón **Motores** de la cabecera abre el diagrama del equipo, de izquierda a derecha como el
 [flujo de la arquitectura](arquitectura.md#flujo-backlog--pro): **Coordinador → Autores → Revisores → CI**.
 
