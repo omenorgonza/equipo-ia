@@ -150,6 +150,7 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
     otras = [a for a in anteriores if a["tipo"] != "integrar"]
     indice = {clave(it): it for it in items}
     motivos = rec.get("motivos", {}).copy()
+    conflictos = {clave(e) for e in orden if e["conflicto"]}
     integraciones = []
     for entrada in orden:
         if entrada["conflicto"] or motivos.get(clave(entrada)) == "tope":
@@ -171,12 +172,15 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
                 pr = (prs or {}).get((repo, n))
                 referencias.append(f"{nombre} (PR #{pr['pr']})" if pr else nombre)
             actual = (prs or {}).get(k, {})
-            if actual.get("conflicto") or actual.get("ci") == "rojo":
-                tarjetas[k] = "⏸ resolver conflictos" if actual.get("conflicto") else "⏸ corregir la CI en rojo"
+            conflicto = k in conflictos or actual.get("conflicto")
+            if conflicto or actual.get("ci") == "rojo":
+                tarjetas[k] = "⏸ resolver conflictos" if conflicto else "⏸ corregir la CI en rojo"
                 motivos[k] = "fallo_real"
             elif actual.get("borrador") or actual.get("ci") == "pendiente":
                 tarjetas[k] = "⏳ PR en borrador" if actual.get("borrador") else "⏳ CI pendiente"
                 motivos[k] = "ci_pendiente"
+            elif motivos.get(k) == "tope":
+                tarjetas[k] = "⏸ tope diario de integraciones alcanzado, espera a mañana"
             elif referencias:
                 detalle = T.resumir_detalles(referencias, ", ")
                 tarjetas[k] = f"⏸ espera dependencia {detalle} antes de integrar"
