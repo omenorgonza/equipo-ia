@@ -151,16 +151,20 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
     indice = {clave(it): it for it in items}
     motivos = rec.get("motivos", {}).copy()
     conflictos = {clave(e) for e in orden if e["conflicto"]}
+    numeros_pr = {clave(e): e.get("pr") for e in orden}
     integraciones = []
     for entrada in orden:
-        if entrada["conflicto"] or motivos.get(clave(entrada)) == "tope":
+        k = clave(entrada)
+        actual = (prs or {}).get(k, {})
+        if (k in conflictos or motivos.get(k) == "tope" or actual.get("conflicto")
+                or actual.get("borrador") or actual.get("ci") in ("rojo", "pendiente")):
             continue
-        it = indice[clave(entrada)]
+        it = indice[k]
         texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {T.titulo(it)})"
         if entrada.get("nota"):
             texto += " · " + T.resumir_detalles(entrada["nota"].split(" · "))
-        integraciones.append({"tipo": "integrar", "numero": it["numero"], "repo": it["repo"], "texto": texto,
-                              "comando": None, "url": entrada["url"] or it["url"]})
+        integraciones.append({"tipo": "integrar", "pr": entrada["pr"], "numero": it["numero"], "repo": it["repo"],
+                              "texto": texto, "comando": None, "url": entrada["url"] or it["url"]})
     acciones = integraciones + otras
     tarjetas = (rec.get("tarjetas") or {}).copy()
     for a in anteriores:
@@ -172,12 +176,15 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
                 pr = (prs or {}).get((repo, n))
                 referencias.append(f"{nombre} (PR #{pr['pr']})" if pr else nombre)
             actual = (prs or {}).get(k, {})
+            numero_pr = actual.get("pr") or numeros_pr.get(k) or a.get("pr")
+            pr = f"PR #{numero_pr}" if numero_pr else "PR"
             conflicto = k in conflictos or actual.get("conflicto")
             if conflicto or actual.get("ci") == "rojo":
-                tarjetas[k] = "⏸ resolver conflictos" if conflicto else "⏸ corregir la CI en rojo"
+                tarea = "resolver conflictos" if conflicto else "corregir la CI en rojo"
+                tarjetas[k] = f"⏸ {tarea} en la {pr}: reanudar {k[1]} --desde agente"
                 motivos[k] = "fallo_real"
             elif actual.get("borrador") or actual.get("ci") == "pendiente":
-                tarjetas[k] = "⏳ PR en borrador" if actual.get("borrador") else "⏳ CI pendiente"
+                tarjetas[k] = f"⏳ {pr} en borrador" if actual.get("borrador") else f"⏳ CI pendiente en la {pr}"
                 motivos[k] = "ci_pendiente"
             elif motivos.get(k) == "tope":
                 tarjetas[k] = "⏸ tope diario de integraciones alcanzado, espera a mañana"

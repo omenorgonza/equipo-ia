@@ -510,20 +510,19 @@ def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
 
 
-def titulo(it):
+def titulo(it: dict) -> str:
+    """Recorta el título de la tarjeta a un máximo de 60 caracteres."""
     t = it.get("titulo") or ""
     return t if len(t) <= 60 else t[:59] + "…"
 
 
 def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True,
                prs_ok: bool = True, repos_sin_prs: set[str] | None = None, topes=(), pendientes=None) -> dict:
-    """Siguiente paso para Óscar (integrar, arreglar, reanudar, pasar a To Do) y distintivo 🟢/🟡 de la cola.
-    Sin PR legibles (`prs_ok` falso o repo en `repos_sin_prs`) nada se anuncia 🟢."""
+    """Recomienda el siguiente paso y marca la cola 🟢/🟡. Sin PR legibles nunca anuncia 🟢."""
     sin_prs = {r.lower() for r in repos_sin_prs or ()}
     por_clave = {_clave(it): it for it in items}
     datos = {_clave(it): datos_cuerpo(it.get("cuerpo") or "") for it in items}
     orden = lambda it: (rango_prioridad(it.get("prioridad")), it.get("creada") or "", it["numero"])  # noqa: E731
-    # Madres divididas en subtareas (#68): no se recomiendan ni ocupan archivos; su campo dice cuánto llevan.
     madres = {_clave(it): it for it in items if it["abierta"] and datos[_clave(it)]["subtareas"]}
     activas = sorted((it for it in items if it["abierta"] and it["estado"] in (PLANNING, TODO, DOING, REVIEW)
                       and _clave(it) not in madres), key=orden)
@@ -534,8 +533,8 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         return next((e.split(":", 1)[1] for e in it["etiquetas"] if e.startswith("agent:")), None) \
             or datos[_clave(it)]["agente"] or None
 
-    def accion(it, tipo, texto, comando=None):
-        acciones.append({"tipo": tipo, "numero": it["numero"], "repo": it["repo"], "texto": texto,
+    def accion(it, tipo, texto, comando=None, **extra):
+        acciones.append({**extra, "tipo": tipo, "numero": it["numero"], "repo": it["repo"], "texto": texto,
                          "comando": comando, "url": (prs.get(_clave(it)) or {}).get("url") or it.get("url")})
         textos[_clave(it)] = (len(acciones), texto)
 
@@ -607,7 +606,8 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         elif pr["ci"] != "verde" or pr["borrador"]:
             motivos[k] = "ci_pendiente"
             aviso = "⏳ espera" if pr["ci"] == "pendiente" else "🔍 revisa"
-            textos[k] = "⏳ PR en borrador" if pr["borrador"] else f"{aviso} la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
+            estado_ci = f"{aviso} la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
+            textos[k] = f"⏳ PR #{pr['pr']} en borrador" if pr["borrador"] else estado_ci
         else:
             bloquea = [(d, donde) for d, donde in deps_sin_integrar(it) if (it["repo"].lower(), d) not in a_integrar]
             if bloquea:
@@ -615,7 +615,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
             else:
                 motivos[k] = "pr_por_integrar"
                 a_integrar.add(_clave(it))
-                accion(it, "integrar", f"integrar la PR #{pr['pr']} (#{n} {titulo(it)})")
+                accion(it, "integrar", f"integrar la PR #{pr['pr']} (#{n} {titulo(it)})", pr=pr["pr"])
     for it, texto, comando in arreglos:
         accion(it, "arreglar", texto, comando)
 
