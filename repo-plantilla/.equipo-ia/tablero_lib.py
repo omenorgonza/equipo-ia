@@ -9,7 +9,8 @@ import re
 import subprocess
 import shutil
 
-from ci_lib import _comparar, _orden_check, _resultado, checks_por_repo, resumen_ci, estado_ci as _estado_ci  # noqa: F401  (resumen_ci para el ensayo 06)
+from ci_lib import _orden_check, checks_por_repo as checks_por_repo, estado_ci as _estado_ci
+from ci_lib import resumen_ci as resumen_ci  # Compatibilidad con el ensayo 06.
 
 _CAMPOS_CI = "name context conclusion state status detailsUrl targetUrl startedAt createdAt headSha sha".split()
 _terminadas: dict[str, dict] = {}
@@ -440,7 +441,6 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
     if r.returncode != 0:
         raise ErrorTablero(f"gh pr list {repo} falló: {(r.stderr or r.stdout).strip()[:300]}")
     salida, runs, terminadas, anteriores = {}, {}, {}, _terminadas.get(repo.lower(), {})
-
     def consultar(*args):
         try:
             resp = _gh(gh_bin or ["gh"], *args, env=env)
@@ -479,12 +479,12 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
             return None
         valor = run.get("head_sha", c.get("headSha") or c.get("sha"))
         if not valor and (run.get("sin_acceso") or not p.get("headRefOid")):
-            return confirmar(p["number"])
+            return confirmar(p["number"]) if p.get("headRefOid") else sha
         return valor if isinstance(valor, str) and ("head_sha" not in run or isinstance(run.get("status"), str)) else None
 
+    cierres = re.compile(r"\b(?:closes|fixes|resolves)\s+#(\d+)", re.I)
     for p in json.loads(r.stdout or "[]"):
-        nums = re.findall(r"issue-(\d+)$", p.get("headRefName") or "") or re.findall(
-            r"(?i)(?:closes|fixes|resolves)\s+#(\d+)", p.get("body") or "")
+        nums = re.findall(r"issue-(\d+)$", p.get("headRefName") or "") or cierres.findall(p.get("body") or "")
         if not nums:
             continue
         sha, rollup = p.get("headRefOid"), p.get("statusCheckRollup")
