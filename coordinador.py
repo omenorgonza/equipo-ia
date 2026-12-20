@@ -4169,14 +4169,16 @@ class Procesador:
 
     def _reanudar_solo(self, con, numero: int, **campos) -> None:
         """Como `reanudar N`, desde el propio coordinador tras un arreglo automático."""
-        actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
+        f = obtener(con, self.repo, numero)
+        if not f or f["estado"] != "bloqueada":
+            raise ValueError("La tarea ya no está bloqueada.")
         self.cola.desbloquear(numero)
+        actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
+        _registrar_reanudacion(numero, campos.get("paso", f["paso"]), automatico=True)
 
     # ---- #176: el autor sin cuota pausa solo su motor; la tarea espera en To Do y se reintenta sola a su hora
     def _pausar_por_cuota(self, con, numero: int, s: SinCuota) -> None:
-        """Anota el motor en estado/cuotas.json (papel autor), deja la tarea en To Do sin Bloqueo con el motivo y
-        publica el aviso «Sin cuota» una sola vez por pausa: si el motor ya estaba en pausa (reintento que vuelve a
-        fallar), solo se alarga la espera."""
+        """Pausa el motor del autor, deja la tarea en To Do y avisa una sola vez por pausa."""
         motor = s.motor
         servicio = CUOTAS.servicio_de(motor, self.cfg)
         with _CERROJO_AVISO_CUOTA:
@@ -4226,8 +4228,7 @@ class Procesador:
 
     def _guardar_pausa_cuota(self, con, numero: int, motor: str, aviso: str, e: dict, s: SinCuota,
                              avisada: bool) -> None:
-        """La tarea vuelve a To Do sin Bloqueo, con el motivo en el registro y en el log. `avisada`: el aviso «Sin
-        cuota» de esta pausa está publicado en esta tarea (si no, `motivo_sin_cuota` le pone el suyo)."""
+        """Devuelve la tarea a To Do y guarda si ya recibió el aviso de cuota de esta pausa."""
         t = self._tiempos(con, numero)
         t["sin_cuota"] = {"motor": motor, "aviso": aviso, "renueva": e["renueva"], "desde": e["desde"],
                           "avisada": avisada}
@@ -4241,8 +4242,7 @@ class Procesador:
         self.cola.desbloquear(numero)
 
     def motivo_sin_cuota(self, numero: int, motor: str, f) -> None:
-        """Motivo visible de una tarea que espera en To Do porque su motor no tiene cuota: un comentario por pausa
-        (solo la tarea donde se publicó el aviso «Sin cuota» de esta pausa se queda sin él)."""
+        """Comenta el motivo de la espera una vez por pausa, salvo si la tarea ya recibió el aviso de cuota."""
         e = CUOTAS.leer_cuotas(ESTADO).get(motor) or {}
         propia = json.loads((f["tiempos"] if f else None) or "{}").get("sin_cuota") or {}
         if propia.get("avisada") and propia.get("motor") == motor and propia.get("desde") == e.get("desde"):
@@ -4264,8 +4264,7 @@ class Procesador:
             log(f"#{numero}: no pude comentar la espera por cuota ({_corto(str(ex), 160)})")
 
     def _motor_disponible(self, numero: int, motor: str) -> None:
-        """El motor ha trabajado sin quejarse de la cuota: sale de estado/cuotas.json y, si estaba en pausa, se avisa
-        una vez de que vuelve a estar disponible."""
+        """Retira la pausa del motor tras un trabajo exitoso y avisa una vez de su disponibilidad."""
         with _CERROJO_AVISO_CUOTA:
             previa = CUOTAS.marcar_disponible(ESTADO, motor) if motor in CUOTAS.leer_cuotas(ESTADO) else None
         if not previa:
@@ -4281,9 +4280,8 @@ class Procesador:
 
     # ---- #59: elegir la solución desde el móvil, respondiendo al aviso en la issue
     def ordenes_movil(self, con, resumen: dict) -> None:
-        """Tareas en pausa: `/opcion N` o `/agente X` del dueño en un comentario posterior al último aviso «Tarea en
-        pausa» se aplica y se contesta en la issue. Cada comentario se atiende una sola vez (estado/movil.json, anotado
-        antes de actuar). Los de otros usuarios se ignoran. Un fallo con una tarea nunca para el ciclo."""
+        """Aplica y responde las órdenes del dueño posteriores al aviso de pausa.
+        Registra cada comentario antes de actuar para evitar repeticiones y aísla los fallos por tarea."""
         dueno = D.dueno(self.cfg).lower()
         if not dueno:
             return
@@ -4304,9 +4302,8 @@ class Procesador:
                 log(f"#{n}: no pude leer las órdenes de la issue ({_corto(str(e), 200)}); lo intento en el ciclo siguiente")
 
     def _issues_con_comentarios_nuevos(self, bloqueadas: set[int]) -> set[int]:
-        """Issues en pausa con comentarios creados o editados desde la consulta anterior (cursor en estado/movil.json:
-        la fecha más reciente vista, con la fecha de GitHub, y los ids vistos en esa fecha). La primera vez, todas.
-        Las que quedan por leer (fallo al leerlas) se guardan y se vuelven a mirar en el ciclo siguiente."""
+        """Consulta todas las pausas al inicio y luego solo las que tienen comentarios nuevos o editados.
+        El cursor guarda la fecha de GitHub y los ids vistos. Las lecturas fallidas se reintentan."""
         cur = D.cursor_movil(ESTADO, self.repo)
         desde, vistos = cur.get("desde"), set(cur.get("vistos") or [])
         revisar = set(cur.get("por_revisar") or [])
@@ -4332,10 +4329,8 @@ class Procesador:
         return revisar
 
     def _marcar_corte(self, numero: int, aviso: str | None = None) -> None:
-        """Al pausar: guarda el id del aviso recién publicado (el último comentario con ese cuerpo exacto) o, si no
-        se publicó, el del último comentario de la issue. Solo las órdenes con un id mayor responden a esta pausa: así
-        no se pierde una respuesta rapidísima escrita entre el aviso y esta lectura. Si no se puede leer, queda la
-        hora de la pausa como reserva."""
+        """Usa el id del aviso como corte para conservar incluso las respuestas inmediatas.
+        Sin aviso usa el último comentario y, si falla la lectura, la hora de la pausa."""
         try:
             coms = [c for c in self.gh.comentarios(numero) if str(c["id"]).isdigit()]
             propio = [int(c["id"]) for c in coms if aviso is not None and c["cuerpo"].strip() == aviso.strip()]
@@ -4345,8 +4340,7 @@ class Procesador:
 
     @staticmethod
     def _de_esta_pausa(c: dict, pausa: dict) -> bool:
-        """¿El comentario se escribió después de que la tarea se pausara? Por id si consta el corte (exacto, no
-        depende del texto ni de que el aviso siga ahí); si no, por la fecha de creación frente a la hora de la pausa."""
+        """Comprueba si la respuesta es posterior a la pausa por id o, en su defecto, por fecha."""
         if pausa.get("corte") is not None:
             return str(c["id"]).isdigit() and int(c["id"]) > int(pausa["corte"])
         return bool(c.get("fecha")) and c["fecha"] > pausa["desde"]
@@ -4439,9 +4433,8 @@ class Procesador:
             except Exception as e:  # noqa: BLE001 — p. ej. CambioAgenteNoPermitido: la tarjeta no está en To Do
                 return (f"{cab}\n\n❌ No he podido cambiar el agente a `{nombre}`: {publicable(_corto(str(e), 300))}", False)
             try:
-                paso = reanudar_tarea(con, self.repo, n)
-                if self.cola.nombre == "tablero":
-                    self.cola.desbloquear(n)
+                desbloquear = self.cola.desbloquear if self.cola.nombre == "tablero" else None
+                paso = reanudar_tarea(con, self.repo, n, desbloquear=desbloquear)
             except Exception as e:  # noqa: BLE001
                 return (f"{cab}\n\nAgente cambiado a `{nombre}`, pero no he podido reanudar la tarea: "
                         f"{publicable(_corto(str(e), 300))}. Reanúdala desde el panel o con `reanudar {n}`.", False)
@@ -4477,8 +4470,7 @@ class Procesador:
                 f"{paso or 'ninguno'}) y el equipo la recoge en esta misma vuelta.", True)
 
     def _cambiar_agente(self, n: int, nombre: str) -> str:
-        """Pasa la tarea al agente `nombre` (etiqueta, campo «### Agente» y, con tablero, su campo Agente). Devuelve
-        el agente anterior. Se llama dentro del ciclo, que ya tiene el cerrojo de agentes en modo tablero."""
+        """Cambia el agente y devuelve el anterior. En modo tablero el ciclo ya tiene el cerrojo de agentes."""
         agentes = self.cfg["agentes"]
         etiqueta_de = {a: c["etiqueta"] for a, c in agentes.items() if isinstance(c, dict) and c.get("etiqueta")}
         if self.cola.nombre == "tablero":
@@ -4569,8 +4561,8 @@ class Procesador:
                                 continue
                             propio.unlink(missing_ok=True)
                             hecho = f"Había un `index.lock` viejo (`{ruta}`) que ningún git usaba: lo he retirado"
-                    log(f"#{n}: {hecho}; reanudo la tarea")
                     self._reanudar_solo(con, n)
+                    log(f"#{n}: {hecho}; reanudo la tarea")
                     self._avisar_arreglo(n, "index-lock", hecho + " y la tarea se ha reanudado.")
                     resumen.setdefault("reanudadas_solas", []).append(n)
                 elif caso == "conflictos" and t.get("conflicto") and f["pr_numero"] and f["rama"]:
@@ -7637,10 +7629,20 @@ def cmd_estado(_a) -> None:
             print(f"       causa: {f['causa']}\n       recuperación: {f['recuperacion']}")
 
 
+def _registrar_reanudacion(numero, paso, *, automatico):
+    """El panel captura stdout, así que escribimos el origen directamente en el historial."""
+    accion = "reanudada automáticamente" if automatico else "marcada como pendiente"
+    origen = "automático" if automatico else "manual"
+    try:
+        with (ESTADO / "vigilar.log").open("a", encoding="utf-8") as registro:
+            registro.write(f"[{ahora()}] #{numero} {accion} (paso completado: {paso}). Origen: {origen}\n")
+    except OSError as e:
+        log(f"#{numero}: no pude guardar el origen de la reanudación ({e})")
+
+
 def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False,
                    *, automatico: bool = False, desbloquear=None) -> str:
-    """Reanuda desde la CLI o /opcion N (#59) y devuelve el último paso completado.
-    Lanza ValueError si falta la tarea, sigue activa, el paso es inválido o no procede aceptar la revisión."""
+    """Devuelve el último paso completado o lanza ValueError si la reanudación no procede."""
     f = obtener(con, repo, numero)
     if not f:
         raise ValueError(f"La issue #{numero} no está en el registro. Ponle la etiqueta ready para que se recoja.")
@@ -7673,18 +7675,23 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
     actualizar(con, repo, numero, **campos)
     if desbloquear and not automatico:
         desbloquear(numero)
-    return campos.get("paso", f["paso"])
+    paso = campos.get("paso", f["paso"])
+    if f["estado"] != "pendiente":
+        _registrar_reanudacion(numero, paso, automatico=automatico)
+    return paso
 
 
 def cmd_reanudar(a) -> None:
     cfg = cargar_config()
     con = db()
     try:
-        paso = reanudar_tarea(con, cfg["repo"], a.issue, a.desde, getattr(a, "aceptar_revision", False))
+        tablero = cfg["fuente_cola"] == "tablero"
+        desbloquear = (lambda n: ColaTablero(cfg, GH(cfg)).desbloquear(n)) if tablero else None
+        paso = reanudar_tarea(con, cfg["repo"], a.issue, a.desde, getattr(a, "aceptar_revision", False),
+                             desbloquear=desbloquear)
     except ValueError as e:
         sys.exit(str(e))
-    if cfg["fuente_cola"] == "tablero":
-        ColaTablero(cfg, GH(cfg)).desbloquear(a.issue)
+    if tablero:
         print(f"#{a.issue}: bloqueo retirado y tarjeta en To Do.")
     print(f"#{a.issue} marcada como pendiente (paso completado: {paso}). "
           "Ejecuta `una-vez` o deja `vigilar` en marcha.")
