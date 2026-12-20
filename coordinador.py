@@ -55,7 +55,7 @@ from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_halla
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import sesion_agentes as S, cuotas  # noqa: E402
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
-from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
+from iateam.motor_local import consejo_contexto, ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV, ensayo_local, flecos as FLECOS  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
 # El panel importa el coordinador mediante equipo y comparte esta plantilla.
@@ -2300,16 +2300,6 @@ def contexto_modelo(cfg: dict, modelo: str) -> int | None:
         return None
     m = re.search(r"num_ctx\s+(\d+)", info.get("parameters") or "")
     return int(m.group(1)) if m else None
-
-
-def consejo_contexto(modelo: str, minimo: int, agente: str = "local") -> str:
-    base = modelo.split(":")[0]
-    opcion = "" if agente == "local" else f"--agente {agente} "
-    return (f"  ⚠ {modelo} no fija un contexto ≥ {minimo} tokens: OpenCode no cabrá y el agente se atascará.\n"
-            f"    En PowerShell de Windows crea una variante y usa esa:\n"
-            f"      \"FROM {modelo}`nPARAMETER num_ctx 32768\" | Set-Content -Encoding ascii \"$env:TEMP\\Modelfile-ctx\"\n"
-            f"      ollama create {base}-32k -f \"$env:TEMP\\Modelfile-ctx\"\n"
-            f"    y después: python3 coordinador.py configurar-local {opcion}--modelo {base}-32k:latest")
 
 
 # ---- tareas que caben en la cabeza de un agente (#187)
@@ -7800,22 +7790,6 @@ def main() -> None:
         global CODIGO_ARRANQUE
         CODIGO_ARRANQUE = D.sha_codigo(LAB)  # el código que este proceso ha cargado (aviso de código sin cargar)
     a.f(a)
-
-
-__test__ = {"motor_local": """
->>> from unittest.mock import Mock, patch
->>> p = Mock(cfg={"escalar_fallos": True})
->>> fallo = ML.NoDisponible("sin RAM")
->>> fallo.autor = True
->>> p._procesar.side_effect = [fallo, "hecha"]
->>> t = {"fallos_cuenta": {"local": 1}}
->>> p._tiempos.return_value = t
->>> with patch(__name__ + ".obtener", return_value={"agente": "local"}), patch(__name__ + ".actualizar"):
-...     Procesador._procesar_reintentando(p, None, {"number": 402}, [])
-'hecha'
->>> t["fallos_cuenta"], p._escalar_por_fallos.call_args.args[-1]
-({'local': 1}, 0)
-"""}
 
 
 if __name__ == "__main__":

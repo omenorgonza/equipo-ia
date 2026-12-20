@@ -70,6 +70,16 @@ def entorno_modelo(env, agente, modelo):
     return env
 
 
+def consejo_contexto(modelo: str, minimo: int, agente: str = "local") -> str:
+    base = modelo.split(":")[0]
+    opcion = "" if agente == "local" else f"--agente {agente} "
+    return (f"  ⚠ {modelo} no fija un contexto ≥ {minimo} tokens: OpenCode no cabrá y el agente se atascará.\n"
+            f"    En PowerShell de Windows crea una variante y usa esa:\n"
+            f"      \"FROM {modelo}`nPARAMETER num_ctx 32768\" | Set-Content -Encoding ascii \"$env:TEMP\\Modelfile-ctx\"\n"
+            f"      ollama create {base}-32k -f \"$env:TEMP\\Modelfile-ctx\"\n"
+            f"    y después: python3 coordinador.py configurar-local {opcion}--modelo {base}-32k:latest")
+
+
 def powershell(comando):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", comando]
 
@@ -295,4 +305,18 @@ True
 False
 >>> falla("inicio\nAPIError: CUDA out of memory\nfin")
 True
+""", "motor_local": """
+>>> from unittest.mock import Mock, patch
+>>> import coordinador as C
+>>> p = Mock(cfg={"escalar_fallos": True})
+>>> fallo = NoDisponible("sin RAM")
+>>> fallo.autor = True
+>>> p._procesar.side_effect = [fallo, "hecha"]
+>>> t = {"fallos_cuenta": {"local": 1}}
+>>> p._tiempos.return_value = t
+>>> with patch.object(C, "obtener", return_value={"agente": "local"}), patch.object(C, "actualizar"):
+...     C.Procesador._procesar_reintentando(p, None, {"number": 402}, [])
+'hecha'
+>>> t["fallos_cuenta"], p._escalar_por_fallos.call_args.args[-1]
+({'local': 1}, 0)
 """}
