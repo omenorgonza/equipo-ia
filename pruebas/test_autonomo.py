@@ -25,6 +25,17 @@ AGENTES = {"local": {"etiqueta": "agent:local"}, "claude": {"etiqueta": "agent:c
 ACTIVO = {"activo": True, "max_a_la_vez": 1}
 
 
+class EntornoEnsayo(unittest.TestCase):
+    def test_montaje_no_hereda_proyecto_del_coordinador(self):
+        import coordinador as C
+
+        with patch.dict(os.environ, EQUIPO_IA_PROYECTO="equipo-ia"):
+            env = C.ensayo_local.entorno_limpio()
+            self.assertNotIn("EQUIPO_IA_PROYECTO", env)
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(os.environ["EQUIPO_IA_PROYECTO"], "equipo-ia")
+
+
 class OpcionPausa(unittest.TestCase):
     def test_solo_aplica_la_recomendada_si_puede_completarla(self):
         diag = {"intento": {"firma": "abc"}, "opciones": [
@@ -75,6 +86,18 @@ class FrenoReanudar(unittest.TestCase):
         self.assertIsNone(A.opcion_pausa(diag_reanudar(), veces=A.MAX_REANUDAR))
         self.assertEqual(self.reanudar(diag_reanudar(firma="G")), 1)  # otra firma u otra tarea cuentan aparte
         self.assertEqual(self.reanudar(diag_reanudar(), numero=8), 1)
+
+    def test_cuarta_vuelta_con_errores_distintos(self):
+        with patch.object(A.time, "time", return_value=1000) as reloj:
+            for i in range(5):
+                reloj.return_value += 95
+                diag = dict(diag_reanudar(firma=str(i)), causa=f"error {i}")
+                self.assertEqual(self.reanudar(diag), 1 if i < 3 else None)
+            self.assertEqual(len(self.avisos), 1)
+            self.assertIn("30 minutos", self.avisos[0])
+            self.assertEqual(self.reanudar(diag, numero=8), 1)
+            reloj.return_value = 1095 + 1800
+            self.assertEqual(self.reanudar(diag), 1)
 
     def test_el_freno_caduca_y_sin_guardar_no_reanuda(self):
         for _ in range(3):

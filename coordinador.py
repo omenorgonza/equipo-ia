@@ -53,6 +53,7 @@ from iateam.sistema import (  # noqa: E402,F401
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
+from iateam import sesion_agentes as S, cuotas  # noqa: E402
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
 from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV, ensayo_local, flecos as FLECOS  # noqa: E402
@@ -2821,14 +2822,10 @@ class VigiaFuera:
 def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prompt: Path,
                    al_linea=None, solo_lectura: bool = False,
                    cocina: tuple[int, str] | None = None) -> tuple[subprocess.CompletedProcess, dict]:
-    """Lanza el agente sin shell. El prompt va por stdin (claude) o por archivo (opencode).
-    La salida se entrega línea a línea a `al_linea` mientras se ejecuta (log en directo).
-    `solo_lectura`: modo revisor, sin herramientas de edición ni permisos automáticos.
-    `cocina=(issue, papel)`: cada acción del agente va también a issue-N.eventos.jsonl («Cocina abierta»).
-    Con estándares en el proyecto, el agente los ve como skills y en AGENTS.md; al terminar se quita la sección de
-    AGENTS.md, así que el worktree queda como estaba (las fotos del revisor y del planificador no cambian).
-    Lo que el agente escriba fuera de `cwd` (en el repositorio del lab o en el que contenga su carpeta) se deshace y
-    termina en `FueraDelWorktree` (#142), aunque la ejecución fallara por otra causa: es lo más grave."""
+    """Invoca sin shell, registra la actividad de cocina=(issue, papel) y revierte cambios externos.
+    FueraDelWorktree tiene prioridad incluso si el agente falló."""
+    if sin_sesion(cfg, nombre):
+        raise Bloqueo(f"Sin sesión: {nombre}", "Ejecuta `claude auth login`.")
     instalar_estandares(cfg, cwd)
     etiqueta = f"issue-{cocina[0]}-{cocina[1]}-{nombre}" if cocina else nombre
     vigia = VigiaFuera(cfg, cwd, etiqueta)
@@ -2850,6 +2847,9 @@ def invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_promp
                 "`carpeta_worktrees` vacía (o pon una carpeta fuera de cualquier repo) y ejecuta `reanudar`.",
                 # culpa (reintento y escalado) solo del autor: un revisor o un planificador no gastan sus intentos
                 f"Diff: {diff}", r=r, evid=evid, culpa=bool(cocina) and cocina[1] == "autor")
+    if cocina and cocina[1] != "revisor" and S.caducada(r):
+        S.registrar(ESTADO, nombre, lambda t: GH(cfg).comentar(cocina[0], t), D.mencion(cfg))
+        raise Bloqueo(f"Sin sesión: {nombre}", "Ejecuta `claude auth login`.")
     return r, evid
 
 
@@ -2917,6 +2917,8 @@ def clasificar_fallo_agente(r: subprocess.CompletedProcess) -> None:
         raise Bloqueo("Tiempo máximo excedido", "Divide la tarea o sube timeout_agente_s y ejecuta `reanudar`.")
     if r.returncode == 127:
         raise Bloqueo("No se encuentra el ejecutable del agente", "Revisa PATH o agentes.*.bin en config.json.")
+    if S.caducada(r):
+        raise Bloqueo("Claude sin sesión", "Ejecuta `claude auth login`.")
     desborde = bloqueo_desborde(r)
     if desborde:
         raise desborde
@@ -2979,107 +2981,13 @@ def motor_respondio(r: subprocess.CompletedProcess) -> bool:
     return not getattr(r, "timeout", False) and r.returncode != 127
 
 
-def _respaldo_cuotas():
-    """Cuotas por motor (#158) con las mismas funciones y el mismo estado/cuotas.json que diagnosticos.py (#175). Solo
-    se usa si el diagnosticos.py cargado aún no las trae; en cuanto las trae, mandan las suyas."""
-    import types
-    esperas = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a partir de ahí siempre 4 h
-    servicios = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
-    cerrojo = threading.Lock()
-
-    def ruta(estado) -> Path:
-        return Path(estado) / "cuotas.json"
-
-    def renovacion_cuota(texto: str, ahora_: float) -> float | None:
-        for m in reversed(list(D.PATRON_EPOCH.finditer(texto or ""))):
-            ts = float(m.group(1))
-            if ahora_ < ts < ahora_ + 7 * 86400:
-                return ts + 60
-        m = D.PATRON_EN.search(texto or "")
-        if m:
-            n, u = int(m.group(1)), m.group(2).lower()
-            return ahora_ + n * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1) + 60
-        return None
-
-    def servicio_de(agente: str, cfg: dict | None = None) -> str:
-        ag = ((cfg or {}).get("agentes") or {}).get(agente)
-        ag = ag if isinstance(ag, dict) else {}
-        binario = ag.get("bin")
-        binario = binario[0] if isinstance(binario, list) and binario else binario
-        candidatos = [ag.get("proveedor")]
-        if isinstance(binario, str) and binario.strip():
-            candidatos.append(re.sub(r"\.(exe|cmd|bat)$", "", Path(binario.strip()).name.lower()))
-        if not any(isinstance(c, str) and c.strip() for c in candidatos):
-            candidatos.append(agente)
-        for c in candidatos:
-            if isinstance(c, str) and c.strip().lower() in servicios:
-                return servicios[c.strip().lower()]
-        return agente
-
-    def espera_sin_hora(n_intento: int) -> int:
-        return esperas[min(max(1, int(n_intento or 1)), len(esperas)) - 1]
-
-    def leer_cuotas(estado) -> dict:
-        return {k: v for k, v in D._leer(ruta(estado)).items() if isinstance(k, str) and isinstance(v, dict)}
-
-    def registrar_sin_cuota(estado, motor: str, servicio: str, papel: str, texto: str, ahora_: float) -> dict:
-        renueva = renovacion_cuota(texto, ahora_)
-        with cerrojo:
-            cuotas = leer_cuotas(estado)
-            previa = cuotas.get(motor) or {}
-            n = previa.get("intentos")
-            n = (n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0) + 1
-            conocida = renueva is not None
-            if not conocida:
-                renueva = ahora_ + espera_sin_hora(n)
-            desde = previa.get("desde") if isinstance(previa.get("desde"), (int, float)) else ahora_
-            entrada = {"servicio": servicio, "papel": papel, "desde": desde, "renueva": renueva,
-                       "hora_conocida": conocida, "intentos": n,
-                       "avisado_sin_cuota": bool(previa.get("avisado_sin_cuota")) and previa.get("renueva") == renueva,
-                       "avisado_disponible": False}
-            cuotas[motor] = entrada
-            D._escribir(ruta(estado), cuotas)
-        return dict(entrada)
-
-    def motor_sin_cuota(estado, motor: str, ahora_: float) -> bool:
-        renueva = (leer_cuotas(estado).get(motor) or {}).get("renueva")
-        return isinstance(renueva, (int, float)) and not isinstance(renueva, bool) and ahora_ < renueva
-
-    def marcar_avisado(estado, motor: str, campo: str = "avisado_sin_cuota") -> None:
-        if campo not in ("avisado_sin_cuota", "avisado_disponible"):
-            raise ValueError(campo)
-        with cerrojo:
-            cuotas = leer_cuotas(estado)
-            if motor in cuotas:
-                cuotas[motor][campo] = True
-                D._escribir(ruta(estado), cuotas)
-
-    def marcar_disponible(estado, motor: str) -> dict | None:
-        with cerrojo:
-            cuotas = leer_cuotas(estado)
-            previa = cuotas.pop(motor, None)
-            if previa is not None:
-                D._escribir(ruta(estado), cuotas)
-        return previa
-
-    def texto_aviso_cuota(servicio: str, papel: str, renueva: float | None, hora_conocida: bool = True) -> str:
-        partes = ["Sin cuota: " + (servicio or "servicio desconocido")] + ([papel] if papel else [])
-        if renueva is None:
-            partes.append("hora de renovación desconocida")
-        elif hora_conocida:
-            partes.append(f"se renueva a las {D.hora_local(renueva)}")
-        else:
-            partes.append(f"hora de renovación desconocida, reintento a las {D.hora_local(renueva)}")
-        return " · ".join(partes)
-
-    return types.SimpleNamespace(**{f.__name__: f for f in (
-        renovacion_cuota, servicio_de, espera_sin_hora, leer_cuotas, registrar_sin_cuota, motor_sin_cuota,
-        marcar_avisado, marcar_disponible, texto_aviso_cuota)})
+def sin_sesion(cfg, motor):
+    return S.sin_sesion(ESTADO, cfg, motor, entorno_limpio)
 
 
 CUOTAS = D if all(hasattr(D, f) for f in ("servicio_de", "leer_cuotas", "registrar_sin_cuota", "motor_sin_cuota",
                                          "marcar_avisado", "marcar_disponible", "texto_aviso_cuota")) \
-    else _respaldo_cuotas()
+    else cuotas._respaldo_cuotas()
 _CERROJO_AVISO_CUOTA = threading.Lock()  # un solo aviso por pausa aunque dos tareas del motor fallen a la vez
 
 
@@ -6163,10 +6071,12 @@ class Procesador:
         while intento < 2:
             sin_cuota = CUOTAS.motor_sin_cuota(ESTADO, revisor, reloj())
             evidencia_cuota = ""
-            turno = contextlib.nullcontext() if sin_cuota else self.turno(numero, revisor, "revisor")
+            sesion = sin_sesion(self.cfg, revisor)
+            turno = contextlib.nullcontext() if sin_cuota or sesion else self.turno(numero, revisor, "revisor")
             with turno:
                 sin_cuota = sin_cuota or CUOTAS.motor_sin_cuota(ESTADO, revisor, reloj())
-                if not sin_cuota:
+                sesion = sesion or sin_sesion(self.cfg, revisor)
+                if not (sin_cuota or sesion):
                     intento += 1
                     log(f"#{numero}: revisión {n}/{total} · revisor: {revisor} ({TIPOS_REVISION[tipo][0]})")
                     foto = self._foto(wt)
@@ -6183,6 +6093,11 @@ class Procesador:
                         motivo = "el revisor modificó archivos (cambios descartados)"
                     elif escritura:
                         motivo = f"el revisor intentó modificar archivos ({escritura})"
+                    elif S.caducada(r):
+                        S.registrar(ESTADO, revisor, lambda t: self.gh.comentar(numero, t), D.mencion(self.cfg))
+                        sesion = True
+                        evidencia_cuota = f"Log: {logp}"
+                        intento -= 1
                     elif r.returncode != 0:
                         try:
                             clasificar_fallo_agente(r)
@@ -6199,13 +6114,16 @@ class Procesador:
                             intento -= 1
                     if r.returncode == 0:
                         self._motor_disponible(numero, revisor)
-            if sin_cuota:
+            if sin_cuota or sesion:
                 reserva, nota = self._reserva_revisor(revisor, usados, autor, original)
+                if not reserva and sesion:
+                    raise Bloqueo(f"Sin sesión: {revisor}", "Ejecuta `claude auth login`.", evidencia_cuota)
                 if not reserva:
                     raise Bloqueo(f"Revisión entre agentes ({revisor}): Cuota agotada o límite de uso alcanzado",
                                   "Espera a que se renueve la cuota y ejecuta `reanudar`. No se activa uso de pago.",
                                   evidencia_cuota)
-                texto = f"el revisor `{revisor}` no tiene cuota: {nota}"
+                causa = "sesión" if sesion else "cuota"
+                texto = f"el revisor `{revisor}` no tiene {causa}: {nota}"
                 log(f"#{numero}: {texto}")
                 avisos = rev.setdefault("avisos", [])
                 if not any(x["texto"] == texto for x in avisos):
@@ -6264,7 +6182,7 @@ class Procesador:
         def libre(x) -> bool:
             ag = self.cfg["agentes"].get(x or "")
             return bool(x and x not in usados and ag and ag.get("activo", True)
-                        and not CUOTAS.motor_sin_cuota(ESTADO, x, reloj()))
+                        and not CUOTAS.motor_sin_cuota(ESTADO, x, reloj()) and not sin_sesion(self.cfg, x))
         reservas = self.cfg["revision"].get("reservas") or {}
         cadena = list(dict.fromkeys(x for x in (reservas.get(revisor), reservas.get(original or revisor)) if x))
         if not cadena:
@@ -7325,6 +7243,14 @@ def motivo_tras_pasada(proc: "Procesador", esperan_turno: list, resumen: dict) -
 
 
 # --------------------------------------------------------------------------- comandos
+
+def entorno_ensayo():
+    """El laboratorio simulado arranca en modo de un solo proyecto."""
+    return {k: v for k, v in entorno_limpio().items() if k != "EQUIPO_IA_PROYECTO"}
+
+
+ensayo_local.entorno_limpio = entorno_ensayo
+
 
 def cmd_iniciar(_a) -> None:
     dst = PD / "config.json"

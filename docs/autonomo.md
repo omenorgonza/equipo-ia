@@ -98,7 +98,16 @@ Freno anti-bucle (#331, caso #320: 24 bloqueos en 27 minutos):
   autorizado): reanudar repetiría el bloqueo;
 - con la misma firma reanuda **como mucho 2 veces** en 24 h por tarea (`estado/autonomo-reanudadas.json`), aunque
   el registro de intentos no distinga los fallos (bloqueos sin ejecución entre medias);
-- en ambos casos deja la pausa y comenta una sola vez «⭐ Gestión automática · Necesita a Óscar», con mención.
+- aunque cambie la firma, permite como máximo **3 reanudaciones por tarea en los últimos 30 minutos**;
+- en estos casos deja la pausa y comenta una sola vez «⭐ Gestión automática · Necesita a Óscar», con mención.
+
+## Sesión caducada de Claude
+
+Si Claude indica que ha caducado el inicio de sesión, el coordinador guarda la pausa del motor en
+`estado/sesiones-agentes.json` y avisa una vez a Óscar en la issue para que ejecute `claude auth login`.
+La revisión pasa a la reserva configurada en `revision.reservas`. Si no hay sustituto válido, queda en pausa.
+Cuando hay trabajo para el motor, se consulta `claude auth status --json` como máximo cada cinco minutos.
+Solo vuelve a recibir trabajo cuando el comando termina correctamente y confirma `loggedIn: true`.
 
 ## Desatascador (nivel 2) y error no controlado (nivel 3)
 
