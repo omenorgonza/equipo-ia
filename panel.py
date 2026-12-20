@@ -84,6 +84,23 @@ def gh_json(*args):
 
 # --------------------------------------------------------------------------- datos por repo
 
+def relato_pausa(estado: Path, repo: str, numero: int, forzar: bool) -> str:
+    """Recupera «Qué ha pasado» si el corte corresponde al aviso de esta tarea."""
+    corte = D.leer_pausa(estado, numero).get("corte")
+    if not repo or not isinstance(corte, int) or corte <= 0:
+        return ""
+    ruta = f"repos/{repo}/issues/comments/{corte}"
+    comentario = cacheado(ruta, 300, lambda: gh_json("api", ruta), forzar)
+    if not isinstance(comentario, dict) or not str(comentario.get("issue_url")).endswith(f"/issues/{numero}"):
+        return ""
+    lineas = str(comentario.get("body") or "").splitlines()
+    if (len(lineas) >= 5 and lineas[0].startswith("### Qué ha pasado")
+            and lineas[4] == "### ¿Se ha perdido algo?"
+            and "<summary>Tarea en pausa — detalles técnicos</summary>" in lineas):
+        return C.publicable(lineas[2].strip())
+    return ""
+
+
 def resumen_readme(repo: str) -> dict:
     datos = gh_json("api", f"repos/{repo}/readme")
     if not datos or "content" not in datos:
@@ -819,7 +836,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
             madre = T.datos_cuerpo(it.get("cuerpo") or "")["madre"]
             if madre:
                 tarjeta["madre"] = madre
-            pg = prog.get(it["numero"]) if (not repo_cola or (it["repo"] or "").lower() == repo_cola) else None
+            de_cola = not repo_cola or (it["repo"] or "").lower() == repo_cola
+            pg = prog.get(it["numero"]) if de_cola else None
             if pg is not None:
                 vistos.add(it["numero"])
                 if e in (T.DOING, T.TODO):
@@ -842,17 +860,23 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
                 if cuando:
                     extra_diag["reanudar_en"] = D.hora_local(cuando)
                 diag = D.diagnosticar(it["bloqueo"], it["numero"], extra=extra_diag, cfg=cfg)
-                historial = intentos.get(str(it["numero"])) if (it["repo"] or "").lower() == repo_cola else None
+                historial = intentos.get(str(it["numero"])) if de_cola else None
                 fallos = historial.get("fallos") if isinstance(historial, dict) else None
                 ultimo = fallos[-1] if isinstance(fallos, list) and fallos else None
-                if isinstance(ultimo, dict) and ultimo.get("caso") == diag["caso"]:
+                intento = ultimo.get("intento") if isinstance(ultimo, dict) else None
+                etiqueta = "1.er intento"
+                if isinstance(intento, int) and intento >= 2:
                     D.aplicar_intento(diag, ultimo)
+                    etiqueta = diag["cabecera"] or f"{intento}.º intento"
+                if de_cola:
+                    relato = relato_pausa(directorio_proyecto / "estado", it["repo"], it["numero"], forzar)
+                    diag["que_ha_pasado"] = relato or diag["que_ha_pasado"]
                 aceptar = diag["caso"] == "rondas-agotadas"
                 for opcion in diag["opciones"] if aceptar else ():
                     opcion["recomendada"] = opcion["accion"]["tipo"] == "aceptar"
                 aviso = {k: diag[k] for k in ("que_ha_pasado", "perdido", "si_no_haces_nada")}
                 aviso.update(
-                    intento=diag.get("cabecera") or "1.er intento",
+                    intento=etiqueta,
                     opciones=[{k: o[k] for k in ("titulo", "recomendada", "hace", "cuesta", "riesgo")}
                               for o in diag["opciones"]],
                     tecnico=C.publicable("\n\n".join((
