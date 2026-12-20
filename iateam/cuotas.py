@@ -1,7 +1,7 @@
 """Compatibilidad con versiones anteriores de diagnosticos."""
 from pathlib import Path
 import re
-import threading
+from iateam.laboratorio import registros
 
 import diagnosticos as D
 
@@ -12,10 +12,7 @@ def _respaldo_cuotas():
     import types
     esperas = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a partir de ahí siempre 4 h
     servicios = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
-    cerrojo = threading.Lock()
-
-    def ruta(estado) -> Path:
-        return Path(estado) / "cuotas.json"
+    archivo = "cuotas.json"
 
     def renovacion_cuota(texto: str, ahora_: float) -> float | None:
         for m in reversed(list(D.PATRON_EPOCH.finditer(texto or ""))):
@@ -47,12 +44,12 @@ def _respaldo_cuotas():
         return esperas[min(max(1, int(n_intento or 1)), len(esperas)) - 1]
 
     def leer_cuotas(estado) -> dict:
-        return {k: v for k, v in D._leer(ruta(estado)).items() if isinstance(k, str) and isinstance(v, dict)}
+        with registros(estado, archivo) as (_, cuotas):
+            return cuotas
 
     def registrar_sin_cuota(estado, motor: str, servicio: str, papel: str, texto: str, ahora_: float) -> dict:
         renueva = renovacion_cuota(texto, ahora_)
-        with cerrojo:
-            cuotas = leer_cuotas(estado)
+        with registros(estado, archivo) as (ruta, cuotas):
             previa = cuotas.get(motor) or {}
             n = previa.get("intentos")
             n = (n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0) + 1
@@ -65,7 +62,7 @@ def _respaldo_cuotas():
                        "avisado_sin_cuota": bool(previa.get("avisado_sin_cuota")) and previa.get("renueva") == renueva,
                        "avisado_disponible": False}
             cuotas[motor] = entrada
-            D._escribir(ruta(estado), cuotas)
+            D._escribir(ruta, cuotas)
         return dict(entrada)
 
     def motor_sin_cuota(estado, motor: str, ahora_: float) -> bool:
@@ -75,18 +72,16 @@ def _respaldo_cuotas():
     def marcar_avisado(estado, motor: str, campo: str = "avisado_sin_cuota") -> None:
         if campo not in ("avisado_sin_cuota", "avisado_disponible"):
             raise ValueError(campo)
-        with cerrojo:
-            cuotas = leer_cuotas(estado)
+        with registros(estado, archivo) as (ruta, cuotas):
             if motor in cuotas:
                 cuotas[motor][campo] = True
-                D._escribir(ruta(estado), cuotas)
+                D._escribir(ruta, cuotas)
 
     def marcar_disponible(estado, motor: str) -> dict | None:
-        with cerrojo:
-            cuotas = leer_cuotas(estado)
+        with registros(estado, archivo) as (ruta, cuotas):
             previa = cuotas.pop(motor, None)
             if previa is not None:
-                D._escribir(ruta(estado), cuotas)
+                D._escribir(ruta, cuotas)
         return previa
 
     def texto_aviso_cuota(servicio: str, papel: str, renueva: float | None, hora_conocida: bool = True) -> str:

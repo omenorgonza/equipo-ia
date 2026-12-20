@@ -1,8 +1,7 @@
 """Pausa persistente por motor hasta que el CLI confirme una sesión válida."""
 import json
-from pathlib import Path
+from iateam.laboratorio import registros
 import subprocess
-from threading import Lock
 import time
 
 import diagnosticos as D
@@ -10,7 +9,6 @@ from iateam.sistema import log
 
 ARCHIVO = "sesiones-agentes.json"
 INTERVALO = 300
-_cerrojo = Lock()
 
 
 def caducada(r) -> bool:
@@ -23,9 +21,7 @@ def caducada(r) -> bool:
 
 
 def registrar(estado, motor, avisar, mencion=""):
-    ruta = Path(estado) / ARCHIVO
-    with _cerrojo:
-        sesiones = D._leer(ruta)
+    with registros(estado, ARCHIVO) as (ruta, sesiones):
         entrada = sesiones.setdefault(motor, {"comprobar": time.time() + INTERVALO})
         if entrada.get("avisado"):
             return
@@ -51,9 +47,7 @@ def _activa(binario, entorno):
 
 
 def sin_sesion(estado, cfg, motor, entorno):
-    ruta = Path(estado) / ARCHIVO
-    with _cerrojo:
-        sesiones = D._leer(ruta)
+    with registros(estado, ARCHIVO) as (ruta, sesiones):
         if motor not in sesiones:
             return False
         entrada = sesiones[motor]
