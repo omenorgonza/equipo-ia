@@ -551,8 +551,20 @@ def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = 
             "evidencia": texto or ""}
 
 
-def recomendacion_pausa(caso: str, reintentar: bool) -> tuple[str, str]:
-    """El botón preferido entre los que ofrece el panel y el motivo para elegirlo."""
+def recomendacion_pausa(caso: str, reintentar: bool, opciones: list[dict] | None = None) -> tuple[str, str]:
+    """Devuelve el botón preferido, o ninguno si antes toca actuar fuera del panel."""
+    opcion = next((o for o in opciones or [] if o.get("recomendada")), None)
+    if opcion:
+        accion = opcion.get("accion") or {}
+        tipo = accion.get("tipo")
+        motivo = opcion.get("hace") or opcion["titulo"]
+        if tipo == "aceptar":
+            return "aceptar", motivo
+        if tipo != "reanudar":
+            return "", f'{opcion["titulo"]}. {motivo}'
+        if accion.get("desde") == "agente":
+            return ("reintentar" if reintentar else ""), motivo
+        return "reanudar", motivo
     if reintentar and caso in ("ci-rojo", "pruebas", "conflictos", "otro"):
         motivo = {
             "ci-rojo": "Falló una comprobación de la PR. El agente recibe el fallo para intentar corregirlo.",
