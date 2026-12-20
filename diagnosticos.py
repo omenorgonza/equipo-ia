@@ -656,7 +656,7 @@ _FIN_FRASE = re.compile(r"[.!?…]+(?=\s|$|[¿¡«\"'(A-ZÁÉÍÓÚÑÜ])")
 
 
 def filtrar_secretos(texto) -> str:
-    """Filtra los tokens como `coordinador.redactar` incluso en traducciones locales, sin importar el coordinador."""
+    """Filtra los tokens del traductor local con los mismos patrones que `coordinador.redactar`."""
     t = str(texto or "")
     t = re.sub(r"(sk-ant-[\w-]{4})[\w-]+", r"\1…", t)
     t = re.sub(r"\b(sk-(?!ant-)[A-Za-z0-9_-]{2})[A-Za-z0-9_-]{6,}", r"\1…", t)
@@ -696,7 +696,7 @@ def texto_sencillo_valido(texto) -> bool:
 
 
 def peticion_traductor(diag: dict, evidencia: str = "") -> str:
-    """Incluye caso, causa y reglas. Filtra la evidencia antes de recortarla para no exponer fragmentos de tokens."""
+    """Filtra la evidencia completa antes de recortarla para evitar exponer fragmentos de tokens."""
     extracto = filtrar_secretos(evidencia).strip()[-MAX_EVIDENCIA:]
     return "\n".join([
         "Explica en español, a una persona que no programa, qué le ha pasado a una tarea del equipo.",
@@ -890,7 +890,7 @@ def _reintenta_mismo_agente(o: dict) -> bool:
 
 
 def aplicar_intento(diag: dict, info: dict | None) -> dict:
-    """Añade la cabecera y, si se repite el fallo, recomienda «Cambiar de agente» y añade esa opción si falta."""
+    """Añade la cabecera del intento y recomienda cambiar de agente si se repite el fallo."""
     diag["intento"] = dict(info or {})
     diag["cabecera"] = cabecera_intento(info)
     if not (info and info.get("mismo") and (info.get("intento") or 0) >= 2):
@@ -939,7 +939,7 @@ def ejecucion_en_curso(estado: Path, numero: int) -> str | None:
 
 
 def vez_del_fallo(estado: Path, numero: int, diag: dict) -> str:
-    """La firma y la ejecución identifican el fallo. Repausar no suma otro intento igual hasta reanudar la tarea."""
+    """Identifica el fallo por ejecución y firma para no sumar pausas repetidas sin trabajo nuevo."""
     firma = firma_fallo(diag)
     run = ejecucion_en_curso(estado, numero)
     if run:
@@ -1020,7 +1020,7 @@ def lista_opciones(opciones: list[dict]) -> str:
 
 
 def guardar_opciones(estado: Path, numero: int, diag: dict) -> None:
-    """Antes de publicar, registra el intento sin duplicarlo, traduce el aviso y guarda las opciones de /opcion N."""
+    """Al pausar, prepara el aviso y guarda las opciones que se podrán elegir con `/opcion N`."""
     try:
         vez = vez_del_fallo(Path(estado), numero, diag)
     except Exception:  # noqa: BLE001 — sin identificador, como antes: cada pausa cuenta
@@ -1064,11 +1064,12 @@ def leer_pausa(estado: Path, numero: int) -> dict:
 
 def olvidar_pausas(estado: Path, numeros) -> None:
     """Borra las pausas y opciones indicadas y conserva los comentarios atendidos y el cursor."""
+    ruta = estado / MOVIL
     claves = {f"issue-{n}" for n in numeros}
     if not claves:
         return
     with _lock:
-        datos = _leer(estado / MOVIL)
+        datos = _leer(ruta)
         cambio = False
         for campo in ("pausas", "opciones"):
             entradas = datos.get(campo)
@@ -1077,7 +1078,7 @@ def olvidar_pausas(estado: Path, numeros) -> None:
                     del entradas[clave]
                     cambio = True
         if cambio:
-            _escribir(estado / MOVIL, datos)
+            _escribir(ruta, datos)
 
 
 def cursor_movil(estado: Path, repo: str) -> dict:
@@ -1111,7 +1112,7 @@ def comentarios_atendidos(estado: Path, numero: int) -> set[str]:
 
 
 def anotar_atendidos(estado: Path, numero: int, ids) -> None:
-    """Anota antes de actuar los comentarios aplicados, rechazados o ignorados para no repetirlos tras una caída."""
+    """Registra los comentarios antes de actuar para evitar repetir órdenes tras una caída."""
     ids = [str(x) for x in ids]
     if not ids:
         return

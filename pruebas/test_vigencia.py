@@ -69,6 +69,12 @@ class ReconciliarTablero(unittest.TestCase):
             D.olvidar_pausas(self.estado, [])
         escribir.assert_not_called()
 
+    def test_olvidar_pausas_sin_pausa_ni_opciones_no_escribe(self):
+        self.preparar_pausas()
+        with patch.object(D, "_escribir") as escribir:
+            D.olvidar_pausas(self.estado, [99])
+        escribir.assert_not_called()
+
     def test_limpiar_pausas_conserva_atendidos_y_cursor(self):
         D.guardar_cursor_movil(self.estado, self.proc.repo, "2026-01-01T00:00:00Z", [12], [1])
         cursor = D.cursor_movil(self.estado, self.proc.repo)
