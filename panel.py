@@ -23,7 +23,7 @@ from pathlib import Path
 
 import diagnosticos as D
 import equipo as E
-from iateam import historial
+from iateam import historial, panel_ajustes
 
 T, C = E.T, E.C
 TOKEN = secrets.token_urlsafe(24)
@@ -746,7 +746,7 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
               "tarjetas": {}, "error": None, "pruebas": pruebas_proyecto(cfg), "progreso": [],
               "siguiente": siguiente_json({}), "escalado": escalado_proyecto(cfg),
               "agentes": agentes_proyecto(cfg), "agentes_tablero": C.agentes_activos(cfg.get("agentes")),
-              "sin_cuota": motores_sin_cuota(nombre, cfg), "autonomo": C.A.normalizar(cfg.get(C.A.CLAVE))}
+              "sin_cuota": motores_sin_cuota(nombre, cfg), "autonomo": panel_ajustes.estado(E.PROYECTOS / nombre, cfg)}
     try:
         prog = progreso_tareas(nombre, cfg)
     except Exception:  # noqa: BLE001
@@ -1388,7 +1388,7 @@ class Manejador(BaseHTTPRequestHandler):
             if nombre not in E.proyectos():
                 return self._json({"error": "proyecto desconocido"}, 404)
             if accion == "autonomo":  # #240: «Gestión automática» y «Parar ya»
-                return self._json(*C.A.guardar_panel(E, nombre, cuerpo, _cache))
+                return self._json(*panel_ajustes.guardar(E, nombre, cuerpo, _cache))
             if accion == "escalado":
                 return self._json(*guardar_escalado(nombre, cuerpo))
             if accion == "color":

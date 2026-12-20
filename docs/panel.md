@@ -76,10 +76,11 @@ mismos que admite `tablero.py nueva --agente`.
 
 ## Gestión automática
 
-La casilla «Gestión automática» y el selector «hasta N tarea(s) a la vez» guardan al momento la clave `autonomo`
-del `config.json`. Encendida, el equipo en marcha pasa tarjetas de Planning a To Do según hay hueco e integra las PR de
-Testing / Review que cumplen todo (hasta `max_integraciones_dia`, que la casilla conserva); «Parar ya» la apaga y no
-se mueve ni se integra nada más. Las PR que se quedan en Review (tocan `.github/workflows/` o superan el tope) salen
+Cada cambio se guarda al momento en `autonomo` del `config.json` del proyecto. Activa «Gestión automática»
+para que el equipo en marcha pase tarjetas de Planning a To Do según haya hueco (de 1 a 5 tareas a la vez).
+«Integraciones al día» limita las PR que integra automáticamente (de 0 a 50, por defecto 3). Con 0 solo
+se desactivan las integraciones. «Hoy: 2 de 5» indica que el equipo ha integrado 2 PR del cupo de 5.
+«Parar ya» apaga la gestión automática y conserva ambos límites. Las PR que se quedan en Review (tocan `.github/workflows/` o superan el tope) salen
 en «Requiere tu atención». Reglas y límites en [Gestión automática](autonomo.md).
 
 ## Agente de cada tarjeta
