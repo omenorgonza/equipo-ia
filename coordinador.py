@@ -7692,9 +7692,9 @@ def cmd_reanudar(a) -> None:
     except ValueError as e:
         sys.exit(str(e))
     if tablero:
-        print(f"#{a.issue}: bloqueo retirado y tarjeta en To Do.")
-    print(f"#{a.issue} marcada como pendiente (paso completado: {paso}). "
-          "Ejecuta `una-vez` o deja `vigilar` en marcha.")
+        log(f"#{a.issue}: bloqueo retirado y tarjeta en To Do.")
+    log(f"#{a.issue} marcada como pendiente (paso completado: {paso}). "
+        "Ejecuta `una-vez` o deja `vigilar` en marcha.")
 
 
 def cmd_agente(a) -> None:

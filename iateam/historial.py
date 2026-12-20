@@ -16,11 +16,21 @@ def _ciclos(ruta):
     """Fecha todo el histórico antes de elegir la primera revisión de cada tarjeta."""
     eventos = defaultdict(lambda: {"automaticas": Counter()})
     detalles = Counter()
+    anunciadas = set()
 
     def anotar(n, clave, dia, resumen=False):
         marcas = eventos[n]
         if marcas.get("revision"):
             return
+        # El aviso de cuota, index.lock o desatascador puede repetir el registro explícito.
+        if clave == "automatica":
+            anunciadas.add(n)
+            clave = "reanudadas_solas"
+        elif clave == "reanudadas_solas" and not resumen and n in anunciadas:
+            anunciadas.remove(n)
+            return
+        elif clave == "bloqueada":
+            anunciadas.discard(n)
         if clave in ("reanudadas_solas", "bloqueada"):
             # El ciclo resume las acciones ya anunciadas en el log.
             if resumen and detalles[n, clave]:
@@ -43,6 +53,8 @@ def _ciclos(ruta):
         if not dia:
             continue
         marca = _FECHA.match(linea)
+        if not marca and not _HORA.match(linea):
+            continue  # Las continuaciones sin hora pueden ser salidas antiguas del CLI.
         texto = re.sub(r"^\[?[ T]?\d{2}:\d{2}:\d{2}Z?", "", linea[marca.end() if marca else 0:]).lstrip("] ")
         if texto.startswith("Ciclo: "):
             try:
@@ -58,6 +70,9 @@ def _ciclos(ruta):
                         if type(n) is int:
                             anotar(n, clave, dia, resumen=True)
             detalles.clear()
+            anunciadas.clear()
+        elif auto := re.match(r"#(\d+) reanudada automáticamente \(paso completado:", texto):
+            anotar(int(auto[1]), "automatica", dia)
         elif manual := re.match(r"#(\d+) marcada como pendiente \(paso completado:", texto):
             anotar(int(manual[1]), "ordenes_aplicadas", dia)
         elif evento := re.match(r"#(\d+): (.*)", texto):
