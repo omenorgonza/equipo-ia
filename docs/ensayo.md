@@ -11,7 +11,9 @@ contra el GitHub simulado. Antes era un solo script que tardaba unos 15 minutos 
 
 Con `"ensayo_local": true` en la configuración del proyecto, el coordinador usa el selector rápido de la CI
 tras la entrega del autor. Si se omite la clave, se desactiva o falta el script, se salta este paso.
-Los grupos se ejecutan en serie con un presupuesto conjunto de `timeout_pruebas_s` por pasada.
+Si el cambio afecta a todos los grupos o supera `ensayo_local_max_grupos` (3 por defecto), el coordinador
+anota el motivo y deja que la CI los ejecute en paralelo. En los demás casos, los grupos se ejecutan
+en serie con un presupuesto conjunto de `timeout_pruebas_s` por pasada.
 
 Al primer fallo, el autor recibe un extracto del log y puede corregir una vez. Se recalculan los grupos
 con los cambios nuevos. Si vuelve a fallar o se agota el tiempo, se anota y continúan las verificaciones

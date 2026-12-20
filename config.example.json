@@ -12,6 +12,7 @@
   "timeout_agente_s": 1500,
   "timeout_pruebas_s": 300,
   "ensayo_local": true,
+  "ensayo_local_max_grupos": 3,
   "espera_reintento_s": 30,
   "ollama_url": "http://127.0.0.1:11434",
   "git_bin": [

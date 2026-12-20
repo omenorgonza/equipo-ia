@@ -13,7 +13,7 @@ from .sistema import ejecutar, entorno_limpio, log, redactar
 SCRIPT = "pruebas-dobles/ensayo_completo.sh"
 
 
-def ensayar(wt, archivos, limite, anotar):
+def ensayar(wt, archivos, limite, anotar, max_grupos=3):
     """Devuelve el extracto del primer fallo. El presupuesto cubre todos los grupos."""
     fin = time.monotonic() + limite
     with tempfile.TemporaryDirectory(prefix="ensayo-") as carpeta:
@@ -29,6 +29,11 @@ def ensayar(wt, archivos, limite, anotar):
         grupos = json.loads(campos.get("grupos", ""))
         if not isinstance(grupos, list) or not all(type(g) is int for g in grupos):
             raise ValueError("lista de grupos inválida")
+        todos = grupos and json.loads(campos.get("saltados", "null")) == []
+        if todos or len(grupos) > max_grupos:
+            motivo = f"todos los grupos ({len(grupos)})" if todos else f"{len(grupos)} grupos (máximo {max_grupos})"
+            anotar(f"omitido por afectar a {motivo}, decide la CI")
+            return
         for grupo in grupos:
             restante = fin - time.monotonic()
             if restante <= 0:
@@ -77,7 +82,7 @@ def entrega(equipo, numero, agente, wt, commit, datos, prompt, invocar):
             if not archivos:
                 break
             equipo._paso(numero, "agente", limite)
-            fallo = ensayar(wt, archivos, limite, anotar)
+            fallo = ensayar(wt, archivos, limite, anotar, cfg.get("ensayo_local_max_grupos", 3))
         except (OSError, ImportError, ValueError) as error:
             anotar(f"no se pudo ejecutar ({redactar(str(error))}), sigo con la entrega")
             break

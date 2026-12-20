@@ -46,6 +46,34 @@ class EnsayoLocal(unittest.TestCase):
         self.assertEqual([c.args[0][3] for c in self.ejecutar.call_args_list], ["6", "8", "9"])
         self.autor.assert_called_once_with("tarea")
 
+    def test_dos_grupos(self):
+        self.equipo.cambios.return_value = ["diagnosticos.py"]
+        self.entregar(0, 0)
+        self.assertEqual([c.args[0][3] for c in self.ejecutar.call_args_list], ["8", "9"])
+
+    def test_limite_por_defecto(self):
+        self.equipo.cambios.return_value = ["diagnosticos.py", "pruebas-dobles/fake_codex.py"]
+        self.entregar()
+        self.assertIn("4 grupos (máximo 3)", self.log.call_args.args[0])
+
+    def test_limite_configurado(self):
+        self.equipo.cfg["ensayo_local_max_grupos"] = 1
+        self.equipo.cambios.return_value = ["diagnosticos.py"]
+        self.entregar()
+        self.assertIn("2 grupos (máximo 1)", self.log.call_args.args[0])
+
+    def test_doce_grupos(self):
+        self.equipo.cambios.return_value = ["coordinador.py"]
+        self.entregar()
+        self.assertIn("decide la CI", self.log.call_args.args[0])
+
+    def test_todos_incluso_con_limite_alto(self):
+        self.equipo.cfg["ensayo_local_max_grupos"] = 100
+        self.equipo.cambios.return_value = ["pruebas-dobles/ensayo/montaje.sh"]
+        self.entregar()
+        self.assertIn("todos los grupos", self.log.call_args.args[0])
+        self.autor.assert_called_once_with("tarea")
+
     def test_cambios_frente_al_diff_de_ci(self):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=self.wt, text=True).strip()
