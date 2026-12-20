@@ -1,10 +1,13 @@
 """Ensayo rápido opcional antes de verificar la entrega del autor."""
 
 import fnmatch
+import json
+import sys
 import tempfile
 import time
 from pathlib import Path
 
+from . import sistema
 from .sistema import ejecutar, entorno_limpio, log, redactar
 
 SCRIPT = "pruebas-dobles/ensayo_completo.sh"
@@ -12,11 +15,20 @@ SCRIPT = "pruebas-dobles/ensayo_completo.sh"
 
 def ensayar(wt, archivos, limite, anotar):
     """Devuelve el extracto del primer fallo. El presupuesto cubre todos los grupos."""
-    from herramientas.grupos_afectados import seleccionar, todos_los_grupos
-
-    grupos = seleccionar(archivos, todos_los_grupos(wt / "pruebas-dobles/ensayo"))["grupos"]
     fin = time.monotonic() + limite
     with tempfile.TemporaryDirectory(prefix="ensayo-") as carpeta:
+        salida = Path(carpeta) / "grupos"
+        cmd = [sys.executable, "herramientas/grupos_afectados.py", "--salida-github", str(salida), "-"]
+        seleccion = sistema.ejecutar(cmd, cwd=wt, timeout=limite, env=entorno_limpio(),
+                                     stdin_text="\n".join(archivos))
+        if seleccion.returncode:
+            motivo = "tiempo agotado" if getattr(seleccion, "timeout", False) else "error del selector"
+            anotar(f"{motivo} al elegir grupos, sigo con la entrega")
+            return
+        campos = dict(linea.split("=", 1) for linea in salida.read_text(encoding="utf-8").splitlines())
+        grupos = json.loads(campos.get("grupos", ""))
+        if not isinstance(grupos, list) or not all(type(g) is int for g in grupos):
+            raise ValueError("lista de grupos inválida")
         for grupo in grupos:
             restante = fin - time.monotonic()
             if restante <= 0:
@@ -43,18 +55,30 @@ def entrega(equipo, numero, agente, wt, commit, datos, prompt, invocar):
 
     for intento in range(2):
         with equipo.turno(numero, agente), equipo._log_si_fuera(numero, f"agente-{agente}"):
-            resultado = invocar(prompt)
+            actual = invocar(prompt)
+        if intento and actual[0].returncode:
+            anotar(f"falló el reintento del autor (código {actual[0].returncode}), conservo la primera entrega")
+            return resultado
+        resultado = actual
         if (resultado[0].returncode or cfg.get("ensayo_local") is not True
                 or not (wt / SCRIPT).is_file()):
             break
         try:
             archivos = equipo.cambios(wt, commit)
-            if not archivos or any(not any(fnmatch.fnmatchcase(a, p) for p in datos["archivos"])
-                                   for a in archivos):
+            if "AGENTS.md" in archivos:
+                from coordinador import quitar_estandares
+
+                quitar_estandares(cfg, wt)
+                archivos = equipo.cambios(wt, commit)
+            fuera = [a for a in archivos if not any(fnmatch.fnmatchcase(a, p) for p in datos["archivos"])]
+            if fuera:
+                anotar(f"omitido por cambios fuera de alcance: {redactar(', '.join(fuera))}")
+                break
+            if not archivos:
                 break
             equipo._paso(numero, "agente", limite)
             fallo = ensayar(wt, archivos, limite, anotar)
-        except (OSError, ImportError) as error:
+        except (OSError, ImportError, ValueError) as error:
             anotar(f"no se pudo ejecutar ({redactar(str(error))}), sigo con la entrega")
             break
         if not fallo:
