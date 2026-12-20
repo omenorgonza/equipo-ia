@@ -55,9 +55,14 @@ from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_halla
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import sesion_agentes as S, cuotas  # noqa: E402
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
-from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
+from iateam.motor_local import consejo_contexto, ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV, ensayo_local, flecos as FLECOS  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
+# El panel importa el coordinador mediante equipo y comparte esta plantilla.
+D.PLANTILLAS_AVISO["motor-local"] = (
+    D.PLANTILLAS_AVISO["motor-local"][0],
+    "Los commits se conservan. Al reintentar se pueden descartar cambios sin confirmar.")
+
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
 PROYECTO = os.environ.get("EQUIPO_IA_PROYECTO") or None
@@ -2297,16 +2302,6 @@ def contexto_modelo(cfg: dict, modelo: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def consejo_contexto(modelo: str, minimo: int, agente: str = "local") -> str:
-    base = modelo.split(":")[0]
-    opcion = "" if agente == "local" else f"--agente {agente} "
-    return (f"  ⚠ {modelo} no fija un contexto ≥ {minimo} tokens: OpenCode no cabrá y el agente se atascará.\n"
-            f"    En PowerShell de Windows crea una variante y usa esa:\n"
-            f"      \"FROM {modelo}`nPARAMETER num_ctx 32768\" | Set-Content -Encoding ascii \"$env:TEMP\\Modelfile-ctx\"\n"
-            f"      ollama create {base}-32k -f \"$env:TEMP\\Modelfile-ctx\"\n"
-            f"    y después: python3 coordinador.py configurar-local {opcion}--modelo {base}-32k:latest")
-
-
 # ---- tareas que caben en la cabeza de un agente (#187)
 def max_kb_agente(cfg: dict, agente: str) -> int | None:
     """`agentes.<x>.max_kb_archivos`: lo que pueden sumar los archivos permitidos de una tarea para dársela a ese
@@ -4071,8 +4066,6 @@ class Procesador:
             extra["reanudar_en"] = D.hora_local(cuando)
             log(f"#{numero}: sin cuota; la reanudo sola a las {extra['reanudar_en']}")
         diag = D.diagnosticar(b.causa, numero, texto_ev, extra)
-        if diag["caso"] == "motor-local":
-            diag["perdido"] = "Los commits se conservan. Al reintentar se pueden descartar cambios sin confirmar."
         diag["explicacion"] = publicable(diag["explicacion"])  # El log puede contener secretos o menciones.
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
@@ -4726,11 +4719,8 @@ class Procesador:
                 intentos.append(intento)
                 t = self._tiempos(con, n)
                 t["fallos_agente"] = ((t.get("fallos_agente") or []) + [intento])[-6:]
-                cuenta = t.get("fallos_cuenta") or {}
-                cuenta[agente] = cuenta.get(agente, 0) + 1
-                t["fallos_cuenta"] = cuenta
                 actualizar(con, self.repo, n, tiempos=json.dumps(t))
-                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, cuenta[agente])
+                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, 0, nota=intento["causa"])
             except Bloqueo as b:
                 if not (b.culpa and self.cfg["escalar_fallos"]) or len(intentos) > self._max_intentos():
                     raise
@@ -4812,7 +4802,8 @@ class Procesador:
         actualizar(con, self.repo, numero, agente=senior, tiempos=json.dumps(t))
         progreso_agente(numero, senior)
         papel = "al senior" if senior == self.cfg["revision"].get("senior") else "en la cadena de escalado a"
-        log(f"#{numero}: '{junior}' falló {veces} {'vez' if veces == 1 else 'veces'}; escala {papel} '{senior}'")
+        motivo = f"falló {veces} {'vez' if veces == 1 else 'veces'}" if veces else "sin intento computable"
+        log(f"#{numero}: '{junior}' {motivo}; escala {papel} '{senior}'")
         self._avisar_escalada_fallos(con, issue_gh)
 
     def _nota_desborde(self, b: Bloqueo, numero: int) -> str:
