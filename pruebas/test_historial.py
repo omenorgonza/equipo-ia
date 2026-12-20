@@ -10,7 +10,10 @@ from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import coordinador as C
 
 import equipo
 from iateam import autonomo, historial
@@ -85,6 +88,36 @@ class Historial(unittest.TestCase):
         self.assertIn("Sin intervención humana: sin datos", historial.informe(self.estado, 7))
         self.assertIn("de 4 en revisión", historial.informe(self.estado, 30))
 
+    def test_reanudar_cli_registra_hora_y_origen(self):
+        cfg = {"repo": "org/a", "fuente_cola": "tablero"}
+        fila = {"estado": "bloqueada", "paso": "commit"}
+        with patch.multiple(C, ESTADO=self.estado, cargar_config=lambda: cfg, db=lambda: None,
+                            obtener=lambda *args: fila, actualizar=lambda *args, **kwargs: None,
+                            ahora=lambda: "2025-01-15T12:00:00"), patch.object(C, "GH"), \
+                patch.object(C, "ColaTablero"), patch.object(C, "log") as log:
+            C.cmd_reanudar(SimpleNamespace(issue=1, desde=None))
+        log.assert_any_call("#1: bloqueo retirado y tarjeta en To Do.")
+        self.assertIn("#1 marcada como pendiente", log.call_args.args[0])
+        self.assertEqual((self.estado / "vigilar.log").read_text(encoding="utf-8").strip(),
+                         "[2025-01-15T12:00:00] #1 marcada como pendiente (paso completado: commit). Origen: manual")
+
+    def test_registro_aviso_y_ciclo_cuentan_un_solo_desbloqueo(self):
+        (self.estado / "vigilar.log").write_text(
+            "[12:00:00] #1 reanudada automáticamente (paso completado: commit). Origen: automático\n"
+            "[12:00:01] #1: la cuota ya se ha renovado; reanudo la tarea\n"
+            "[12:00:02] Ciclo: {'reanudadas_solas': [1], 'revision': [1]}\n", encoding="utf-8")
+        marcas = historial._ciclos(self.estado / "vigilar.log")[1]
+        self.assertEqual(sum(marcas["automaticas"].values()), 1)
+
+    def test_cli_sin_hora_entre_marcas_no_cuenta(self):
+        self.revisiones()
+        (self.estado / "vigilar.log").write_text(
+            "[12:00:00] #1: BLOQUEADA — cuota\n"
+            "#1: bloqueo retirado y tarjeta en To Do.\n"
+            "#1 marcada como pendiente (paso completado: commit).\n"
+            "[12:01:00] Ciclo: {'revision': [1]}\n", encoding="utf-8")
+        self.assertIn("0 de 1 en revisión (origen desconocido: 1)", historial.informe(self.estado, 7))
+
     def test_origen_hasta_la_primera_revision(self):
         self.revisiones()
         auto = "#1: la cuota ya se ha renovado; reanudo la tarea"
@@ -92,7 +125,12 @@ class Historial(unittest.TestCase):
         manual = "#1 marcada como pendiente (paso completado: commit)."
         resumen = "Ciclo: {'reanudadas_solas': [1]}"
         revision = "Ciclo: {'revision': [1]}"
+        registro = "#1 reanudada automáticamente (paso completado: commit). Origen: automático"
         casos = [
+            ([bloqueo, manual], 0, 0),
+            ([bloqueo, registro], 1, 0),
+            ([bloqueo, "#1: desatascador: arreglo; tarea reanudada"], 1, 0),
+            ([bloqueo], 0, 1),
             ([manual, auto], 0, 0),
             ([auto, manual], 0, 0),
             ([bloqueo, auto, resumen, bloqueo, auto], 1, 0),
