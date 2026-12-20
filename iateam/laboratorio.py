@@ -9,6 +9,32 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+MAX_PROYECTOS = 2
+
+
+@contextmanager
+def plaza(estado: Path):
+    """Mantiene la plaza durante toda la ejecución del coordinador."""
+    estado.mkdir(parents=True, exist_ok=True)
+    for numero in range(MAX_PROYECTOS):
+        with (estado / f"proyecto-{numero}.lock").open("a") as archivo:
+            if _intentar(archivo):
+                yield
+                return
+    raise SystemExit(f"Ya hay {MAX_PROYECTOS} proyectos activos. Para uno antes de arrancar otro.")
+
+
+@contextmanager
+def revision(estado: Path, latir):
+    """Espera a que termine la comprobación de humo o la reversión del otro coordinador."""
+    estado.mkdir(parents=True, exist_ok=True)
+    with (estado / "revision-lab.lock").open("a") as archivo:
+        while not _intentar(archivo):
+            latir()
+            time.sleep(0.2)
+        yield
+
+
 def _intentar(archivo) -> bool:
     """Cada apertura compite también con los demás hilos del mismo proceso."""
     import fcntl

@@ -78,3 +78,50 @@ class Turnos(unittest.TestCase):
                 self.assertEqual(ocupantes(C.estado_lab_dir())[0]["proyecto"], self.estado.name)
             motor.assert_called_with(7, None)
             self.assertEqual(ocupantes(C.estado_lab_dir()), [])
+
+    def test_tercer_coordinador_rechazado_hasta_liberar_plaza(self):
+        from iateam.laboratorio import plaza
+
+        with plaza(self.estado):
+            with plaza(self.estado), self.assertRaisesRegex(SystemExit, "2 proyectos"):
+                with plaza(self.estado):
+                    self.fail("Entró el tercero")
+            with plaza(self.estado):
+                pass
+
+    def test_actualizacion_simultanea_un_pull_dos_reinicios(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import Mock
+        import coordinador as C
+
+        salida = Barrier(2)
+        cfg = {"actualizacion": {"modo": "automatica"}, "git_bin": ["git"]}
+        head = "anterior"
+
+        def novedades(*args, **kwargs):
+            return dict(head=head, remoto="nuevo", nuevo=head != "nuevo", sin_cargar=head == "nuevo",
+                        arranque="anterior")
+
+        def git(_gb, _lab, orden, *args, **kwargs):
+            nonlocal head
+            if orden == "merge":
+                head = "nuevo"
+            return SimpleNamespace(returncode=0, stdout="main" if orden == "symbolic-ref" else "")
+
+        def revisar():
+            salida.wait(5)
+            return C.revisar_actualizacion(cfg)
+
+        with patch.multiple(C, LAB=self.estado, CODIGO_ARRANQUE="anterior", novedades_lab=novedades,
+                            _traer_si_toca=Mock(), tareas_en_curso_lab=Mock(return_value=[]),
+                            doing_tablero=Mock(return_value=[]), cambios_locales_lab=Mock(return_value=[]),
+                            comprobacion_humo=Mock(return_value=(True, "")), log=Mock(),
+                            _actualizacion={}, PAUSA_ACTUALIZACION=""), \
+                patch.object(C.D, "sha_codigo", side_effect=lambda *_: head), \
+                patch.object(C.D, "_git", side_effect=git) as llamadas, ThreadPoolExecutor(2) as grupo:
+            futuros = [grupo.submit(revisar) for _ in range(2)]
+            self.assertEqual([f.result(5) for f in futuros], ["reiniciar", "reiniciar"])
+            self.assertEqual(sum(c.args[2] == "merge" for c in llamadas.call_args_list), 1)
+            C._traer_si_toca.assert_called_once()
+            C.comprobacion_humo.assert_called_once()

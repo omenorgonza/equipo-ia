@@ -20,7 +20,7 @@ from pathlib import Path
 from threading import Event, Thread, main_thread
 from uuid import uuid4
 
-from iateam import autonomo
+from iateam import autonomo, laboratorio
 
 PERIODO = 5
 CADUCIDAD = 60
@@ -188,7 +188,7 @@ def pedir_arranque(E, nombre: str) -> bool:
     with cerrojo(E.LAB / "estado") as libre:
         if libre:
             return False
-        (E.PROYECTOS / nombre / "estado" / "DETENER").unlink(missing_ok=True)
+        seleccionar(E, [nombre], conservar=True)
         return True
 
 
@@ -196,6 +196,38 @@ def proyectos(E):
     if nombres := E.proyectos():
         return {n: E.PROYECTOS / n / "estado" for n in nombres}
     return {"": E.LAB / "estado"} if (E.LAB / "config.json").is_file() else {}
+
+
+def seleccionados(E, rutas):
+    """Prioriza los coordinadores vivos y completa las plazas por orden de proyecto."""
+    activos = [n for n in rutas if n and E.coordinador_activo(n)]
+    disponibles = [n for n, ruta in rutas.items() if n not in activos and not (ruta / "DETENER").exists()]
+    return (activos + disponibles)[:laboratorio.MAX_PROYECTOS]
+
+
+def seleccionar(E, nombres, parar=False, conservar=False):
+    """Valida la petición completa antes de modificar las señales de parada."""
+    with laboratorio.bloqueo(E.LAB / "estado", "seleccion"):
+        rutas = proyectos(E)
+        elegidos = set(nombres)
+        if desconocidos := elegidos - rutas.keys():
+            raise ValueError(f"Proyectos desconocidos: {', '.join(sorted(desconocidos))}")
+        if parar:
+            for nombre in elegidos:
+                rutas[nombre].mkdir(parents=True, exist_ok=True)
+                (rutas[nombre] / "DETENER").touch()
+            return
+        if conservar:
+            elegidos.update(n for n in seleccionados(E, rutas) if not (rutas[n] / "DETENER").exists())
+        vivos = {n for n in rutas if n and E.coordinador_activo(n)}
+        if len(elegidos | vivos) > laboratorio.MAX_PROYECTOS:
+            raise ValueError("Máximo 2 proyectos activos. Para uno antes de arrancar otro.")
+        for nombre, ruta in rutas.items():
+            if nombre in elegidos:
+                (ruta / "DETENER").unlink(missing_ok=True)
+            elif nombre not in vivos:
+                ruta.mkdir(parents=True, exist_ok=True)
+                (ruta / "DETENER").touch()
 
 
 def coordinador(E, nombre, estado):
@@ -226,9 +258,15 @@ def vigilar(E, puerto):
                 rutas = proyectos(E)
                 for nombre in servicios.keys() - rutas.keys():
                     servicios.pop(nombre).detener()
-                for nombre in rutas.keys() - servicios.keys():
+                with laboratorio.bloqueo(estado, "seleccion"):
+                    elegidos = seleccionados(E, rutas)
+                for nombre in elegidos:
+                    if nombre in servicios:
+                        continue
                     servicios[nombre] = coordinador(E, nombre, rutas[nombre])
                 for servicio in (panel, *servicios.values()):
+                    if not servicio.es_panel and servicio.proyecto not in elegidos and not servicio.proceso:
+                        continue
                     try:
                         servicio.paso(E.LAB)
                     except OSError as exc:
@@ -284,6 +322,10 @@ def comando(E, args):
         grupo = p.add_mutually_exclusive_group(required=True)
         grupo.add_argument("--activar", action="store_true")
         grupo.add_argument("--desactivar", action="store_true")
+    else:
+        grupo = p.add_mutually_exclusive_group()
+        grupo.add_argument("--arrancar", nargs="+", metavar="PROYECTO")
+        grupo.add_argument("--parar", nargs="+", metavar="PROYECTO")
     a = p.parse_args(resto)
     if not 1 <= a.puerto <= 65535:
         p.error("el puerto debe estar entre 1 y 65535")
@@ -294,6 +336,12 @@ def comando(E, args):
             autoarranque(E.LAB, a.activar, a.puerto)
             print("Autoarranque activado." if a.activar else "Autoarranque desactivado.")
         else:
+            if a.arrancar or a.parar:
+                seleccionar(E, a.arrancar or a.parar, parar=bool(a.parar))
+                if a.parar:
+                    return
             vigilar(E, a.puerto)
+    except ValueError as exc:
+        p.error(str(exc))
     except (OSError, subprocess.CalledProcessError) as exc:
         p.exit(1, f"{nombre}: {exc}\n")

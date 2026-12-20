@@ -16,6 +16,27 @@ python3 equipo.py importar family-finance --repo omenorgonza/family-finance --de
 python3 equipo.py nuevo contestspy --repo contestspy --stack vacio --descripcion "…"
 ```
 
+## Dos proyectos a la vez
+
+En Linux o WSL puedes tener varios proyectos configurados y hasta dos activos.
+Sustituye `uno` y `dos` por los nombres que muestra `python3 equipo.py proyectos`.
+
+```bash
+python3 equipo.py vigilante --arrancar uno dos
+# En otra terminal, para ambos al acabar sus tareas
+python3 equipo.py vigilante --parar uno dos
+```
+
+El primer comando también abre el panel si el vigilante aún no está en marcha.
+Los demás proyectos quedan parados. Si ya hay otro activo que impide el arranque,
+páralo primero y espera a que termine. La parada se conserva al reiniciar el vigilante.
+Sin opciones, el vigilante da prioridad a los proyectos activos y completa las plazas
+por orden alfabético entre los que no tienen señal de parada.
+
+Con actualización automática, un coordinador actualiza el laboratorio y comprueba
+el código. El otro espera el resultado y, si ha pasado la comprobación, se reinicia
+con el mismo código sin repetir la descarga.
+
 ## El día a día
 
 1. Apunta ideas en **Backlog** (web, móvil o el formulario «Nueva tarea» del [panel](panel.md)). Una issue abierta en el
