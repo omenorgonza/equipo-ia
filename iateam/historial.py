@@ -58,6 +58,9 @@ def _ciclos(ruta):
                         if type(n) is int:
                             anotar(n, clave, dia, resumen=True)
             detalles.clear()
+        elif texto.startswith(_CORTES):
+            detalles.clear()  # ciclo cortado sin resumen: sus detalles no anulan resúmenes posteriores
+        # El panel captura la salida de `reanudar`: solo cuenta si llega al log; si no, queda «desconocida».
         elif manual := re.match(r"#(\d+) marcada como pendiente \(paso completado:", texto):
             anotar(int(manual[1]), "ordenes_aplicadas", dia)
         elif evento := re.match(r"#(\d+): (.*)", texto):
@@ -97,15 +100,16 @@ def _actividad(ruta: Path, periodo) -> str:
         eventos = _ciclos(ruta.parent / "vigilar.log")
     except (OSError, sqlite3.Error):
         return "sin datos"
-    pausas, propietarios = defaultdict(Counter), defaultdict(set)
+    # actividad_diaria guarda como mucho un «Desbloqueado» por tarjeta y día: basta con los días.
+    pausas, propietarios = defaultdict(set), defaultdict(set)
     for repo, n in repos:
         propietarios[n].add(repo)
     for repo, n, fecha in filas:
         propietarios[n].add(repo)
         try:
-            pausas[n][date.fromisoformat(fecha).isoformat()] += 1
+            pausas[n].add(date.fromisoformat(fecha).isoformat())
         except (ValueError, TypeError):
-            pausas[n][""] += 1
+            pausas[n].add("")
     total = desconocidas = libres = 0
     for n, marcas in eventos.items():
         llegada = marcas.get("revision")
@@ -114,7 +118,8 @@ def _actividad(ruta: Path, periodo) -> str:
         total += 1
         if marcas.get("ordenes_aplicadas"):
             continue
-        pendientes = (d for d, cantidad in pausas[n].items() if cantidad > marcas["automaticas"][d])
+        # Varias reanudaciones del mismo día las delata la marca BLOQUEADA sin emparejar, no este cruce.
+        pendientes = (d for d in pausas[n] if not marcas["automaticas"][d])
         if (len(propietarios[n]) != 1 or marcas.get("sin_origen") or marcas.get("bloqueada")
                 or any(d <= llegada for d in pendientes)):
             desconocidas += 1
@@ -135,6 +140,7 @@ def _firma(*rutas):
     return firmas
 
 
+_CORTES = ("Vigilando ", "Interrumpido por el usuario.", "Coordinador detenido.", "Error de red consultando la cola")
 _FECHA = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})(?=[ T\]])")
 _HORA = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)\]")
 _ROTA = re.compile(r"^\[\d{1,2}:\d{2}:\d{2}\]")  # marca de reloj imposible: esa línea no se rellena
