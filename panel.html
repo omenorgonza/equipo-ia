@@ -489,6 +489,7 @@ function pintar() {
   document.getElementById("atencion").innerHTML = urgente.length ? urgente.map(a => `
     <div class="at ${a.nivel} ${a.tipo === "atasco" ? "atasco" : ""}"><span class="p c-${esc(a.color)}">${esc(a.proyecto)}</span>
       <div class="t">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.texto)}</a>` : esc(a.texto)}
+        ${a.tipo === "bloqueo" && a.diagnostico ? " · " + esc(a.diagnostico) : ""}
         ${a.tipo === "bloqueo" ? botonesPausa(a.proyecto, a) + htmlAvisoPausa(a) : (a.opciones || []).length ? `<span class="luego opciones">${a.opciones.map(esc).join("<br>")}</span>` : ""}</div>
       ${a.arrancar ? `<button class="mini primary" onclick="accion('${a.proyecto}','arrancar')">Arrancar equipo</button>` : ""}
       ${a.actualizar ? `<button class="mini primary" onclick="actualizarAhora()">Actualizar ahora</button>` : ""}
