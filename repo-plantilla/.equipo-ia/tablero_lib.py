@@ -1,5 +1,4 @@
-"""Acceso al GitHub Project (v2) del equipo con `gh api graphql`; lo usan el coordinador y los workflows.
-Campos: Estado (verdad), Prioridad, Bloqueo, Siguiente (`recomendar`) y Agente (`plan_agentes`). Solo stdlib."""
+"""Acceso al GitHub Project v2 y recomendaciones para el coordinador y los workflows del equipo."""
 from __future__ import annotations
 
 from functools import cache
@@ -10,9 +9,11 @@ import re
 import subprocess
 import shutil
 
-from ci_lib import _comparar, _orden_check, _resultado, checks_por_repo, estado_ci as _estado_ci  # noqa: F401
+from ci_lib import _comparar, _orden_check, _resultado, checks_por_repo, resumen_ci, estado_ci as _estado_ci  # noqa: F401  (resumen_ci para el ensayo 06)
 
 _CAMPOS_CI = "name context conclusion state status detailsUrl targetUrl startedAt createdAt headSha sha".split()
+_terminadas: dict[str, dict] = {}
+
 
 def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, requeridos=None) -> dict:
     """ci_lib.estado_ci con tipos validados, SHA fiables y sin ejecución de referencia si es ambiguo (#344)."""
@@ -26,12 +27,10 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     r = _estado_ci(rollup, sha, cancelada, fiable if sha else None, requeridos)
     return dict(r, ejecucion=None) if r["estado"] == "ambiguo" else r
 
-def resumen_ci(rollup: list[dict] | None) -> str:
-    return estado_ci([{"name": str(i), **c} for i, c in enumerate(rollup or [])])["estado"]
 
-BACKLOG, PLANNING, TODO, DOING, REVIEW, DONE, PRO = (
-    "Backlog", "Planning", "To Do", "Doing", "Testing / Review", "Done", "PRO")
-ESTADOS = [BACKLOG, PLANNING, TODO, DOING, REVIEW, DONE, PRO]
+# --------------------------------------------------------------------------- campos y vistas del tablero
+ESTADOS = ["Backlog", "Planning", "To Do", "Doing", "Testing / Review", "Done", "PRO"]
+BACKLOG, PLANNING, TODO, DOING, REVIEW, DONE, PRO = ESTADOS
 PRIORIDADES = ["P0 urgente", "P1 alta", "P2 normal", "P3 baja"]
 CAMPO_ESTADO, CAMPO_PRIORIDAD, CAMPO_BLOQUEO, CAMPO_SIGUIENTE = "Estado", "Prioridad", "Bloqueo", "Siguiente"
 CAMPOS_TEXTO = (CAMPO_BLOQUEO, CAMPO_SIGUIENTE)
@@ -39,26 +38,30 @@ CAMPO_AGENTE = "Agente"
 SIN_AGENTE = "sin-agente-activo"   # única opción del campo Agente si no queda ningún agente activo (se revierte)
 AGENTE_EDITABLE = (BACKLOG, PLANNING, TODO)  # columnas en las que el agente de una tarjeta se puede cambiar
 NOMBRE_AGENTE_OK = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+VISTA_TABLERO = "Tablero"
+ARREGLO_AGRUPACION = f"Vista {VISTA_TABLERO} → Column by → {CAMPO_ESTADO} → Save"
+ARREGLO_AGENTE_VISIBLE = (f"Vista {VISTA_TABLERO} → menú ▾ de la vista → Fields → marca {CAMPO_AGENTE} → Save "
+                          f"(se verá y se podrá cambiar en cada tarjeta, también en el móvil)")
+
 
 def rango_prioridad(valor: str | None) -> int:
     """P0 → 0 … P3 → 3; sin prioridad, después de P3."""
-    if valor and len(valor) >= 2 and valor[0] == "P" and valor[1].isdigit():
-        return int(valor[1])
-    return 9
+    return int(valor[1]) if valor and len(valor) >= 2 and valor[0] == "P" and valor[1].isdigit() else 9
+
 
 def prioridad_por_codigo(codigo: str) -> str:
     return next((p for p in PRIORIDADES if p.startswith(codigo)), "P2 normal")
 
+
 class ErrorTablero(RuntimeError):
     pass
 
-VISTA_TABLERO = "Tablero"
-ARREGLO_AGRUPACION = f"Vista {VISTA_TABLERO} → Column by → {CAMPO_ESTADO} → Save"
 
 def agrupacion_vista(vista: dict) -> list[str]:
     """Campos por los que una vista agrupa en columnas (ProjectV2View.verticalGroupByFields)."""
     nodos = ((vista or {}).get("verticalGroupByFields") or {}).get("nodes") or []
     return [n["name"] for n in nodos if n and n.get("name")]
+
 
 def aviso_agrupacion(info: dict) -> str | None:
     """Aviso si la vista «Tablero» (Board) no agrupa sus columnas por Estado; None si está bien o no existe."""
@@ -75,8 +78,6 @@ def aviso_agrupacion(info: dict) -> str | None:
     actual = ", ".join(campos) or "ningún campo"
     return f"La vista «{VISTA_TABLERO}» agrupa las columnas por {actual}, no por {CAMPO_ESTADO}: {ARREGLO_AGRUPACION}"
 
-ARREGLO_AGENTE_VISIBLE = (f"Vista {VISTA_TABLERO} → menú ▾ de la vista → Fields → marca {CAMPO_AGENTE} → Save "
-                          f"(se verá y se podrá cambiar en cada tarjeta, también en el móvil)")
 
 def campos_visibles(vista: dict) -> list[str] | None:
     """Campos que muestra una vista (ProjectV2View.fields). None si la lectura no los trae."""
@@ -84,9 +85,9 @@ def campos_visibles(vista: dict) -> list[str] | None:
         return None
     return [n["name"] for n in vista["fields"].get("nodes") or [] if n and n.get("name")]
 
+
 def aviso_agente_visible(info: dict) -> str | None:
-    """Aviso si la vista «Tablero» no muestra el campo Agente (la API no deja mostrarlo: `ARREGLO_AGENTE_VISIBLE`).
-    None si está bien, si no hay campo o si no hay vista «Tablero»."""
+    """Avisa si existe el campo Agente y la vista Tablero lo oculta. Solo se puede mostrar desde la interfaz."""
     if CAMPO_AGENTE not in {f.get("name") for f in (info.get("fields") or {}).get("nodes") or [] if f}:
         return None
     vista = next((v for v in (info.get("views") or {}).get("nodes") or []
@@ -95,6 +96,7 @@ def aviso_agente_visible(info: dict) -> str | None:
     if visibles is None or CAMPO_AGENTE in visibles:
         return None
     return f"El campo {CAMPO_AGENTE} no se ve en las tarjetas de la vista «{VISTA_TABLERO}»: {ARREGLO_AGENTE_VISIBLE}"
+
 
 class Tablero:
     def __init__(self, owner: str, numero: int, owner_tipo: str = "user", gh_bin: list[str] | None = None,
@@ -213,8 +215,7 @@ class Tablero:
         self.graphql(q, p=self.id, i=item_id, f=f["id"], t=texto[:1000])
 
     def asegurar_opciones(self, campo: str, opciones: list[str]) -> str | None:
-        """Campo single select `campo` con exactamente `opciones` (en ese orden): lo crea si falta y, si sus opciones
-        no coinciden, las sustituye. Devuelve «creado», «opciones» o None (ya estaba al día)."""
+        """Sincroniza opciones en orden. Devuelve «creado», «opciones» si las sustituye o None si ya coinciden."""
         malos = [o for o in opciones if not NOMBRE_AGENTE_OK.match(o)]
         if malos or not opciones:
             raise ErrorTablero(f"Opciones no válidas para {campo!r}: {malos or 'ninguna'}")
@@ -253,7 +254,8 @@ class Tablero:
 
     def siguiente(self, repos: list[str], escribir: bool = False, items: list[dict] | None = None,
                   solapes: bool = True, requeridos_por_repo: dict | None = None) -> dict:
-        """Recomienda con las PR abiertas y, si se pide, actualiza el campo Siguiente."""
+        """Recomienda y, si se pide, actualiza Siguiente. Con solapes, comprueba archivos comunes en To Do.
+        Añade escritas (número de cambios o None si no se escribe) y error_prs (último error al listar PR o None)."""
         items = self.items() if items is None else items
         prs, error, sin_prs = {}, None, set()
         for repo in repos:
@@ -275,8 +277,10 @@ class Tablero:
             rec["escritas"] = escribir_siguiente(self, items, parcial, solo=todo | set(rec["distintivos"]))
         return rec
 
+
 # --------------------------------------------------------------------------- siguiente paso recomendado
 VACIOS = ("", "_No response_", "-", "ninguna", "ninguno", "Ninguna", "Ninguno")
+
 
 def datos_cuerpo(cuerpo: str) -> dict:
     """Agente, archivos permitidos, dependencias y prueba de una issue con el formato de la plantilla."""
@@ -301,53 +305,55 @@ def datos_cuerpo(cuerpo: str) -> dict:
             "subtareas": numeros_de_lista(v(SECCION_SUBTAREAS)),
             "madre": (numeros_de_lista(v(SECCION_MADRE)) or [None])[0]}
 
+
 # --------------------------------------------------------------------------- tareas grandes y subtareas (#68)
 SECCION_SUBTAREAS = "subtareas"      # «### Subtareas» de la madre: una línea «- #N título» por hija, en orden
 SECCION_MADRE = "tarea madre"        # «### Tarea madre» de cada hija: «#N»
 SIN_DIVIDIR = "sin-dividir"          # etiqueta: la tarea grande se hace entera, sin pasar por planificar
+ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
+
 
 def numeros_de_lista(texto: str) -> list[int]:
     """Números de issue al principio de cada línea («- #12 título» o «#12»): un «#5» dentro de un título no cuenta."""
-    salida = []
-    for l in (texto or "").splitlines():
-        m = re.match(r"^\s*(?:[-*+]\s*)?#(\d+)\b", l)
-        if m and int(m.group(1)) not in salida:
-            salida.append(int(m.group(1)))
-    return salida
+    patron = re.compile(r"^\s*(?:[-*+]\s*)?#(\d+)\b")
+    return list(dict.fromkeys(int(m[1]) for linea in (texto or "").splitlines() if (m := patron.match(linea))))
+
 
 def sin_dividir(etiquetas) -> bool:
     return SIN_DIVIDIR in {str(e).strip().lower() for e in etiquetas or []}
+
 
 def archivos_de_codigo(archivos: list[str]) -> list[str]:
     """Archivos permitidos que son código: sin README, docs ni ensayos (los mismos que no cuentan como solape)."""
     return [a for a in archivos or [] if a and not solape_inofensivo(a)]
 
+
 def es_madre(it: dict) -> bool:
     """Tarjeta dividida en subtareas (su cuerpo tiene la sección «### Subtareas»)."""
     return bool(datos_cuerpo(it.get("cuerpo") or "")["subtareas"])
+
 
 def hija_hecha(it: dict) -> bool:
     """Hecha solo con la issue cerrada: Done o PRO con la issue abierta no basta (la madre se cerraría antes)."""
     return it.get("abierta") is False
 
+
 def progreso_subtareas(madre: dict, items: list[dict]) -> dict | None:
-    """{"total", "hechas", "hijas": [{numero, estado, hecha}]} de una madre; None si no está dividida. Una hija que no
-    está en `items` (fuera del tablero) queda con `hecha` None: quien llama decide si la consulta aparte."""
+    """Total, hechas e hijas de una madre dividida. Las hijas fuera del tablero tienen hecha=None."""
     hijas = datos_cuerpo(madre.get("cuerpo") or "")["subtareas"]
     if not hijas:
         return None
     repo = (madre.get("repo") or "").lower()
     indice = {(it["repo"].lower(), it["numero"]): it for it in items if it.get("repo")}
-    lista = []
-    for n in hijas:
-        it = indice.get((repo, n))
-        lista.append({"numero": n, "estado": it.get("estado") if it else None,
-                      "hecha": hija_hecha(it) if it else None})
+    lista = [{"numero": n, "estado": it.get("estado") if it else None, "hecha": hija_hecha(it) if it else None}
+             for n in hijas for it in [indice.get((repo, n))]]
     return {"total": len(hijas), "hechas": sum(1 for x in lista if x["hecha"]), "hijas": lista}
+
 
 def texto_dividida(p: dict) -> str:
     """Campo Siguiente de una madre (#192): «🧩 dividida x/N», x hijas hechas de N, en cualquier columna."""
     return f"🧩 dividida {p['hechas']}/{p['total']}"
+
 
 def solape_inofensivo(ruta: str) -> bool:
     """README, docs y ensayos los tocan casi todas las tareas y se reconcilian sin problema: no hacen esperar."""
@@ -355,21 +361,17 @@ def solape_inofensivo(ruta: str) -> bool:
     base = r.rsplit("/", 1)[-1]
     return base.startswith("readme") or r.startswith("docs/") or "/docs/" in r or "ensayo" in base
 
+
 def archivos_compartidos(a: list[str], b: list[str]) -> list[str]:
     """Archivos (o patrones) que comparten dos listas, sin contar los de solape inofensivo."""
-    comunes = set()
-    for x in a:
-        for y in b:
-            if x == y or fnmatch.fnmatchcase(x, y) or fnmatch.fnmatchcase(y, x):
-                concreto = y if any(c in x for c in "*?[") else x
-                if not (solape_inofensivo(x) or solape_inofensivo(y)):
-                    comunes.add(concreto)
-    return sorted(comunes)
+    return sorted({y if any(c in x for c in "*?[") else x
+                   for x in a if not solape_inofensivo(x) for y in b if not solape_inofensivo(y)
+                   if x == y or fnmatch.fnmatchcase(x, y) or fnmatch.fnmatchcase(y, x)})
 
-ORDEN_LIBRE = "orden:libre"   # etiqueta: la tarjeta de To Do arranca aunque comparta archivos con trabajo en curso
 
 def orden_libre(etiquetas) -> bool:
     return ORDEN_LIBRE in {str(e).strip().lower() for e in etiquetas or []}
+
 
 def respetar_solapes(cfg: dict | None) -> bool:
     """`solapes.respetar` del config.json (por defecto sí; «false», «no», 0… lo apagan)."""
@@ -378,6 +380,7 @@ def respetar_solapes(cfg: dict | None) -> bool:
     if isinstance(valor, str):
         return valor.strip().lower() not in ("false", "0", "no", "off", "falso", "")
     return valor is None or bool(valor)
+
 
 def ocupantes(items: list[dict], prs: dict[tuple[str, int], dict]) -> list[dict]:
     """Lo que ocupa archivos en la cola: PR abiertas y tarjetas en Doing sin PR ([{repo, numero, pr, archivos…}])."""
@@ -388,6 +391,7 @@ def ocupantes(items: list[dict], prs: dict[tuple[str, int], dict]) -> list[dict]
             salida.append({"repo": it["repo"].lower(), "numero": it["numero"], "pr": None,
                            "archivos": datos_cuerpo(it.get("cuerpo") or "")["archivos"], "donde": "doing"})
     return salida
+
 
 def resumir_detalles(detalles: list[str], separador: str = " · ") -> str:
     """Muestra hasta tres detalles en 160 caracteres y cuenta los omitidos."""
@@ -401,6 +405,7 @@ def resumir_detalles(detalles: list[str], separador: str = " · ") -> str:
         if cantidad == 1:  # Conserva la referencia a la PR al final de un solape largo.
             return texto[:limite - 61] + "…" + texto[-60:] + sufijo
     return ""
+
 
 def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict],
                 por_delante: list[dict] = ()) -> dict | None:
@@ -416,18 +421,17 @@ def motivo_cola(repo: str, numero: int, archivos: list[str], ocupado: list[dict]
             donde = "todo" if en_todo else "pr" if o["donde"] == "pr" else "doing"
             if not detalles:
                 primero = {"tras": o["numero"], "pr": None if en_todo else o["pr"], "archivos": comunes, "donde": donde}
-            con = "y va antes en To Do" if en_todo else "con esa tarea en curso"
-            if donde == "pr":
-                con = f"con su PR #{o['pr']}"
+            con = f"con su PR #{o['pr']}" if donde == "pr" else "con esa tarea en curso"
+            if en_todo:
+                con = "y va antes en To Do"
             detalles.append(f"tras #{o['numero']}: comparte {', '.join(comunes[:3])} {con}")
             if en_todo:
                 break
         if detalles:
             return {**primero, "texto": "🟡 en cola " + resumir_detalles(detalles)}
-    return None
 
-_terminadas: dict[str, dict] = {}
 
+# --------------------------------------------------------------------------- PR abiertas y CI
 def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = None, requeridos=None) -> dict[int, dict]:
     """PR abiertas de `repo` por número de issue (rama …/issue-N o «Closes #N»): CI, conflicto y archivos."""
     r = _gh(gh_bin or ["gh"], "pr", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json",
@@ -441,7 +445,9 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
             resp = _gh(gh_bin or ["gh"], *args, env=env)
             datos = json.loads(resp.stdout) if not resp.returncode else {"sin_acceso": True}
             return datos if isinstance(datos, dict) else {}
-        except (OSError, subprocess.TimeoutExpired, ValueError):
+        except (OSError, subprocess.TimeoutExpired):
+            return {"sin_acceso": True}
+        except ValueError:
             return {}
 
     def ejecucion(c):
@@ -461,12 +467,10 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
 
     @cache
     def confirmar(numero):
-        campos = "headRefOid,statusCheckRollup" if sha else "statusCheckRollup"
-        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", campos)
-        if vista.get("statusCheckRollup") != rollup or (sha and vista.get("headRefOid") != sha):
-            return None
-        head = {"sha": sha} if sha else consultar("api", f"repos/{repo}/pulls/{numero}").get("head")
-        return head.get("sha") if isinstance(head, dict) and isinstance(head.get("sha"), str) else None
+        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", "statusCheckRollup,headRefOid")
+        head = vista.get("headRefOid")
+        coincide = (not sha or head == sha) and vista.get("statusCheckRollup") == rollup
+        return head if coincide and isinstance(head, str) and head else None
 
     def sha_de(c):
         run = ejecucion(c)
@@ -499,12 +503,15 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
     _terminadas[repo.lower()] = terminadas
     return salida
 
+
 def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
+
 
 def titulo(it):
     t = it.get("titulo") or ""
     return t if len(t) <= 60 else t[:59] + "…"
+
 
 def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: bool = True,
                prs_ok: bool = True, repos_sin_prs: set[str] | None = None, topes=(), pendientes=None) -> dict:
@@ -518,9 +525,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     madres = {_clave(it): it for it in items if it["abierta"] and datos[_clave(it)]["subtareas"]}
     activas = sorted((it for it in items if it["abierta"] and it["estado"] in (PLANNING, TODO, DOING, REVIEW)
                       and _clave(it) not in madres), key=orden)
-    textos: dict[tuple[str, int], str] = {}
-    for k, it in madres.items():
-        textos[k] = texto_dividida(progreso_subtareas(it, items))
+    textos = {k: texto_dividida(progreso_subtareas(it, items)) for k, it in madres.items()}
     acciones, esperas, en_cola, distintivos, motivos = [], [], [], {}, {}
 
     def agente(it):
@@ -536,6 +541,15 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         motivos[_clave(it)] = tipo
         esperas.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "url": it.get("url")})
         textos[_clave(it)] = f"⏸ {motivo}"
+
+    def encolar(it, causa, tras, texto, motivo):
+        k = _clave(it)
+        motivos[k] = "dependencia" if causa == "dependencia" else "solape"
+        textos[k] = motivo
+        if solapes:
+            distintivos[k] = {"tipo": "en_cola", "texto": texto, "motivo": motivo, "tras": tras}
+        en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": tras,
+                        "causa": causa, "url": it.get("url")})
 
     def deps_sin_integrar(it):
         """(#dep, dónde está) de las dependencias que aún no están integradas (Done/PRO o cerradas)."""
@@ -576,12 +590,11 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         ordenadas.append(sig)
     arreglos, a_integrar = [], set()
     for it in ordenadas:
-        pr = prs.get(_clave(it))
-        n = it["numero"]
+        k, n = _clave(it), it["numero"]
+        pr = prs.get(k)
         if not pr:
             textos[_clave(it)] = "🔍 revisar en GitHub: no encuentro su PR abierta"
             continue
-        k = _clave(it)
         if pr["conflicto"] or pr["ci"] == "rojo":
             motivos[k] = "fallo_real"
             comando = f"reanudar {n} --desde agente"
@@ -605,8 +618,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         accion(it, "arreglar", texto, comando)
 
     # 3) Bloqueadas en To Do / Doing: reanudar. Las de To Do sin bloqueo llevan su distintivo 🟢/🟡 (con `solapes`).
-    ocupado = ocupantes(items, prs) if solapes else []
-    por_delante: list[dict] = []
+    ocupado, por_delante = (ocupantes(items, prs) if solapes else []), []
     for it in activas:
         k = _clave(it)
         pr = prs.get(k)
@@ -619,11 +631,11 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 motivos[k] = "ci_pendiente"
                 textos[k] = f"⏳ espera la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
         elif it["estado"] in (TODO, DOING) and it["bloqueo"]:
-            motivos[_clave(it)] = "fallo_real"
+            motivos[k] = "fallo_real"
             accion(it, "reanudar", f"reanudar {it['numero']} (#{it['numero']} {titulo(it)})", f"reanudar {it['numero']}")
         elif it["estado"] == DOING:
-            motivos[_clave(it)] = "en_curso"
-            textos[_clave(it)] = f"⚙ en curso ({agente(it) or '?'})"
+            motivos[k] = "en_curso"
+            textos[k] = f"⚙ en curso ({agente(it) or '?'})"
         elif it["estado"] == TODO:
             faltan = deps_sin_integrar(it)
             nota = f"; ojo: #{faltan[0][0]} está {faltan[0][1]}" if faltan else ""
@@ -640,50 +652,32 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
                 else:
                     numero = bloquean[0][0]
                     nombre, detalle = f"#{numero}", describir(it, bloquean)
-                motivos[k] = "dependencia"
-                prefijo = "🟡" if solapes else "⏳"
-                texto = f"{prefijo} espera dependencia {nombre}"
-                motivo = textos[k] = f"{prefijo} espera dependencia {detalle}"
-                if solapes:
-                    distintivos[k] = {"tipo": "en_cola", "texto": texto, "motivo": motivo, "tras": numero}
-                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": numero,
-                                "causa": "dependencia", "url": it.get("url")})
+                prefijo = "🟡 espera dependencia" if solapes else "⏳ espera dependencia"
+                encolar(it, "dependencia", numero, f"{prefijo} {nombre}", f"{prefijo} {detalle}")
                 continue
             if not solapes:
-                textos[_clave(it)] = f"⏳ en cola: la cogerá {quien}{nota}"
+                textos[k] = f"⏳ en cola: la cogerá {quien}{nota}"
                 continue
-            archivos = datos[_clave(it)]["archivos"]
+            archivos = datos[k]["archivos"]
             if orden_libre(it["etiquetas"]):
                 # como en el coordinador: arranca sin esperar, pero ocupa sus archivos para las que van detrás
                 por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
-                textos[_clave(it)] = f"🟢 orden libre: la cogerá {quien} aunque comparta archivos{nota}"
-                distintivos[_clave(it)] = {"tipo": "libre", "texto": "🟢 orden libre", "motivo": textos[_clave(it)]}
+                textos[k] = f"🟢 orden libre: la cogerá {quien} aunque comparta archivos{nota}"
+                distintivos[k] = {"tipo": "libre", "texto": "🟢 orden libre", "motivo": textos[k]}
                 continue
             if not prs_ok or it["repo"].lower() in sin_prs:
-                motivos[_clave(it)] = "solape"
-                # sin las PR abiertas de su repo el coordinador no arranca a ciegas: tampoco se anuncia 🟢
-                motivo = ("🟡 en cola: sin comprobar solapes (no pude leer las PR abiertas de su repo); "
-                          "se comprueba en la próxima vuelta")
-                textos[_clave(it)] = motivo
-                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": "🟡 en cola: sin comprobar solapes",
-                                           "motivo": motivo, "tras": None}
-                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": motivo, "tras": None,
-                                "causa": "sin_prs", "url": it.get("url")})
+                encolar(it, "sin_prs", None, "🟡 en cola: sin comprobar solapes",
+                        "🟡 en cola: sin comprobar solapes (no pude leer las PR abiertas de su repo); "
+                        "se comprueba en la próxima vuelta")
                 continue
             m = motivo_cola(it["repo"], it["numero"], archivos, ocupado, por_delante)
             por_delante.append({"repo": it["repo"], "numero": it["numero"], "archivos": archivos})
             if m:
-                motivos[_clave(it)] = "solape"
-                textos[_clave(it)] = m["texto"]
-                distintivos[_clave(it)] = {"tipo": "en_cola", "texto": f"🟡 en cola tras #{m['tras']}",
-                                           "motivo": m["texto"], "tras": m["tras"]}
                 causa = {"pr": "pr", "doing": "en_curso", "todo": "por_delante"}[m["donde"]]
-                en_cola.append({"numero": it["numero"], "repo": it["repo"], "texto": m["texto"], "tras": m["tras"],
-                                "causa": causa, "url": it.get("url")})
+                encolar(it, causa, m["tras"], f"🟡 en cola tras #{m['tras']}", m["texto"])
             else:
-                textos[_clave(it)] = f"🟢 independiente: la cogerá {quien}{nota}"
-                distintivos[_clave(it)] = {"tipo": "independiente", "texto": "🟢 independiente",
-                                           "motivo": textos[_clave(it)]}
+                textos[k] = f"🟢 independiente: la cogerá {quien}{nota}"
+                distintivos[k] = {"tipo": "independiente", "texto": "🟢 independiente", "motivo": textos[k]}
 
     # 4) Planning: pasar a To Do lo que puede empezar ya; el resto espera con su motivo.
     recomendadas = []  # (tarjeta, archivos)
@@ -745,6 +739,7 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
     return {"acciones": acciones, "esperas": esperas, "en_cola": en_cola, "tarjetas": tarjetas,
             "distintivos": distintivos, "resumen": resumen, "motivos": motivos}
 
+
 def escribir_siguiente(t: Tablero, items: list[dict], rec: dict, solo: set | None = None) -> int:
     """Escribe el campo Siguiente que cambie (con `solo`, solo esas claves); devuelve cuántas escrituras hizo."""
     if CAMPO_SIGUIENTE not in t.campos:
@@ -760,15 +755,18 @@ def escribir_siguiente(t: Tablero, items: list[dict], rec: dict, solo: set | Non
             escritas += 1
     return escritas
 
+
 # --------------------------------------------------------------------------- agente asignado (campo Agente)
 def clave_tarjeta(it: dict) -> str:
     """Clave de una tarjeta en el recuerdo de la sincronización del campo Agente: «owner/repo#N»."""
     return f"{it['repo'].lower()}#{it['numero']}"
 
+
 def agente_por_etiquetas(etiquetas, etiqueta_de: dict[str, str]) -> str | None:
     """Agente cuya etiqueta lleva la tarjeta (`etiqueta_de`: agente → etiqueta). None si no hay una sola."""
     c = [n for n, e in etiqueta_de.items() if e in set(etiquetas or [])]
     return c[0] if len(c) == 1 else None
+
 
 def plan_agentes(items: list[dict], etiqueta_de: dict[str, str], activos: list[str],
                  recuerdo: dict[str, str]) -> list[dict]:
@@ -806,10 +804,13 @@ def plan_agentes(items: list[dict], etiqueta_de: dict[str, str], activos: list[s
         acciones.append({**base, "tipo": "revertir", "agente": objetivo, "motivo": motivo})
     return acciones
 
+
+# --------------------------------------------------------------------------- acceso a GitHub
 def _gh(gh_bin: list[str], *args, env=None) -> subprocess.CompletedProcess:
     exe = shutil.which(gh_bin[0])
     return subprocess.run(([exe] if exe else [gh_bin[0]]) + list(gh_bin[1:]) + list(args), capture_output=True,
                           text=True, encoding="utf-8", errors="replace", env=env or os.environ.copy(), timeout=120)
+
 
 def comprobar_acceso(repo: str, owner: str, numero: int | None, owner_tipo: str = "user",
                      gh_bin: list[str] | None = None, env: dict | None = None, identidad: str = "") -> list[dict]:
@@ -822,8 +823,7 @@ def comprobar_acceso(repo: str, owner: str, numero: int | None, owner_tipo: str 
                     "comprobar": como, "identidad": identidad})
 
     r = _gh(gh_bin, "api", "user", "--jq", ".login", env=env)
-    quien = r.stdout.strip() or "(token sin acceso a /user: típico de GITHUB_TOKEN)"
-    identidad = identidad or quien
+    identidad = identidad or r.stdout.strip() or "(token sin acceso a /user: típico de GITHUB_TOKEN)"
     r = _gh(gh_bin, "issue", "list", "--repo", repo, "--state", "all", "--limit", "1", "--json", "number", env=env)
     anotar(f"Issues de {repo} (lectura)", r.returncode == 0, r.stderr or "OK",
            "classic: repo · fine-grained: Issues read · GITHUB_TOKEN: issues: read",
