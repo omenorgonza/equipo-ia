@@ -1,16 +1,20 @@
 """Entrega del autor con grupos simulados."""
 
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from herramientas.grupos_afectados import seleccionar, todos_los_grupos
+import coordinador as C
 from iateam import ensayo_local as local
 
 
 class EnsayoLocal(unittest.TestCase):
     def setUp(self):
+        self.wt = Path(local.__file__).resolve().parents[1]
+        self.permitidos = ["*"]
         self.equipo = MagicMock()
         self.equipo.cfg = {"ensayo_local": True, "timeout_agente_s": 90}
         self.equipo.cambios.return_value = ["panel.py"]
@@ -30,18 +34,85 @@ class EnsayoLocal(unittest.TestCase):
             r.timeout = codigo == -9
             resultados.append(r)
         self.ejecutar.side_effect = resultados
-        resultado = local.entrega(self.equipo, 42, "codex", Path(local.__file__).resolve().parents[1],
-                                  "base", {"archivos": ["*"]}, "tarea", self.autor)
+        resultado = local.entrega(self.equipo, 42, "codex", self.wt,
+                                  "base", {"archivos": self.permitidos}, "tarea", self.autor)
         self.assertIs(resultado, self.autor.return_value)
         self.assertEqual(self.ejecutar.call_count, len(codigos))
 
     def test_verde_mismos_grupos_que_ci(self):
         archivos = ["panel.py", "diagnosticos.py", "docs/ensayo.md"]
         self.equipo.cambios.return_value = archivos
-        grupos = seleccionar(archivos, todos_los_grupos())["grupos"]
-        self.entregar(*([0] * len(grupos)))
-        self.assertEqual([int(c.args[0][3]) for c in self.ejecutar.call_args_list], grupos)
+        self.entregar(0, 0, 0)
+        self.assertEqual([c.args[0][3] for c in self.ejecutar.call_args_list], ["6", "8", "9"])
         self.autor.assert_called_once_with("tarea")
+
+    def test_cambios_frente_al_diff_de_ci(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.wt, text=True).strip()
+
+        if subprocess.call(["git", "rev-parse", "--verify", "-q", "HEAD^"], cwd=self.wt,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            self.skipTest("sin historial local para comparar")
+        ci = git("-c", "core.quotepath=false", "diff", "--name-only", "HEAD^...HEAD").splitlines()
+        with tempfile.TemporaryDirectory() as carpeta:
+            wt = Path(carpeta) / "copia"
+            wt.mkdir()
+            env = {"GIT_DIR": git("rev-parse", "--absolute-git-dir"), "GIT_WORK_TREE": str(wt),
+                   "GIT_INDEX_FILE": str(Path(carpeta) / "indice")}
+            with patch.dict(os.environ, env):
+                git("read-tree", "HEAD")
+                git("checkout-index", "--all")
+                equipo = C.Procesador.__new__(C.Procesador)
+                equipo.cfg = {"git_bin": ["git"], "clon_local": str(wt)}
+                equipo.git = C.Git(equipo.cfg)
+                self.assertEqual(equipo.cambios(wt, "HEAD^"), sorted(ci))
+                (wt / "nuevo_419.py").touch()
+                self.assertEqual(equipo.cambios(wt, "HEAD^"), sorted(ci + ["nuevo_419.py"]))
+
+    def test_mapa_del_worktree(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz, self.wt = self.wt, Path(carpeta)
+            selector = Path("herramientas/grupos_afectados.py")
+            (self.wt / selector).parent.mkdir()
+            texto = (raiz / selector).read_text(encoding="utf-8")
+            (self.wt / selector).write_text(texto.replace('("panel.py", (6,))', '("panel.py", (8,))'),
+                                            encoding="utf-8")
+            (self.wt / local.SCRIPT).parent.mkdir()
+            (self.wt / local.SCRIPT).touch()
+            ensayo = self.wt / "pruebas-dobles/ensayo"
+            ensayo.mkdir()
+            for grupo in ("06", "08"):
+                (ensayo / f"{grupo}-prueba.sh").touch()
+            self.entregar(0)
+            self.assertEqual(self.ejecutar.call_args.args[0][3], "8")
+
+    def test_reintento_fallido_conserva_resultado_y_evidencia(self):
+        self.autor.side_effect = [self.autor.return_value, (subprocess.CompletedProcess([], -9), {})]
+        self.entregar(1)
+        self.assertEqual(self.autor.call_count, 2)
+        self.assertIn("código -9", self.log.call_args.args[0])
+
+    def test_presupuesto_conjunto_agotado_entre_grupos(self):
+        self.equipo.cambios.return_value = ["diagnosticos.py"]
+        with patch.object(local, "time") as reloj:
+            reloj.monotonic.side_effect = [0, 1, 300]
+            self.entregar(0)
+        self.assertEqual(self.ejecutar.call_args.kwargs["timeout"], 299)
+        self.assertIn("tiempo agotado", self.log.call_args.args[0])
+
+    def test_estandares_temporales(self):
+        self.permitidos = ["panel.py"]
+        self.equipo.cambios.side_effect = [["AGENTS.md", "panel.py"], ["panel.py"]]
+        with patch.object(C, "quitar_estandares") as quitar:
+            self.entregar(0)
+        quitar.assert_called_once_with(self.equipo.cfg, self.wt)
+
+    def test_omision_por_alcance_queda_registrada(self):
+        self.permitidos = ["panel.py"]
+        self.equipo.cambios.return_value = ["AGENTS.md", "panel.py"]
+        with patch.object(C, "quitar_estandares"):
+            self.entregar()
+        self.assertIn("fuera de alcance: AGENTS.md", self.log.call_args.args[0])
 
     def test_reintenta_con_log_y_recalcula(self):
         self.equipo.cambios.side_effect = [["panel.py"], ["diagnosticos.py"]]
