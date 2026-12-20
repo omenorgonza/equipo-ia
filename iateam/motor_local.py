@@ -28,9 +28,18 @@ def en_wsl():
 
 def cliente_windows(binario):
     ruta = Path(binario.lower())
-    return ruta.suffix in (".exe", ".cmd", ".bat") or (
-        not ruta.suffix and re.match(r"^/mnt/[a-z]/", str(ruta)) is not None
-        and (ruta.parent.name == "npm" or Path(binario + ".cmd").is_file()))
+    if ruta.suffix:
+        return ruta.suffix in (".exe", ".cmd", ".bat")
+    if not re.match(r"^/mnt/[a-z]/", str(ruta)):
+        return False
+    if ruta.parent.name != "npm" and not Path(binario + ".cmd").is_file():
+        return False
+    try:
+        with Path(binario).open("rb") as archivo:
+            inicio = archivo.read(4096)
+    except OSError:
+        return False
+    return inicio.startswith(b"#!") and b"basedir=" in inicio and b"node_modules/" in inicio
 
 
 def configurar_cliente(cfg, binario):
@@ -68,6 +77,8 @@ def powershell(comando):
 def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
     url = cfg["ollama_url"].rstrip("/") + ruta
     if cfg.get("_ollama_windows") and ruta in ("/api/tags", "/api/ps"):
+        if urlsplit(url).hostname == "localhost":
+            url = re.sub(r"(?<=://)localhost(?=[:/])", "127.0.0.1", url, count=1, flags=re.I)
         destino = url.replace("'", "''")
         consulta = (f"(Invoke-WebRequest -UseBasicParsing -Uri '{destino}' "
                     f"-TimeoutSec {int(timeout)} -ErrorAction Stop).Content")
@@ -213,8 +224,17 @@ def _mensajes_error(dato, error=False):
         yield dato
 
 
+_PREFIJO = re.compile(
+    r"^(?:\[[^]]+\]\s*)?(?:ollama(?: error)?[: ]\s*)?(?:(?:error|API(?:Call)?Error):\s*)?"
+    r"(?:500 Internal Server Error:\s*)?(?:model\s+)?", re.I)
+
+
+def _fallo_carga(mensaje):
+    return CARGA.match(mensaje, _PREFIJO.match(mensaje).end())
+
+
 def comprobar_carga(r, ultima_linea):
-    for salida in (r.stderr, r.stdout):
+    for es_stdout, salida in ((False, r.stderr), (True, r.stdout)):
         # Con éxito solo cuenta el diagnóstico final explícito del cliente.
         lineas = (salida or "").splitlines() if r.returncode else [salida]
         bloque = False
@@ -228,16 +248,51 @@ def comprobar_carga(r, ultima_linea):
             if r.returncode and linea.startswith("{"):
                 try:
                     fallo = next((m for msg in _mensajes_error(json.loads(linea))
-                                  if (m := CARGA.search(msg))), None)
+                                  if (m := _fallo_carga(msg.strip()))), None)
                 except (ValueError, RecursionError):
                     continue
-            elif r.returncode and re.match(
-                    r"^(?:\[[^]]+\]\s*)?(?:error:|ERROR\s+service=|ollama(?: error)?:|API(?:Call)?Error:|500 Internal Server Error:)",
-                    linea, re.I):
-                fallo = CARGA.search(linea)
+            elif r.returncode and linea.startswith("ERROR service="):
+                mensaje = re.search(r'\b(?:message|error|msg)="?([^"]+)', linea)
+                fallo = mensaje and _fallo_carga(mensaje[1])
+            elif r.returncode and es_stdout and not _PREFIJO.match(linea).end():
+                # En la transcripción exigimos una marca de diagnóstico.
+                continue
+            elif r.returncode or not linea.lower().startswith(("[", "api")):
+                fallo = _fallo_carga(linea)
             else:
-                prefijo = re.match(r"^(?:ollama(?::| error:)?\s+)?(?:error:\s*)?"
-                                   r"(?:500 Internal Server Error:\s*)?(?:model\s+)?", linea, re.I)
-                fallo = CARGA.match(linea, prefijo.end())
+                continue
             if fallo:
                 raise NoDisponible(f"Ollama no pudo cargar el modelo ({fallo.group()})")
+
+
+__test__ = {"cliente": r"""
+>>> from unittest.mock import patch, mock_open
+>>> cfg = {"ollama_url": "http://localhost:11434"}
+>>> ruta = "/mnt/c/npm/agente"
+>>> with patch.object(Path, "open", mock_open(read_data=b"\x7fELF")):
+...     cliente_windows(ruta)
+False
+>>> with patch.object(Path, "open", mock_open(read_data=b"#!/bin/sh\nbasedir=x\nnode_modules/a")), patch(__name__ + ".en_wsl", return_value=True), patch.object(shutil, "which", return_value=ruta):
+...     win = configurar_cliente(cfg, "agente")
+>>> assert win["_ollama_windows"]
+>>> with patch.object(subprocess, "check_output", return_value=b"{}") as ps:
+...     _ = ollama_get(dict(win, _esperar_arranque=True), "/api/tags")
+>>> orden = ps.call_args.args[0][-1]
+>>> ps.call_count == 1 and "1..10" in orden and "127.0.0.1:11434/api/tags" in orden
+True
+""", "carga": r"""
+>>> def falla(texto):
+...     try:
+...         comprobar_carga(subprocess.CompletedProcess([], 1, texto), str.strip)
+...     except NoDisponible:
+...         return True
+...     return False
+>>> falla("Error: assert 'out of memory' in msg\n```\nError: out of memory\n```")
+False
+>>> falla('inicio\n{"error":{"message":"model requires more system memory"}}\nfin')
+True
+>>> falla("out of memory en las pruebas\nfailed to load model es el texto esperado")
+False
+>>> falla("inicio\nAPIError: CUDA out of memory\nfin")
+True
+"""}

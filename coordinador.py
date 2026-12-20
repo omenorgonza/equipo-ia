@@ -58,6 +58,11 @@ from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  #
 from iateam.motor_local import ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV, ensayo_local, flecos as FLECOS  # noqa: E402
 from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
+# El panel importa el coordinador mediante equipo y comparte esta plantilla.
+D.PLANTILLAS_AVISO["motor-local"] = (
+    D.PLANTILLAS_AVISO["motor-local"][0],
+    "Los commits se conservan. Al reintentar se pueden descartar cambios sin confirmar.")
+
 # Multiproyecto: EQUIPO_IA_PROYECTO=<nombre> → proyectos/<nombre>/ (config, estado, worktrees, clon).
 # Sin la variable, modo de un solo proyecto (compatibilidad con la v3).
 PROYECTO = os.environ.get("EQUIPO_IA_PROYECTO") or None
@@ -4071,8 +4076,6 @@ class Procesador:
             extra["reanudar_en"] = D.hora_local(cuando)
             log(f"#{numero}: sin cuota; la reanudo sola a las {extra['reanudar_en']}")
         diag = D.diagnosticar(b.causa, numero, texto_ev, extra)
-        if diag["caso"] == "motor-local":
-            diag["perdido"] = "Los commits se conservan. Al reintentar se pueden descartar cambios sin confirmar."
         diag["explicacion"] = publicable(diag["explicacion"])  # El log puede contener secretos o menciones.
         h = D.huella(diag["caso"], b.causa, diag["detalle"])
         clave = f"issue-{numero}"
@@ -4726,11 +4729,8 @@ class Procesador:
                 intentos.append(intento)
                 t = self._tiempos(con, n)
                 t["fallos_agente"] = ((t.get("fallos_agente") or []) + [intento])[-6:]
-                cuenta = t.get("fallos_cuenta") or {}
-                cuenta[agente] = cuenta.get(agente, 0) + 1
-                t["fallos_cuenta"] = cuenta
                 actualizar(con, self.repo, n, tiempos=json.dumps(t))
-                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, cuenta[agente])
+                self._escalar_por_fallos(con, issue_gh, agente, siguiente, intentos, 0, nota=intento["causa"])
             except Bloqueo as b:
                 if not (b.culpa and self.cfg["escalar_fallos"]) or len(intentos) > self._max_intentos():
                     raise
@@ -4812,7 +4812,8 @@ class Procesador:
         actualizar(con, self.repo, numero, agente=senior, tiempos=json.dumps(t))
         progreso_agente(numero, senior)
         papel = "al senior" if senior == self.cfg["revision"].get("senior") else "en la cadena de escalado a"
-        log(f"#{numero}: '{junior}' falló {veces} {'vez' if veces == 1 else 'veces'}; escala {papel} '{senior}'")
+        motivo = f"falló {veces} {'vez' if veces == 1 else 'veces'}" if veces else "sin intento computable"
+        log(f"#{numero}: '{junior}' {motivo}; escala {papel} '{senior}'")
         self._avisar_escalada_fallos(con, issue_gh)
 
     def _nota_desborde(self, b: Bloqueo, numero: int) -> str:
@@ -7799,6 +7800,22 @@ def main() -> None:
         global CODIGO_ARRANQUE
         CODIGO_ARRANQUE = D.sha_codigo(LAB)  # el código que este proceso ha cargado (aviso de código sin cargar)
     a.f(a)
+
+
+__test__ = {"motor_local": """
+>>> from unittest.mock import Mock, patch
+>>> p = Mock(cfg={"escalar_fallos": True})
+>>> fallo = ML.NoDisponible("sin RAM")
+>>> fallo.autor = True
+>>> p._procesar.side_effect = [fallo, "hecha"]
+>>> t = {"fallos_cuenta": {"local": 1}}
+>>> p._tiempos.return_value = t
+>>> with patch(__name__ + ".obtener", return_value={"agente": "local"}), patch(__name__ + ".actualizar"):
+...     Procesador._procesar_reintentando(p, None, {"number": 402}, [])
+'hecha'
+>>> t["fallos_cuenta"], p._escalar_por_fallos.call_args.args[-1]
+({'local': 1}, 0)
+"""}
 
 
 if __name__ == "__main__":
