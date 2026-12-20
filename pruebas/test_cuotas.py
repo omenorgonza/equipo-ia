@@ -19,3 +19,14 @@ class Cuotas(unittest.TestCase):
             self.assertEqual(respaldo.leer_cuotas(b), {"otro": {"renueva": 4000}})
             respaldo.registrar_sin_cuota(b, "claude", "Claude", "autor", "", 5000)
             self.assertTrue(D.motor_sin_cuota(a, "claude", 5100))
+
+    def test_ruta_antigua_lee_y_actualiza_la_cuota_comun(self):
+        with TemporaryDirectory() as lab:
+            a, b = (Path(lab) / "proyectos" / p / "estado" for p in "ab")
+            D.registrar_sin_cuota(a, "claude", "Claude", "autor", "", 1000)
+            local = a / D.CUOTAS
+            self.assertEqual(D._leer(local), D.leer_cuotas(b))
+            D.marcar_avisado(b, "claude")
+            self.assertTrue(D._leer(local)["claude"]["avisado_sin_cuota"])
+            local.write_text("{}", encoding="utf-8")
+            self.assertEqual(D.leer_cuotas(b), {})

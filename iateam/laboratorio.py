@@ -93,8 +93,10 @@ def registros(estado, nombre):
         datos = {k: v for k, v in D._leer(ruta).items() if isinstance(v, dict)}
         if carpeta.name == "estado":
             for antigua in (carpeta.parent / "proyectos").glob(f"*/estado/{nombre}"):
+                if antigua.is_symlink():
+                    continue
                 locales = D._leer(antigua)
-                if not locales:
+                if not locales and nombre != "cuotas.json":
                     continue
                 for motor, entrada in locales.items():
                     if not isinstance(entrada, dict):
@@ -107,7 +109,17 @@ def registros(estado, nombre):
                     datos[motor] = conjunta
                 D._escribir(ruta, datos)
                 antigua.replace(antigua.with_suffix(".json.migrado"))
+                _enlazar_cuotas(antigua, ruta)
         yield ruta, datos
+        _enlazar_cuotas(Path(estado) / nombre, ruta)
+
+
+def _enlazar_cuotas(local, ruta):
+    """Mantiene la ruta histórica incluso cuando se sustituye el JSON común."""
+    if local == ruta or ruta.name != "cuotas.json" or not ruta.exists() or local.is_symlink() or local.exists():
+        return
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.symlink_to(os.path.relpath(ruta, local.parent))
 
 
 def _vencimiento(entrada):
