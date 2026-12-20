@@ -113,12 +113,7 @@ def resumen_readme(repo: str) -> dict:
     parrafos, actual = [], []
     for linea in texto.splitlines():
         l = linea.strip()
-        if not l:
-            if actual:
-                parrafos.append(" ".join(actual))
-                actual = []
-            continue
-        if l.startswith(("#", "![", "[!", "```", "|", "<", ">", "-", "*")) or re.match(r"^\d+\.", l):
+        if not l or l.startswith(("#", "![", "[!", "```", "|", "<", ">", "-", "*")) or re.match(r"^\d+\.", l):
             if actual:
                 parrafos.append(" ".join(actual))
                 actual = []
