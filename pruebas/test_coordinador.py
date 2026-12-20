@@ -53,6 +53,15 @@ class Reanudaciones(unittest.TestCase):
             "[2026-03-01T10:00:00] #7 marcada como pendiente (paso completado: reservada). Origen: manual",
             "[2026-03-01T10:00:00] #7 reanudada automáticamente (paso completado: reservada). Origen: automático"])
 
+    def test_recuperacion_fallida_conserva_bloqueo_sin_registrar_exito(self):
+        p = object.__new__(C.Procesador)
+        p.repo, p.cola = "org/repo", self.cola
+        self.cola.desbloquear.side_effect = RuntimeError("fallo del tablero")
+        with self.assertRaisesRegex(RuntimeError, "fallo del tablero"):
+            p._reanudar_solo(self.con, 7)
+        self.assertEqual(C.obtener(self.con, p.repo, 7)["estado"], "bloqueada")
+        self.assertFalse(self.ruta.exists())
+
     def test_rechazo_y_fallo_del_tablero_sin_exito(self):
         self.args.desde = "inexistente"
         with self.assertRaises(SystemExit):
