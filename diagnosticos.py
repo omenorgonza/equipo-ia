@@ -973,7 +973,6 @@ def preparar_aviso(estado: Path, numero: int, diag: dict, *, vez: str | None = N
 
 
 # --------------------------------------------------------------------------- responder desde el móvil (#59)
-
 MOVIL = "movil.json"   # estado/movil.json: opciones del último diagnóstico de cada tarea y comentarios ya atendidos
 LETRAS = "ABCDEFG"
 PATRON_ORDEN = re.compile(r"^/(opci[oó]n|agente)(?:\s+(.*))?$", re.I)
