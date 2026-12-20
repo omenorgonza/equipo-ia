@@ -217,7 +217,12 @@ class Historial(unittest.TestCase):
             # 18:00 → 12:00 es otro día; un salto atrás de segundos sería desorden entre procesos
             log.append(f"[18:00:00] #{n}: esperando la CI (test)")
         log.append("#99: invocando agente 'otro'")
-        (self.estado / "vigilar.log").write_text("\n".join(log), encoding="utf-8")
+        ruta = self.estado / "vigilar.log"
+        ruta.write_text("\n".join(log), encoding="utf-8")
+        # El ancla de las líneas [HH:MM:SS] es la fecha de modificación; fijarla a FECHA_PRUEBA
+        # evita que el recuento dependa del día en que corre la prueba.
+        instante = datetime.combine(FECHA_PRUEBA, datetime.min.time()).replace(hour=12).timestamp()
+        os.utime(ruta, (instante, instante))
         salida = io.StringIO()
         with patch.object(historial, "date", _FechaFija), \
                 patch.object(equipo, "PROYECTOS", self.raiz), redirect_stdout(salida), \
