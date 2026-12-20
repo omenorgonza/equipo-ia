@@ -468,10 +468,11 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
 
     @cache
     def confirmar(numero):
-        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", "statusCheckRollup,headRefOid")
-        head = vista.get("headRefOid")
-        coincide = (not sha or head == sha) and vista.get("statusCheckRollup") == rollup
-        return head if coincide and isinstance(head, str) and head else None
+        # Sin SHA en la lista, el doble ya incluye la cabeza al consultar los checks sin simular un commit.
+        campos = "headRefOid,statusCheckRollup" if sha else "statusCheckRollup"
+        vista = consultar("pr", "view", str(numero), "--repo", repo, "--json", campos)
+        head = vista.get("headRefOid") if vista.get("statusCheckRollup") == rollup else None
+        return head if isinstance(head, str) and head and (not sha or head == sha) else None
 
     def sha_de(c):
         run = ejecucion(c)
@@ -808,8 +809,7 @@ def plan_agentes(items: list[dict], etiqueta_de: dict[str, str], activos: list[s
 
 # --------------------------------------------------------------------------- acceso a GitHub
 def _gh(gh_bin: list[str], *args, env=None) -> subprocess.CompletedProcess:
-    exe = shutil.which(gh_bin[0])
-    return subprocess.run(([exe] if exe else [gh_bin[0]]) + list(gh_bin[1:]) + list(args), capture_output=True,
+    return subprocess.run([shutil.which(gh_bin[0]) or gh_bin[0], *gh_bin[1:], *args], capture_output=True,
                           text=True, encoding="utf-8", errors="replace", env=env or os.environ.copy(), timeout=120)
 
 
