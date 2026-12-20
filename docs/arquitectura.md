@@ -85,6 +85,14 @@ corte sigue el mismo patrón, fijado en R3 (#201):
 |---|---|
 | `iateam/sistema.py` | `log`, `ahora`, `reloj`, `fusionar`, `_paginas_json`, `redactar`, `IS_WIN`, `entorno_limpio` y el lanzamiento de procesos: `resolver_bin`, `expandir`, `env_con_pwd`, `ejecutar`, `ejecutar_en_directo`, `matar_arbol`, `pid_vivo` |
 
+## Turnos de motor
+
+Los proyectos de un mismo laboratorio comparten `max_por_proveedor` de `equipo.json`.
+Cada autor o revisor reserva con `flock` una ranura en `estado/turnos/<proveedor>-<n>.lock`.
+El archivo guarda el PID, proyecto, issue, proveedor, agente y papel. El núcleo libera el
+cerrojo al cerrar el archivo o morir el proceso. `iateam.laboratorio.ocupantes(estado_lab_dir())`
+ignora los registros que hayan quedado en ranuras libres. No borres los archivos durante la ejecución.
+
 ## Dónde viven los worktrees
 
 Un worktree tiene un **archivo** `.git`, no una carpeta. Si vive dentro de otro repositorio (el lab es un repo
