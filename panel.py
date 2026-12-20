@@ -23,7 +23,7 @@ from pathlib import Path
 
 import diagnosticos as D
 import equipo as E
-from iateam import historial, panel_ajustes
+from iateam import historial, panel_ajustes, panel_motores
 
 T, C = E.T, E.C
 TOKEN = secrets.token_urlsafe(24)
@@ -608,6 +608,7 @@ def estado_motores(solo: str | None = None) -> dict:
     # El coordinador solo «trabaja» si tiene pasos propios en curso; arrancado con la cola vacía está inactivo
     # (el subtítulo del nodo dice si está en marcha).
     return {"generado": C.ahora(), "proyectos": nombres, "agentes": list(agentes.values()),
+            "compartidos": panel_motores.resumen(E.LAB / "estado", agentes, tareas, solo),
             "autores": list(agentes), "revisores": revisores, "tareas": tareas, "flechas": flechas,
             "coordinador": {"estado": "trabajando" if en_coord else "inactivo", "en_marcha": bool(coordinadores),
                             "proyectos": coordinadores, "tareas": en_coord},
