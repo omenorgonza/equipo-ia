@@ -82,7 +82,7 @@ def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None,
     """Devuelve estado, motivo, ejecución, checks vigentes y nombres ambiguos de la PR."""
     # La caché opcional entre sondeos solo conserva cancelaciones de jobs identificables.
     canceladas = terminadas if terminadas is not None else _cancelada
-    confirmar = confirmado = False
+    confirmar = False
 
     @cache
     def run(rid):
@@ -91,7 +91,12 @@ def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None,
     def datos_de(check):
         return _datos_job(repo, check, run, canceladas, sha)
 
-    def sha_de(check):
+    @cache
+    def sin_sha_en_actions():
+        # Algunas API omiten el campo en todas las ejecuciones, incluso en las canceladas.
+        return all(d and "head_sha" not in d for d in (datos_de(c) for c in rollup if _id(c)))
+
+    def sha_de(check, confirmado=False):
         nonlocal confirmar
         if (check.get("conclusion") or "").upper() == "CANCELLED":
             return None
@@ -107,13 +112,14 @@ def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None,
             return None
         if "head_sha" not in datos and (datos.get("sin_acceso") or datos.get("status") == "completed"):
             valor = check.get("headSha") or check.get("sha")
-            if not valor and datos.get("sin_acceso"):
+            if not valor and (datos.get("sin_acceso") or sin_sha_en_actions()):
                 confirmar = True
                 return sha if confirmado else None
         return valor if isinstance(valor, str) else None
 
     def cancelada(check):
-        return datos_de(check).get("conclusion") == "cancelled"
+        return ((check.get("conclusion") or "").upper() == "CANCELLED"
+                or datos_de(check).get("conclusion") == "cancelled")
 
     resultado = T.estado_ci(rollup, sha, cancelada, sha_de, requeridos)
     if confirmar and pr and sha_rest == sha:
@@ -121,6 +127,8 @@ def estado_ci(gh, repo, rollup, sha, requeridos, terminadas=None, sha_rest=None,
         nuevos = actual.get("statusCheckRollup")
         if actual.get("headRefOid") == sha and rest.get("head", {}).get("sha") == sha and isinstance(nuevos, list):
             # Evalúa la instantánea confirmada aunque algún check haya avanzado.
-            confirmado = True
-            return T.estado_ci(nuevos, sha, cancelada, sha_de, requeridos)
+            rollup = nuevos
+            run.cache_clear()
+            sin_sha_en_actions.cache_clear()
+            return T.estado_ci(rollup, sha, cancelada, lambda c: sha_de(c, confirmado=True), requeridos)
     return resultado
