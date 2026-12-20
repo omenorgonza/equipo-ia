@@ -28,7 +28,7 @@ tablero de IA-Team. La etiqueta se pondrá al terminar el rodaje (22/12).
 - El tamaño de los módulos tiene trinquete en CI: los comentarios también cuentan, así que los docstrings van en
   una o dos líneas (#247).
 - Las páginas de `docs/` se mantienen en la misma PR que cambia el comportamiento; los enlaces relativos entre
-  `README.md` y `docs/` se comprueban en el ensayo (ver [documentación](docs/README.md)).
+  `README.md` y `docs/` se comprueban en el ensayo (#259) (ver [documentación](docs/README.md)).
 
 ### Corregido
 
@@ -37,4 +37,4 @@ tablero de IA-Team. La etiqueta se pondrá al terminar el rodaje (22/12).
 - La revisión entre agentes no acepta una PR con hallazgos pendientes «tal cual» (#293).
 - El coordinador bloquea una tarea si el agente asignado no tiene exactamente una etiqueta de agente (#320).
 - `gh pr edit` fallaba con gh 2.45 al consultar `projectCards`; ahora la descripción se actualiza por la API REST
-  (ver [limitaciones](docs/limitaciones.md)).
+  (#244) (ver [limitaciones](docs/limitaciones.md)).
