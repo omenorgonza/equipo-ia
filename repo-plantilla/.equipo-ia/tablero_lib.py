@@ -355,6 +355,7 @@ def texto_dividida(p: dict) -> str:
     return f"🧩 dividida {p['hechas']}/{p['total']}"
 
 
+# --------------------------------------------------------------------------- solapes y cola de To Do
 def solape_inofensivo(ruta: str) -> bool:
     """README, docs y ensayos los tocan casi todas las tareas y se reconcilian sin problema: no hacen esperar."""
     r = ruta.strip().lstrip("./").lower()
@@ -482,28 +483,28 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
         return valor if isinstance(valor, str) and ("head_sha" not in run or isinstance(run.get("status"), str)) else None
 
     for p in json.loads(r.stdout or "[]"):
-        m = re.search(r"issue-(\d+)$", p.get("headRefName") or "")
-        nums = [int(m.group(1))] if m else \
-            [int(n) for n in re.findall(r"(?i)\b(?:closes|fixes|resolves)\s+#(\d+)", p.get("body") or "")]
+        nums = re.findall(r"issue-(\d+)$", p.get("headRefName") or "") or re.findall(
+            r"(?i)(?:closes|fixes|resolves)\s+#(\d+)", p.get("body") or "")
         if not nums:
             continue
         sha, rollup = p.get("headRefOid"), p.get("statusCheckRollup")
-        if not sha and rollup and p.get("mergeable") != "CONFLICTING":
+        borrador, conflicto = bool(p.get("isDraft")), p.get("mergeable") == "CONFLICTING"
+        if rollup and not (sha or borrador or conflicto):
             sha = confirmar(p["number"])
         if not sha and rollup:
             ci = dict(estado="ambiguo", motivo="SHA de la PR desconocido", ejecucion=None)
         else:
             ci = estado_ci(rollup, sha, lambda c: ejecucion(c).get("conclusion") == "cancelled", sha_de, requeridos)
-        info = {"pr": p["number"], "url": p.get("url"), "ci": ci["estado"],
-                "ci_motivo": ci["motivo"], "ci_ejecucion": ci["ejecucion"],
-                "borrador": bool(p.get("isDraft")), "conflicto": p.get("mergeable") == "CONFLICTING",
+        info = {"pr": p["number"], "url": p.get("url"), "ci": ci["estado"], "ci_motivo": ci["motivo"],
+                "ci_ejecucion": ci["ejecucion"], "borrador": borrador, "conflicto": conflicto,
                 "archivos": [f["path"] for f in p.get("files") or [] if f and f.get("path")]}
         for n in nums:
-            salida.setdefault(n, info)
+            salida.setdefault(int(n), info)
     _terminadas[repo.lower()] = terminadas
     return salida
 
 
+# --------------------------------------------------------------------------- recomendaciones del tablero
 def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
 
@@ -815,8 +816,7 @@ def _gh(gh_bin: list[str], *args, env=None) -> subprocess.CompletedProcess:
 def comprobar_acceso(repo: str, owner: str, numero: int | None, owner_tipo: str = "user",
                      gh_bin: list[str] | None = None, env: dict | None = None, identidad: str = "") -> list[dict]:
     """Prueba cada permiso con la identidad real (el token que tenga `gh` en este proceso)."""
-    gh_bin = gh_bin or ["gh"]
-    res = []
+    gh_bin, res = gh_bin or ["gh"], []
 
     def anotar(recurso, ok, detalle, minimo, como):
         res.append({"recurso": recurso, "ok": ok, "detalle": detalle.strip()[:300], "permiso_minimo": minimo,
