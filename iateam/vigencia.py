@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from weakref import WeakKeyDictionary
 
 import diagnosticos as D
 
@@ -10,6 +11,34 @@ from iateam.sistema import log
 
 
 _INTERVALO_VACIO_S = 90
+_vacio_hasta = WeakKeyDictionary()
+
+
+class _LecturaCompartida:
+    """Entrega una sola lectura a candidatos. Cualquier otra operación la invalida."""
+
+    def __init__(self, cola, items):
+        self.cola, self.tablero, self.tarjetas = cola, cola.t, items
+
+    def items(self):
+        if self.cola.t is not self:
+            return self.tablero.items()
+        self.cola.t = self.tablero
+        return self.tarjetas
+
+    def __getattr__(self, nombre):
+        if self.cola.t is self:
+            self.cola.t = self.tablero
+        return getattr(self.tablero, nombre)
+
+
+def _hay_pausas(estado):
+    try:
+        return bool(json.loads((estado / D.MOVIL).read_text(encoding="utf-8")).get("pausas"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError):
+        return True  # Si no podemos comprobarlo, consultamos el tablero.
 
 
 def limpiar_pausas(estado, numeros) -> None:
@@ -34,24 +63,28 @@ def reconciliar(proc, con, estado, resumen, actualizar, T) -> None:
     if proc.cola.nombre != "tablero":
         return
     bloqueadas = con.execute("SELECT issue FROM tareas WHERE repo=? AND estado='bloqueada'", (proc.repo,)).fetchall()
-    # Solo espaciamos lecturas si no había tarjetas y no puede haber pausas del móvil.
+    cola = proc.cola
+    if isinstance(cola.t, _LecturaCompartida):  # La vuelta anterior pudo terminar antes de candidatos.
+        cola.t = cola.t.tablero
+    t = cola.t
     ahora = time.monotonic()
-    if (not bloqueadas and ahora < getattr(proc.cola, "_vacio_hasta", 0)
-            and not (estado / D.MOVIL).exists()):
+    if (not bloqueadas and ahora < _vacio_hasta.get(t, 0)
+            and not getattr(cola, "items", None) and not _hay_pausas(estado)):
+        if hasattr(cola, "candidatos"):
+            cola.t = _LecturaCompartida(cola, [])
         return
-    proc.cola._vacio_hasta = 0
-    t = proc.cola.t
+    _vacio_hasta.pop(t, None)
     try:
         items = t.items()
         if not items:
-            proc.cola._vacio_hasta = ahora + _INTERVALO_VACIO_S
-            return
+            _vacio_hasta[t] = ahora + _INTERVALO_VACIO_S
         cerradas = {it["numero"]: it for it in items if not it["abierta"]
                     and it["repo"].lower() == proc.repo.lower() and it["estado"] != T.PRO}
     except Exception as e:  # noqa: BLE001
         log(f"No pude leer el tablero para reconciliar las issues cerradas ({str(e)[:160]})")
         return
-    limpiar_pausas(estado, cerradas)
+    if items:
+        limpiar_pausas(estado, cerradas)
     for (n,) in bloqueadas:
         if n in cerradas:
             actualizar(con, proc.repo, n, estado="cerrada", pid=0, causa=None, recuperacion=None)
@@ -59,12 +92,15 @@ def reconciliar(proc, con, estado, resumen, actualizar, T) -> None:
         pendiente = it["estado"] != T.DONE
         try:
             _pasar_a_done(t, it, T)
+            it.update(estado=T.DONE, bloqueo="")
         except Exception as e:  # noqa: BLE001
             log(f"#{n}: no pude reconciliar su tarjeta ({str(e)[:160]}); reintento en la próxima vuelta")
             continue
         if pendiente:
             resumen.setdefault("reconciliadas_done", []).append(n)
             log(f"#{n}: issue cerrada; tarjeta movida a Done")
+    if hasattr(cola, "candidatos"):
+        cola.t = _LecturaCompartida(cola, items)
 
 
 def motivo_terminada(gh, repo: str, numero: int, fila) -> str | None:
