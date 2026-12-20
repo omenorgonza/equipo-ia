@@ -478,8 +478,8 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
         if run.get("status") == "completed" and not run.get("conclusion"):
             return None
         valor = run.get("head_sha", c.get("headSha") or c.get("sha"))
-        if not valor and (run.get("sin_acceso") or not p.get("headRefOid")):
-            return confirmar(p["number"]) if p.get("headRefOid") else sha
+        if not valor:
+            return sha_confirmado or (confirmar(p["number"]) if run.get("sin_acceso") else None)
         return valor if isinstance(valor, str) and ("head_sha" not in run or isinstance(run.get("status"), str)) else None
 
     cierres = re.compile(r"\b(?:closes|fixes|resolves)\s+#(\d+)", re.I)
@@ -489,8 +489,8 @@ def prs_abiertas(repo: str, gh_bin: list[str] | None = None, env: dict | None = 
             continue
         sha, rollup = p.get("headRefOid"), p.get("statusCheckRollup")
         borrador, conflicto = bool(p.get("isDraft")), p.get("mergeable") == "CONFLICTING"
-        if rollup and not (sha or borrador or conflicto):
-            sha = confirmar(p["number"])
+        sha_confirmado = confirmar(p["number"]) if rollup and not (sha or conflicto) else None
+        sha = sha or sha_confirmado
         if not sha and rollup:
             ci = dict(estado="ambiguo", motivo="SHA de la PR desconocido", ejecucion=None)
         else:
