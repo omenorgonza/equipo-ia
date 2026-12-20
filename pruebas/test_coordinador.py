@@ -4,6 +4,9 @@ import contextlib
 import io
 import sys
 import unittest
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -11,6 +14,54 @@ if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
 import coordinador as C  # noqa: E402
+
+
+class Reanudaciones(unittest.TestCase):
+    def setUp(self):
+        carpeta = TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        estado = Path(carpeta.name)
+        self.ruta = estado / "vigilar.log"
+        cfg = {"repo": "org/repo", "fuente_cola": "tablero"}
+        self.cola = Mock()
+        ajustes = patch.multiple(C, ESTADO=estado, DB_PATH=estado / "registro.db",
+                                 ahora=lambda: "2026-03-01T10:00:00", cargar_config=lambda: cfg,
+                                 GH=Mock(), ColaTablero=Mock(return_value=self.cola))
+        ajustes.start()
+        self.addCleanup(ajustes.stop)
+        self.con = C.db()
+        self.addCleanup(self.con.close)
+        self.args = SimpleNamespace(issue=7, desde=None)
+        C.reservar(self.con, "org/repo", 7, "demo", "prueba", False)
+        C.actualizar(self.con, "org/repo", 7, estado="bloqueada")
+
+    def test_panel_y_recuperacion_el_mismo_dia(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            C.cmd_reanudar(self.args)
+            C.cmd_reanudar(self.args)
+        self.assertEqual(C.obtener(self.con, "org/repo", 7)["estado"], "pendiente")
+        C.actualizar(self.con, "org/repo", 7, estado="bloqueada", causa="Cuota agotada",
+                     tiempos='{"reanudar_en": 1}')
+        p = object.__new__(C.Procesador)
+        p.cfg, p.repo, p.cola = {}, "org/repo", self.cola
+        with patch.object(C.D, "config", return_value={"arreglar_solos": True}), \
+                patch.object(p, "_avisar_arreglo"), patch.object(C.time, "time", return_value=2):
+            p.arreglos_automaticos(self.con, {})
+            p.arreglos_automaticos(self.con, {})
+        self.assertEqual(C.obtener(self.con, "org/repo", 7)["estado"], "pendiente")
+        self.assertEqual(self.ruta.read_text(encoding="utf-8").splitlines(), [
+            "[2026-03-01T10:00:00] #7 marcada como pendiente (paso completado: reservada). Origen: manual",
+            "[2026-03-01T10:00:00] #7 reanudada automáticamente (paso completado: reservada). Origen: automático"])
+
+    def test_rechazo_y_fallo_del_tablero_sin_exito(self):
+        self.args.desde = "inexistente"
+        with self.assertRaises(SystemExit):
+            C.cmd_reanudar(self.args)
+        self.args.desde = None
+        self.cola.desbloquear.side_effect = RuntimeError("fallo del tablero")
+        with self.assertRaises(RuntimeError):
+            C.cmd_reanudar(self.args)
+        self.assertFalse(self.ruta.exists())
 
 
 class NormalizarBool(unittest.TestCase):

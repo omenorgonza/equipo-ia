@@ -4169,8 +4169,12 @@ class Procesador:
 
     def _reanudar_solo(self, con, numero: int, **campos) -> None:
         """Como `reanudar N`, desde el propio coordinador tras un arreglo automático."""
-        actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
+        f = obtener(con, self.repo, numero)
+        if not f or f["estado"] != "bloqueada":
+            raise ValueError("La tarea ya no está bloqueada.")
         self.cola.desbloquear(numero)
+        actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, **campos)
+        _registrar_reanudacion(numero, campos.get("paso", f["paso"]), automatico=True)
 
     # ---- #176: el autor sin cuota pausa solo su motor; la tarea espera en To Do y se reintenta sola a su hora
     def _pausar_por_cuota(self, con, numero: int, s: SinCuota) -> None:
@@ -4439,9 +4443,8 @@ class Procesador:
             except Exception as e:  # noqa: BLE001 — p. ej. CambioAgenteNoPermitido: la tarjeta no está en To Do
                 return (f"{cab}\n\n❌ No he podido cambiar el agente a `{nombre}`: {publicable(_corto(str(e), 300))}", False)
             try:
-                paso = reanudar_tarea(con, self.repo, n)
-                if self.cola.nombre == "tablero":
-                    self.cola.desbloquear(n)
+                desbloquear = self.cola.desbloquear if self.cola.nombre == "tablero" else None
+                paso = reanudar_tarea(con, self.repo, n, desbloquear=desbloquear)
             except Exception as e:  # noqa: BLE001
                 return (f"{cab}\n\nAgente cambiado a `{nombre}`, pero no he podido reanudar la tarea: "
                         f"{publicable(_corto(str(e), 300))}. Reanúdala desde el panel o con `reanudar {n}`.", False)
@@ -4569,8 +4572,8 @@ class Procesador:
                                 continue
                             propio.unlink(missing_ok=True)
                             hecho = f"Había un `index.lock` viejo (`{ruta}`) que ningún git usaba: lo he retirado"
-                    log(f"#{n}: {hecho}; reanudo la tarea")
                     self._reanudar_solo(con, n)
+                    log(f"#{n}: {hecho}; reanudo la tarea")
                     self._avisar_arreglo(n, "index-lock", hecho + " y la tarea se ha reanudado.")
                     resumen.setdefault("reanudadas_solas", []).append(n)
                 elif caso == "conflictos" and t.get("conflicto") and f["pr_numero"] and f["rama"]:
@@ -7637,6 +7640,17 @@ def cmd_estado(_a) -> None:
             print(f"       causa: {f['causa']}\n       recuperación: {f['recuperacion']}")
 
 
+def _registrar_reanudacion(numero, paso, *, automatico):
+    """El panel captura stdout, así que escribimos el origen directamente en el historial."""
+    accion = "reanudada automáticamente" if automatico else "marcada como pendiente"
+    origen = "automático" if automatico else "manual"
+    try:
+        with (ESTADO / "vigilar.log").open("a", encoding="utf-8") as registro:
+            registro.write(f"[{ahora()}] #{numero} {accion} (paso completado: {paso}). Origen: {origen}\n")
+    except OSError as e:
+        log(f"#{numero}: no pude guardar el origen de la reanudación ({e})")
+
+
 def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, aceptar: bool = False,
                    *, automatico: bool = False, desbloquear=None) -> str:
     """Reanuda desde la CLI o /opcion N (#59) y devuelve el último paso completado.
@@ -7673,18 +7687,23 @@ def reanudar_tarea(con, repo: str, numero: int, desde: str | None = None, acepta
     actualizar(con, repo, numero, **campos)
     if desbloquear and not automatico:
         desbloquear(numero)
-    return campos.get("paso", f["paso"])
+    paso = campos.get("paso", f["paso"])
+    if f["estado"] != "pendiente":
+        _registrar_reanudacion(numero, paso, automatico=automatico)
+    return paso
 
 
 def cmd_reanudar(a) -> None:
     cfg = cargar_config()
     con = db()
     try:
-        paso = reanudar_tarea(con, cfg["repo"], a.issue, a.desde, getattr(a, "aceptar_revision", False))
+        tablero = cfg["fuente_cola"] == "tablero"
+        desbloquear = (lambda n: ColaTablero(cfg, GH(cfg)).desbloquear(n)) if tablero else None
+        paso = reanudar_tarea(con, cfg["repo"], a.issue, a.desde, getattr(a, "aceptar_revision", False),
+                             desbloquear=desbloquear)
     except ValueError as e:
         sys.exit(str(e))
-    if cfg["fuente_cola"] == "tablero":
-        ColaTablero(cfg, GH(cfg)).desbloquear(a.issue)
+    if tablero:
         print(f"#{a.issue}: bloqueo retirado y tarjeta en To Do.")
     print(f"#{a.issue} marcada como pendiente (paso completado: {paso}). "
           "Ejecuta `una-vez` o deja `vigilar` en marcha.")
