@@ -130,3 +130,41 @@ subprocess.run([sys.executable, "-c", "import time; time.sleep(0.5)"], check=Tru
             V.autoarranque(self.estado, False, 9876)
             self.assertFalse(unidad.exists())
             run.assert_not_called()
+
+    def test_arranque_y_parada_conjuntos(self):
+        from types import SimpleNamespace
+
+        equipo = SimpleNamespace(LAB=self.estado, PROYECTOS=self.estado / "proyectos",
+                                 proyectos=lambda: ["a", "b", "c"], coordinador_activo=lambda _: None)
+        rutas = V.proyectos(equipo)
+        V.seleccionar(equipo, ["b", "c"])
+        self.assertEqual(V.seleccionados(equipo, rutas), ["b", "c"])
+        with self.assertRaisesRegex(ValueError, "Máximo 2"):
+            V.seleccionar(equipo, ["a"], conservar=True)
+        self.assertTrue((rutas["a"] / "DETENER").exists())
+        V.seleccionar(equipo, ["b", "c"], parar=True)
+        self.assertEqual(V.seleccionados(equipo, rutas), [])
+
+    def test_panel_informa_del_tercer_proyecto(self):
+        from types import SimpleNamespace
+
+        import panel
+
+        equipo = SimpleNamespace(LAB=self.estado, PROYECTOS=self.estado / "proyectos",
+                                 proyectos=lambda: ["a", "b", "c"], coordinador_activo=lambda _: None)
+        estado = self.estado / "estado"
+        V.seleccionar(equipo, ["a", "b"])
+
+        class Servidor:
+            def __init__(self, direccion, manejador):
+                self.peticion = object.__new__(manejador)
+
+        peticion = V.servidor_panel(Servidor, panel.Manejador, estado, 9876).peticion
+        peticion.headers = {"Host": "localhost", "X-Token": panel.TOKEN}
+        peticion.path = "/api/proyecto/c/arrancar"
+        peticion._json = lambda datos: datos
+        with V.cerrojo(estado), patch.object(panel, "E", equipo):
+            respuesta = peticion.do_POST()
+        self.assertFalse(respuesta["ok"])
+        self.assertIn("Máximo 2 proyectos activos", respuesta["mensaje"])
+        self.assertEqual(V.seleccionados(equipo, V.proyectos(equipo)), ["a", "b"])

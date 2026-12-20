@@ -6637,9 +6637,7 @@ def cerrojo_actualizar():
 
 
 def actualizar_lab(cfg: dict, quien: str, traer: bool = False, al_log=None) -> dict:
-    """`git pull --ff-only` del laboratorio, con red de seguridad. Devuelve {"ok", "estado", "texto", …}; estado:
-    hecha · al-dia · cambios-locales (no toca nada) · humo (falló la comprobación y se volvió al commit anterior) ·
-    ocupado (otro proceso está actualizando) · error. Quien llama decide si reinicia."""
+    """Actualiza el laboratorio y revierte si falla la comprobación de humo."""
     al_log = al_log or log
     gb, lab = cfg.get("git_bin") or ["git"], LAB
     with cerrojo_actualizar() as tengo:
@@ -6809,36 +6807,39 @@ def aviso_actualizacion(texto: str, opciones: list[dict], clave: str = "") -> di
 
 
 def revisar_actualizacion(cfg: dict) -> str | None:
-    """Entre ciclos de `vigilar` (sin tareas propias en curso). Devuelve "reiniciar" si el código del laboratorio ya es
-    el nuevo y este coordinador debe reiniciarse; si no, None, y deja PAUSA_ACTUALIZACION con el motivo por el que no
-    se cogen tareas nuevas (vacío: se cogen)."""
+    with laboratorio.revision(estado_lab_dir(), lambda: SV.latido_coordinador(ESTADO)):
+        return _revisar_actualizacion(cfg)
+
+
+def _revisar_actualizacion(cfg: dict) -> str | None:
     global PAUSA_ACTUALIZACION
     modo = cfg["actualizacion"]["modo"]
     pedida = pedido_actualizar_path().exists()
     quien = f"coordinador {PROYECTO or '(un proyecto)'}"
-    if modo == "avisar" and not pedida:
-        # El pull lo hizo «Actualizar ahora» (el panel u otro coordinador): también este se reinicia con ese código.
-        hecho = leer_estado_actualizacion().get("reiniciar_a")
-        pedida = bool(hecho) and hecho != CODIGO_ARRANQUE and hecho == D.sha_codigo(LAB, cfg["git_bin"])
-    if modo == "avisar" and not pedida:
+    hecho = leer_estado_actualizacion().get("reiniciar_a")
+    validado = hecho and hecho != CODIGO_ARRANQUE and hecho == D.sha_codigo(LAB, cfg["git_bin"])
+    if modo == "avisar" and not (pedida or validado):
         PAUSA_ACTUALIZACION, _actualizacion["espera"] = "", ""
         if _actualizacion["fallo"] and not novedades_lab(cfg["git_bin"])["nuevo"]:
             _actualizacion["fallo"] = None  # el intento desde el panel falló, pero ya no hay nada que traer
         return None
-    _traer_si_toca(cfg, forzar=pedida)
+    if pedida or not validado:
+        _traer_si_toca(cfg, forzar=pedida)
     nov = novedades_lab(cfg["git_bin"])
     if not nov["nuevo"] and not nov["sin_cargar"]:
         PAUSA_ACTUALIZACION, _actualizacion["fallo"], _actualizacion["espera"] = "", None, ""
         pedido_actualizar_path().unlink(missing_ok=True)
         return None
-    if nov["nuevo"] and not pedida and leer_estado_actualizacion().get("fallido") == nov["remoto"]:
-        PAUSA_ACTUALIZACION = ""  # ese commit ya falló la comprobación de humo: se sigue con el código actual
+    fallido = nov["nuevo"] and not pedida and leer_estado_actualizacion().get("fallido") == nov["remoto"]
+    if validado and nov["head"] == hecho and not pedida and (modo != "automatica" or fallido):
+        nov["nuevo"] = False  # Solo cargar la versión validada, sin autorizar otro pull.
+    elif fallido:
+        PAUSA_ACTUALIZACION = ""
         return None
     if modo == "pausar" and not pedida and nov["nuevo"]:
         PAUSA_ACTUALIZACION = (f"Actualización pendiente: origin/main ({nov['remoto'][:10]}) trae código nuevo del "
                                f"equipo. No cojo tareas nuevas hasta que pulses «Actualizar ahora» en el panel")
         return None
-    # Toca actualizar (automática, pedida desde el panel, o el pull ya lo hizo otro): solo en un hueco sin tareas.
     otras = tareas_en_curso_lab(excluir_pid=os.getpid())
     otras += [t for t in doing_tablero(cfg) if t not in otras]  # los tableros de todos los proyectos
     if otras:
@@ -6851,6 +6852,8 @@ def revisar_actualizacion(cfg: dict) -> str | None:
             log(PAUSA_ACTUALIZACION)
         return None
     _actualizacion["espera"] = ""
+    if validado and nov["head"] == hecho and not nov["nuevo"]:
+        return "reiniciar"
     if nov["nuevo"]:
         res = actualizar_lab(cfg, quien)
         if res["estado"] == "ocupado":
@@ -6884,7 +6887,6 @@ def revisar_actualizacion(cfg: dict) -> str | None:
         log(f"✔ {res['texto']}; reinicio el coordinador con el código nuevo")
         pedido_actualizar_path().unlink(missing_ok=True)
         return "reiniciar"
-    # El pull ya está hecho (por otro coordinador, el panel o a mano): comprobación de humo y reinicio.
     if _actualizacion["humo_sin_cargar"] == nov["head"]:
         PAUSA_ACTUALIZACION = ""
         return None
@@ -7542,7 +7544,7 @@ def cmd_probar(a) -> None:
 
 def cmd_una_vez(a) -> None:
     cfg = cargar_config()
-    with cerrojo_coordinador():
+    with laboratorio.plaza(estado_lab_dir()), cerrojo_coordinador():
         res = procesar_cola(cfg, a.detener_tras)
     print(json.dumps(res, ensure_ascii=False))
 
@@ -7551,13 +7553,11 @@ def cmd_vigilar(_a) -> None:
     global VIGILANDO
     cfg = cargar_config()
     VIGILANDO = True  # trae origin/main del laboratorio de vez en cuando para el aviso de código sin cargar
-    # Solo ensayo (#161): el `vigilar` relanzado tras actualizar se comprueba de verdad deteniéndose tras ese paso,
-    # igual que `una-vez --detener-tras`. La variable pasa al proceso nuevo con el reinicio.
     detener = os.environ.get("EQUIPO_IA_ENSAYO_DETENER_TRAS") or None
     detener = detener if detener in PASOS[:-1] else None
     gestionado = os.environ.get(SV.GESTIONADO) == "1"
     reiniciar = False
-    with cerrojo_coordinador():
+    with laboratorio.plaza(estado_lab_dir()), cerrojo_coordinador():
         if gestionado:
             SV.vigia_coordinador(ESTADO)
         else:
