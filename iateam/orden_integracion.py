@@ -163,8 +163,8 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
         texto = f"integrar la PR #{entrada['pr']} (#{it['numero']} {T.titulo(it)})"
         if entrada.get("nota"):
             texto += " · " + T.resumir_detalles(entrada["nota"].split(" · "))
-        integraciones.append({"tipo": "integrar", "numero": it["numero"], "repo": it["repo"], "texto": texto,
-                              "comando": None, "url": entrada["url"] or it["url"]})
+        integraciones.append({"tipo": "integrar", "pr": entrada["pr"], "numero": it["numero"], "repo": it["repo"],
+                              "texto": texto, "comando": None, "url": entrada["url"] or it["url"]})
     acciones = integraciones + otras
     tarjetas = (rec.get("tarjetas") or {}).copy()
     for a in anteriores:
@@ -176,7 +176,7 @@ def actualizar_recomendacion(rec: dict, orden: list[dict], items: list[dict],
                 pr = (prs or {}).get((repo, n))
                 referencias.append(f"{nombre} (PR #{pr['pr']})" if pr else nombre)
             actual = (prs or {}).get(k, {})
-            numero_pr = actual.get("pr") or numeros_pr.get(k)
+            numero_pr = actual.get("pr") or numeros_pr.get(k) or a.get("pr")
             pr = f"PR #{numero_pr}" if numero_pr else "PR"
             conflicto = k in conflictos or actual.get("conflicto")
             if conflicto or actual.get("ci") == "rojo":
