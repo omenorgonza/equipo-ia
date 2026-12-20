@@ -431,10 +431,10 @@ function botonesPausa(p, a) {
   // Los avisos del panel solo incluyen el título y la descripción de cada opción.
   if (opcion) {
     const titulo = opcion.titulo;
-    if (/^(Cambiar de agente|Esperar|Retirarlo tú)/.test(titulo)) {
+    if (/^(Cambiar de agente|Esperar$|Esperar al ciclo siguiente)/.test(titulo)) {
       recomendada = "";
       motivo = `⭐ ${titulo}. ${opcion.hace || ""}`;
-    } else if (/^(Reanudar|Revisar el log y reanudar)/.test(titulo)) {
+    } else if (/^(Reanudar|Revisar el log y reanudar|Esperar a las dependencias|Retirarlo tú)/.test(titulo)) {
       recomendada = "reanudar";
       motivo = opcion.hace || motivo;
     } else if (titulo === "Reintentar con el agente" || titulo === "Otra vuelta con el agente") {

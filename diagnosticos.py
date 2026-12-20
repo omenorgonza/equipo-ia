@@ -110,9 +110,7 @@ PLANTILLAS_AVISO = {
 
 def _op(titulo: str, como: str, recomendada: bool = False, si_no: str = "", accion: dict | None = None,
         *, aviso: tuple[str, str, str] | None = None) -> dict:
-    """Una opción del árbol. `accion`: lo que hace el coordinador si Óscar la elige desde la issue con `/opcion N`
-    (#59): {"tipo": "reanudar", "desde": paso|None}, {"tipo": "aceptar"} (`--aceptar-revision`), {"tipo": "agente"}
-    (pide `/agente X`), {"tipo": "esperar"} (no se toca nada) o {"tipo": "manual"} (la hace Óscar a mano)."""
+    """Define la opción y la acción que ejecuta el coordinador al recibir /opcion N en la issue."""
     opcion = {"titulo": titulo, "como": como, "recomendada": recomendada, "si_no": si_no,
               "accion": dict(accion or {"tipo": "manual"})}
     if aviso is not None:
@@ -148,9 +146,7 @@ def ruta_index_lock(texto: str) -> str:
 
 
 def clasificar(causa: str, texto: str = "") -> str:
-    """Caso del catálogo para la causa de un Bloqueo (y su evidencia). Manda la causa, porque el reparador solo
-    conoce la causa guardada; el texto decide solo si la causa es «otro». Dentro de la causa manda el prefijo, salvo
-    en los pasos git locales (`_PREFIJOS_GIT_LOCAL`) con el error literal de git sobre `index.lock`: index-lock."""
+    """Clasifica por la causa guardada y solo consulta la evidencia si el caso es «otro»."""
     caso = _clasificar_causa(causa or "")
     if caso != "otro":
         return caso
@@ -236,10 +232,8 @@ def _cfg_del_reparador() -> dict | None:
 
 
 def lock_de_la_tarea(ruta: str | Path, numero: int, proyecto: str | Path | None = None) -> bool:
-    """¿Es `ruta` el `index.lock` del worktree de la tarea? Mismo criterio que `Procesador._index_lock_de`, partiendo
-    del cerrojo: su git-dir (`<clon>/.git/worktrees/<n>`) y el `.git` de un worktree `issue-N` se apuntan entre sí y
-    el clon es el del proyecto, esté donde esté la carpeta de worktrees. `proyecto`: carpeta del proyecto (el panel
-    consulta varios); sin ella, la de EQUIPO_IA_PROYECTO."""
+    """Comprueba que el git-dir del clon y el worktree issue-N se apuntan entre sí para validar su index.lock.
+    Sin proyecto explícito usa EQUIPO_IA_PROYECTO."""
     try:
         lock = Path(ruta)
         if lock.name != "index.lock":
@@ -309,9 +303,7 @@ def arreglo_index_lock(causa: str, numero: int, extra: dict | None = None, cfg: 
 
 def diagnosticar(causa: str, numero: int, texto: str = "", extra: dict | None = None,
                  cfg: dict | None = None) -> dict:
-    """Diagnóstico técnico y contenido del aviso para la causa de un Bloqueo. `texto`: la evidencia (log).
-    `extra`: datos que el coordinador ya conoce (p. ej. {"reanudar_en": "14:05"}; ver `arreglo_index_lock`).
-    `cfg`: config del proyecto (sin ella, la del reparador que llama o la de disco) para saber si hay arreglos solos."""
+    """Genera el diagnóstico y el aviso con el log, los datos del coordinador y la configuración de arreglos."""
     extra = extra or {}
     caso = clasificar(causa, texto)
     n = numero
@@ -1228,9 +1220,7 @@ def leer_cuotas(estado: Path) -> dict:
 
 
 def registrar_sin_cuota(estado: Path, motor: str, servicio: str, papel: str, texto: str, ahora: float) -> dict:
-    """Anota en estado/cuotas.json que `motor` se ha quedado sin cuota. Si el aviso trae hora, `renueva` es esa hora;
-    si no, el reintento sigue las esperas crecientes (30 min, 1 h, 2 h, 4 h…). Si el motor ya estaba sin cuota
-    conserva `desde` y suma un intento. Devuelve la entrada guardada."""
+    """Registra y devuelve la cuota agotada. Conserva el inicio y usa esperas crecientes si falta la hora de renovación."""
     renueva = renovacion_cuota(texto, ahora)
     with registros(estado, CUOTAS) as (ruta, cuotas):
         previa = cuotas.get(motor) or {}
@@ -1323,11 +1313,8 @@ def _git_windows_activo() -> bool | None:
 
 
 def git_en_uso(worktree: str | Path, gitdir: str | Path, lock: str | Path) -> bool | None:
-    """¿Algún proceso git trabaja ahora en este worktree? La antigüedad del `index.lock` no lo prueba: un `git add -p`
-    abierto en otra terminal puede tenerlo minutos. True: hay uno (o algún proceso tiene abierto el cerrojo);
-    False: comprobado que no; None: no se puede comprobar aquí (entonces no se borra nada solo). Linux/WSL: se recorre
-    /proc (cerrojo abierto, o git con la carpeta actual o la ruta en sus argumentos dentro del worktree o su git-dir).
-    En una unidad de Windows (/mnt/c/… desde WSL) o en Windows, cuenta cualquier git.exe en marcha (no se ve dónde)."""
+    """Detecta un git activo en el worktree o un cerrojo abierto. En unidades de Windows cuenta cualquier git.exe.
+    Si no se puede comprobar, devuelve None para impedir el borrado automático."""
     raices = []
     for p in (worktree, gitdir):
         try:
@@ -1494,10 +1481,7 @@ def _es_git(d: Path, nombre: str) -> bool:
 
 
 def _adoptado(d: Path) -> bool:
-    """¿Puede ser un huérfano adoptado (ver `_opaco_cuenta`)? Sí si su padre es init o está en otra sesión: un hijo
-    nace en la sesión de su padre y solo sale de ella con setsid (o al morir el padre y adoptarlo otro proceso). Sea
-    cual sea el lanzador del git muerto, el adoptante es init o un subreaper de otra sesión (systemd --user, tini…).
-    Si no se puede leer, True (no se descarta)."""
+    """Considera posible la adopción si el padre es init, pertenece a otra sesión o faltan datos."""
     st = _stat_proc(d)
     if st is None or st[1] <= 1:
         return True
