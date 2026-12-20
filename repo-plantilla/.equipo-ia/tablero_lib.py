@@ -510,7 +510,8 @@ def _clave(it: dict) -> tuple[str, int]:
     return (it["repo"].lower(), it["numero"])
 
 
-def titulo(it):
+def titulo(it: dict) -> str:
+    """Recorta el título de la tarjeta a un máximo de 60 caracteres."""
     t = it.get("titulo") or ""
     return t if len(t) <= 60 else t[:59] + "…"
 
@@ -607,7 +608,10 @@ def recomendar(items: list[dict], prs: dict[tuple[str, int], dict], solapes: boo
         elif pr["ci"] != "verde" or pr["borrador"]:
             motivos[k] = "ci_pendiente"
             aviso = "⏳ espera" if pr["ci"] == "pendiente" else "🔍 revisa"
-            textos[k] = "⏳ PR en borrador" if pr["borrador"] else f"{aviso} la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
+            if pr["borrador"]:
+                textos[k] = f"⏳ PR #{pr['pr']} en borrador"
+            else:
+                textos[k] = f"{aviso} la CI de la PR #{pr['pr']}: {pr.get('ci_motivo', pr['ci'])}"
         else:
             bloquea = [(d, donde) for d, donde in deps_sin_integrar(it) if (it["repo"].lower(), d) not in a_integrar]
             if bloquea:
