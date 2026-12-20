@@ -31,6 +31,8 @@ MANTENIMIENTO, SIN_COMPLETAR = "mantenimiento", "_A completar por el TL._"
 CAUSAS_DE_OSCAR = ("etiqueta de agente", "autor no autorizado")
 REANUDADAS = "autonomo-reanudadas.json"
 MAX_REANUDAR = 2
+VENTANA_S = 30 * 60
+MAX_POR_TAREA = 3
 FRENO_S = 24 * 3600
 _lock_reanudar = Lock()
 
@@ -71,9 +73,13 @@ def reanudar_sola(diag: dict, estado: Path, numero: int, comentar, mencion: str 
             d = {}
         d = {k: v for k, v in (d if isinstance(d, dict) else {}).items()
              if isinstance(v, dict) and ahora - (v.get("desde") or 0) < FRENO_S}
-        e = d.setdefault(f"{numero}:{firma}", {"desde": ahora, "veces": 0})
-        opcion = opcion_pausa(diag, e.get("veces") or 0)
+        tarea = d.setdefault(f"tarea:{numero}", {"desde": ahora})
+        recientes = [t for t in tarea.get("vueltas", []) if ahora - t < VENTANA_S]
+        limite = len(recientes) >= MAX_POR_TAREA and not necesita_oscar(diag)
+        e = tarea if limite else d.setdefault(f"{numero}:{firma}", {"desde": ahora, "veces": 0})
+        opcion = None if limite else opcion_pausa(diag, e.get("veces") or 0)
         if opcion:
+            tarea.update(desde=ahora, vueltas=recientes + [ahora], avisado=False)
             e["veces"] = (e.get("veces") or 0) + 1
         elif e.get("avisado"):
             return None
@@ -81,7 +87,7 @@ def reanudar_sola(diag: dict, estado: Path, numero: int, comentar, mencion: str 
             e["avisado"] = True
         try:
             ruta.parent.mkdir(parents=True, exist_ok=True)
-            ruta.with_suffix(".tmp").write_text(json.dumps(dict(list(d.items())[-200:])), encoding="utf-8")
+            ruta.with_suffix(".tmp").write_text(json.dumps(d), encoding="utf-8")
             ruta.with_suffix(".tmp").replace(ruta)
         except OSError as ex:  # sin el contador guardado no se reanuda: el freno manda
             log(f"#{numero}: Gestión automática: no pude guardar {REANUDADAS} ({str(ex)[:160]})")
@@ -90,6 +96,7 @@ def reanudar_sola(diag: dict, estado: Path, numero: int, comentar, mencion: str 
         return opcion
     motivo_txt = ("esta pausa no se arregla reanudando: hay que corregir la issue (p. ej. dejarle una sola "
                   "etiqueta de agente)" if necesita_oscar(diag) else
+                  "ya la reanudé 3 veces en los últimos 30 minutos" if limite else
                   f"ya la reanudé {MAX_REANUDAR} veces y vuelve a fallar igual")
     try:
         comentar(f"{CABECERA_PAUSA} · {NECESITA_OSCAR}{(' · ' + mencion) if mencion else ''}\n\n"
