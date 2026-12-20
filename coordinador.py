@@ -52,6 +52,7 @@ from iateam.sistema import (  # noqa: E402,F401
     entorno_limpio, env_con_pwd, expandir, fusionar, log, matar_arbol, pid_vivo, redactar, reloj, resolver_bin,
 )
 from iateam.verificacion import REBAJA_COMPILACION, ruta_hallazgo as _ruta_hallazgo, verificar_compilacion  # noqa: E402
+from iateam import laboratorio  # noqa: E402
 from iateam import cerrojos_git as CG, vigencia as V  # noqa: E402  — #229: cerrojos de git y tareas ya terminadas
 from iateam import sesion_agentes as S, cuotas  # noqa: E402
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
@@ -3732,26 +3733,21 @@ class Procesador:
         self.detener_tras = detener_tras
         self.git_lock = threading.Lock()
         self.cola = crear_cola(cfg, self.gh)
-        self.turnos: dict[str, threading.Semaphore] = {}
-        self.turnos_lock = threading.Lock()
 
     @contextlib.contextmanager
     def turno(self, numero: int, agente: str, papel: str = "autor"):
-        """Como mucho max_por_proveedor agentes a la vez por proveedor, contando a los revisores. Anota en el progreso
-        qué motor trabaja (o espera turno) y en qué papel: lo pinta la vista Motores del panel."""
+        """Comparte los turnos del proveedor y muestra la espera en la vista Motores."""
         prov = self.cfg["agentes"][agente]["proveedor"]
-        with self.turnos_lock:
-            sem = self.turnos.setdefault(prov, threading.Semaphore(max(1, int(self.cfg["max_por_proveedor"]))))
-        if not sem.acquire(blocking=False):
-            progreso_motor(numero, agente, papel, esperando=True)
-            while not sem.acquire(timeout=30):
-                progreso_actividad(numero, f"esperando turno de {agente} ({prov})")
-        progreso_motor(numero, agente, papel)
-        try:
-            yield
-        finally:
-            progreso_motor(numero, None)
-            sem.release()
+        with laboratorio.turno(
+            estado_lab_dir(), prov, self.cfg["max_por_proveedor"], PROYECTO or self.repo, numero, agente, papel,
+            al_esperar=lambda: progreso_motor(numero, agente, papel, esperando=True),
+            al_latir=lambda: progreso_actividad(numero, f"esperando turno de {agente} ({prov})"),
+        ):
+            progreso_motor(numero, agente, papel)
+            try:
+                yield
+            finally:
+                progreso_motor(numero, None)
 
     def _log_archivo(self, issue: int, paso: str, contenido: str) -> Path:
         d = LOGS / f"issue-{issue}"
