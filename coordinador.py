@@ -1272,13 +1272,15 @@ def crear_cola(cfg: dict, gh: GH):
 
 _ultimo_siguiente: dict[str, str] = {}
 _cache_siguiente = {}
+_cache_siguiente_lock = threading.Lock()
 
 
 def _consulta_siguiente(clave, ttl, fn, forzar=False):
     """Reutiliza las consultas de dependencias entre ciclos de vigilar."""
-    entrada = _cache_siguiente.get(clave)
-    if forzar or not entrada or entrada[0] <= time.monotonic():
-        _cache_siguiente[clave] = entrada = (time.monotonic() + ttl, fn())
+    with _cache_siguiente_lock:
+        entrada = _cache_siguiente.get(clave)
+        if forzar or not entrada or entrada[0] <= time.monotonic():
+            _cache_siguiente[clave] = entrada = (time.monotonic() + ttl, fn())
     return entrada[1]
 
 
@@ -1290,8 +1292,9 @@ def actualizar_siguiente(cfg: dict) -> dict | None:
     try:
         t = T.Tablero(tb["owner"], tb["numero"], tb.get("owner_tipo", "user"), cfg["gh_bin"])
         ahora = time.monotonic()
-        for clave in [k for k, (vence, _) in _cache_siguiente.items() if vence <= ahora]:
-            del _cache_siguiente[clave]
+        with _cache_siguiente_lock:
+            for clave in [k for k, (vence, _) in _cache_siguiente.items() if vence <= ahora]:
+                del _cache_siguiente[clave]
         rec = orden_integracion.lectura_panel(t, t.items(), cfg.get("repos") or [cfg["repo"]], True,
             T.respetar_solapes(cfg), GH, _consulta_siguiente, False,
             T.checks_por_repo(cfg), A.topes_hoy(PD))["siguiente"]
@@ -7328,6 +7331,7 @@ def cmd_iniciar(_a) -> None:
     if dst.exists():
         print("config.json ya existe; no lo toco.")
     else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(LAB / "config.example.json", dst)
         print("Creado config.json. Revisa repo, autor_autorizado y agentes.local.modelo.")
 

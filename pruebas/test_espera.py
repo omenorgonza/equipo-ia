@@ -23,6 +23,19 @@ def pr(ci="verde"):
     return dict(pr=11, ci=ci, conflicto=False, borrador=False, archivos=["a.py"], url="pr")
 
 
+class Inicio(unittest.TestCase):
+    def test_iniciar_crea_el_directorio_y_respeta_la_configuracion(self):
+        with TemporaryDirectory(dir=".") as raiz, patch("builtins.print"):
+            proyecto = Path(raiz) / "proyectos" / "equipo-ia"
+            destino = proyecto / "config.json"
+            with patch.object(C, "PD", proyecto):
+                C.cmd_iniciar(None)
+                self.assertEqual(destino.read_bytes(), (C.LAB / "config.example.json").read_bytes())
+                destino.write_bytes(b"{}")
+                C.cmd_iniciar(None)
+                self.assertEqual(destino.read_bytes(), b"{}")
+
+
 class Espera(unittest.TestCase):
     def test_recalcula_solapes_sin_mover_ni_lanzar(self):
         items = [tarjeta(1, T.TODO)]
@@ -113,6 +126,17 @@ class Espera(unittest.TestCase):
                 self.assertEqual(any("--desde agente" in (a["comando"] or "") for a in rec["acciones"]),
                                  motivo == "fallo_real")
 
+    def test_orden_explica_por_que_descarta_integrar(self):
+        for conflicto, motivo, texto in ((True, "fallo_real", "conflictos"), (False, "tope", "tope diario")):
+            rec = T.recomendar([tarjeta()], {K: pr()})
+            if not conflicto:
+                rec["motivos"][K] = "tope"
+            orden = [dict(repo="O/R", numero=1, conflicto=conflicto)]
+            resultado = O.actualizar_recomendacion(rec, orden, [tarjeta()])
+            self.assertFalse(resultado["acciones"])
+            self.assertEqual(resultado["motivos"][K], motivo)
+            self.assertIn(texto, resultado["tarjetas"][K])
+
     def test_cancelada_sustituida(self):
         checks = [dict(name="test", conclusion=c, headSha="abc") for c in ("CANCELLED", "SUCCESS")]
         ci = T.estado_ci(checks, "abc")
@@ -136,13 +160,17 @@ class Espera(unittest.TestCase):
             with patch.object(P.E, "cfg_proyecto", return_value=cfg), \
                     patch.object(P, "datos_repo", return_value=dict(alertas={}, ci={}, secreto=True)), \
                     patch.object(P.E, "coordinador_activo", return_value=False), \
-                    patch.object(P, "cacheado", side_effect=[lectura, {}]), \
+                    patch.object(P, "cacheado", side_effect=lambda clave, *_: lectura if clave == "items:demo" else {}), \
                     patch.object(P, "prs_registro", return_value={}), patch.object(P, "progreso_tareas", return_value={}):
                 avisos = P.estado_proyecto("demo")["atencion"]
-            self.assertEqual([a["tipo"] for a in avisos], ["revision"] if ci == "verde" else [])
-            if avisos:
+            self.assertEqual([a["tipo"] for a in avisos], ["revision"] if ci == "verde" else ["espera"])
+            self.assertEqual(avisos[0]["repo"], it["repo"])
+            self.assertNotIn("reanudar", avisos[0])
+            if ci == "verde":
                 self.assertIn("pasar a Review", avisos[0]["texto"])
-                self.assertNotIn("reanudar", avisos[0])
+            else:
+                self.assertIn(it["bloqueo"], avisos[0]["texto"])
+                self.assertNotIn("pasar a Review", avisos[0]["texto"])
 
     def test_tope_caduca_al_cambiar_de_dia(self):
         cuenta = '{"fecha":"2026-01-01","n":1,"avisos_tope":["o/r#11"]}'
