@@ -19,10 +19,10 @@ def estado_ci(rollup, sha: str | None = None, cancelada=None, sha_de=None, reque
     if not isinstance(sha, (str, type(None))) or isinstance(rollup, list) and any(isinstance(c, dict) and any(
             not isinstance(c.get(k), (str, type(None))) for k in _CAMPOS_CI) for c in rollup):
         return dict(estado="ambiguo", motivo="checks ilegibles", ejecucion=None, checks={}, ambiguos=[])
-    def fiable(c):  # idéntico con 3+ caracteres o prefijo hexadecimal de 7+; si no, SHA desconocido
+    def fiable(c):  # ambos hexadecimales de 7+ (iguales o prefijo) o claramente distintos; si no, desconocido
         s = sha_de(c) if sha_de else c.get("headSha") or c.get("sha")
         hexa = isinstance(s, str) and all(re.fullmatch(r"[0-9a-fA-F]{7,}", x) for x in (s, sha))
-        return s if isinstance(s, str) and (len(s) >= 3 if s == sha else hexa or s[:len(sha)] != sha[:len(s)]) else None
+        return s if isinstance(s, str) and (hexa or s[:len(sha)] != sha[:len(s)]) else None
     r = _estado_ci(rollup, sha, cancelada, fiable if sha else None, requeridos)
     return dict(r, ejecucion=None) if r["estado"] == "ambiguo" else r
 
