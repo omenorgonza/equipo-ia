@@ -3739,7 +3739,7 @@ class Procesador:
         """Comparte los turnos del proveedor y muestra la espera en la vista Motores."""
         prov = self.cfg["agentes"][agente]["proveedor"]
         with laboratorio.turno(
-            estado_lab_dir(), prov, self.cfg["max_por_proveedor"], PROYECTO or self.repo, numero, agente, papel,
+            estado_lab_dir(), prov, self.cfg["max_por_proveedor"], PROYECTO or self.cfg.get("repo", LAB.name), numero, agente, papel,
             al_esperar=lambda: progreso_motor(numero, agente, papel, esperando=True),
             al_latir=lambda: progreso_actividad(numero, f"esperando turno de {agente} ({prov})"),
         ):

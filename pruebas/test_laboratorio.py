@@ -3,6 +3,8 @@ import multiprocessing
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from iateam.laboratorio import ocupantes, turno
 
@@ -65,3 +67,14 @@ class Turnos(unittest.TestCase):
 
         with reservar("a"), reservar("a"), reservar("b"):
             self.assertCountEqual([r["proveedor"] for r in ocupantes(self.estado)], ["a", "a", "b"])
+
+    def test_turno_sin_proyecto_ni_repo(self):
+        import coordinador as C
+
+        procesador = SimpleNamespace(cfg={"agentes": {"codex": {"proveedor": "codex"}}, "max_por_proveedor": 1})
+        with patch.multiple(C, PROYECTO=None, LAB=self.estado), patch.object(C, "progreso_motor") as motor:
+            with C.Procesador.turno(procesador, 7, "codex", "revisor"):
+                motor.assert_called_once_with(7, "codex", "revisor")
+                self.assertEqual(ocupantes(C.estado_lab_dir())[0]["proyecto"], self.estado.name)
+            motor.assert_called_with(7, None)
+            self.assertEqual(ocupantes(C.estado_lab_dir()), [])
