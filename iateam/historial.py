@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import json
 import re
 import shutil
 import sqlite3
@@ -11,23 +12,27 @@ from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from iateam.autonomo import REANUDADAS
+
 
 def _ciclos(ruta):
     """Fecha todo el histórico antes de elegir la primera revisión de cada tarjeta."""
     eventos = defaultdict(lambda: {"automaticas": Counter()})
-    detalles = Counter()
+    detalles = defaultdict(set)  # reanudación y bloqueo anunciados en el log y aún sin resumen de ciclo
 
-    def anotar(n, clave, dia, resumen=False):
+    def detalle(n, clave, dia):
+        # Por ciclo, cada tarjeta se reanuda y se bloquea como mucho una vez, y en ese orden:
+        # si no, ha empezado otro ciclo aunque no haya escrito resumen.
+        vistos = detalles[n]
+        if clave in vistos or (clave == "reanudadas_solas" and vistos):
+            vistos.clear()
+        vistos.add(clave)
+        anotar(n, clave, dia)
+
+    def anotar(n, clave, dia):
         marcas = eventos[n]
         if marcas.get("revision"):
             return
-        if clave in ("reanudadas_solas", "bloqueada"):
-            # El ciclo resume las acciones ya anunciadas en el log.
-            if resumen and detalles[n, clave]:
-                detalles[n, clave] -= 1
-                return
-            if not resumen:
-                detalles[n, clave] += 1
         if clave == "reanudadas_solas":
             marcas["automaticas"][dia] += 1
             marcas["bloqueada"] = 0
@@ -51,18 +56,22 @@ def _ciclos(ruta):
                 continue
             if not isinstance(ciclo, dict):
                 continue
+            listas = {}
             for clave in ("reanudadas_solas", "ordenes_aplicadas", "bloqueada", "revision"):
                 numeros = ciclo.get(clave)
-                if isinstance(numeros, list):
-                    for n in numeros:
-                        if type(n) is int:
-                            anotar(n, clave, dia, resumen=True)
+                listas[clave] = [n for n in numeros if type(n) is int] if isinstance(numeros, list) else []
+            for n, vistos in detalles.items():
+                if n not in listas["reanudadas_solas"]:
+                    vistos.discard("reanudadas_solas")  # anunciada en un ciclo anterior sin resumen
+            for clave, numeros in listas.items():
+                for n in numeros:
+                    if clave not in detalles.get(n, ()):  # el resumen repite lo ya anunciado en el log
+                        anotar(n, clave, dia)
             detalles.clear()
         elif texto.startswith(_CORTES):
             detalles.clear()  # ciclo cortado sin resumen: sus detalles no anulan resúmenes posteriores
-        # El panel captura la salida de `reanudar`: solo cuenta si llega al log; si no, queda «desconocida».
         elif manual := re.match(r"#(\d+) marcada como pendiente \(paso completado:", texto):
-            anotar(int(manual[1]), "ordenes_aplicadas", dia)
+            anotar(int(manual[1]), "ordenes_aplicadas", dia)  # solo si la salida de `reanudar` va al log
         elif evento := re.match(r"#(\d+): (.*)", texto):
             n, accion = int(evento[1]), evento[2]
             if accion.startswith("Óscar acepta el código") or re.fullmatch("orden desde la issue .* → aplicada", accion):
@@ -70,11 +79,12 @@ def _ciclos(ruta):
             elif accion == "bloqueo retirado y tarjeta en To Do.":
                 anotar(n, "ordenes_aplicadas", dia)
             elif accion.startswith("BLOQUEADA —"):
-                anotar(n, "bloqueada", dia)
+                detalle(n, "bloqueada", dia)
             elif (accion == "la cuota ya se ha renovado; reanudo la tarea"
                   or re.fullmatch(r".*index\.lock.*; reanudo la tarea", accion)
+                  or re.fullmatch(r"los conflictos con .* se resuelven con un merge limpio; hecho y subido.*", accion)
                   or re.fullmatch(r"desatascador: .*; tarea reanudada", accion)):
-                anotar(n, "reanudadas_solas", dia)
+                detalle(n, "reanudadas_solas", dia)
     return eventos
 
 
@@ -100,6 +110,7 @@ def _actividad(ruta: Path, periodo) -> str:
         eventos = _ciclos(ruta.parent / "vigilar.log")
     except (OSError, sqlite3.Error):
         return "sin datos"
+    nivel_1 = _nivel_1(ruta.parent / REANUDADAS)
     # actividad_diaria guarda como mucho un «Desbloqueado» por tarjeta y día: basta con los días.
     pausas, propietarios = defaultdict(set), defaultdict(set)
     for repo, n in repos:
@@ -118,13 +129,16 @@ def _actividad(ruta: Path, periodo) -> str:
         total += 1
         if marcas.get("ordenes_aplicadas"):
             continue
-        # Varias reanudaciones del mismo día las delata la marca BLOQUEADA sin emparejar, no este cruce.
-        pendientes = (d for d in pausas[n] if not marcas["automaticas"][d])
-        if (len(propietarios[n]) != 1 or marcas.get("sin_origen") or marcas.get("bloqueada")
-                or any(d <= llegada for d in pendientes)):
+        sin_cubrir = [d for d in pausas[n] if d <= llegada and not marcas["automaticas"][d]]
+        sin_pareja = marcas.get("sin_origen") or marcas.get("bloqueada")
+        if len(propietarios[n]) != 1:
             desconocidas += 1
-        else:
+        elif not sin_cubrir and not sin_pareja:
             libres += 1
+        # Un bloqueo sin reanudación en el log y un desbloqueo en un día sin automáticas: reanudación manual
+        # (la del panel no llega al log), salvo que la gestión automática la reanudara sin anotarlo.
+        elif not (sin_pareja and sin_cubrir and all(sin_cubrir)) or n in nivel_1:
+            desconocidas += 1
     if not total:
         return "sin datos"
     muestra = " · datos insuficientes" if total < 5 else ""
@@ -138,6 +152,16 @@ def _firma(*rutas):
             info = ruta.stat()
             firmas.append((ruta, info.st_size, info.st_mtime_ns))
     return firmas
+
+
+def _nivel_1(ruta):
+    """Tarjetas que la gestión automática reanudó con la opción recomendada (no queda en el log)."""
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {int(k[6:]) for k, v in (datos if isinstance(datos, dict) else {}).items()
+            if re.fullmatch(r"tarea:\d+", k) and isinstance(v, dict) and v.get("vueltas")}
 
 
 _CORTES = ("Vigilando ", "Interrumpido por el usuario.", "Coordinador detenido.", "Error de red consultando la cola")
