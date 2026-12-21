@@ -50,7 +50,8 @@
   .pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--chip); color: var(--muted); }
   .pill.on { color: var(--ok); }
   .pill.on::before { content: "●"; margin-right: 5px; }
-  .pill.off::before { content: "○"; margin-right: 5px; }
+  .pill.off, .parada { background: #991b1b; color: white; font-weight: 700; }
+  .parada { padding: 10px; border-radius: 6px; overflow-wrap: anywhere; }
   .desc { color: var(--muted); font-size: 14px; margin: 0; }
   .estado { font-size: 13px; background: var(--mid); padding: 6px 10px; border-radius: 8px; }
   .cols { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
@@ -552,7 +553,8 @@ function pintar() {
     const activas = columnas.flatMap(e => ((p.tarjetas || {})[e] || []).map(t => ({...t, e})));
     return `<article class="card c-${esc(p.color)} ${altas ? "foco" : ""}">
       <div class="top"><h3>${esc(p.nombre)}</h3>
-        <span class="pill ${p.activo ? "on" : "off"}">${p.activo ? "Equipo trabajando" : "Equipo parado"}</span></div>
+        <span class="pill ${p.activo ? "on" : "off"}">Coordinador ${esc(p.coordinador.estado)}</span></div>
+      ${p.activo ? "" : `<div class="parada">⚠ ${esc(p.coordinador.motivo)}</div>`}
       ${p.descripcion ? `<p class="desc">${esc(p.descripcion)}</p>` : ""}
       ${rd.estado ? `<div class="estado">${esc(rd.estado)}</div>` : ""}
       ${rd.resumen ? `<p class="desc">${esc(rd.resumen)} <a href="${esc(rd.url)}" target="_blank" rel="noopener">README</a></p>` : ""}

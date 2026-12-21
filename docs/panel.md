@@ -14,6 +14,13 @@ Solo escucha en 127.0.0.1 y las acciones exigen un token que cambia en cada arra
 
 ## Qué muestra
 
+Cada proyecto muestra **Coordinador trabajando** si hay tareas en curso o **esperando** si el proceso
+sigue vivo sin tareas. En rojo aparece **parado desde HH:MM** con el motivo. La hora local es aproximada,
+según la última escritura de `estado/vigilar.log` o, en su defecto, el último latido o el archivo de bloqueo.
+Sin esas referencias se omite la hora. Si el log termina en una excepción o queda un bloqueo con el proceso
+muerto, el panel intenta avisar una vez por proyecto en Windows, si está habilitado. Vuelve a avisar tras
+observar el proceso vivo y otra caída, o si se reinicia el panel y la caída persiste.
+
 El panel y el coordinador usan el mismo texto que el campo **Siguiente**. Cada tarjeta indica si hay trabajo
 en curso, una PR por integrar, un tope diario alcanzado, un solape, una dependencia, CI pendiente o un fallo real.
 En cada lectura, **Siguiente** muestra las PR abiertas que comparten archivos con la tarjeta en cola.
