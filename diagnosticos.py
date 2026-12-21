@@ -1179,17 +1179,14 @@ def hora_local(ts: float) -> str:
         else time.strftime("%d/%m %H:%M", time.localtime(ts))
 
 
-# Cuotas por servicio (#158): qué motor se ha quedado sin cuota, de qué servicio, cuándo se renueva y cuántas veces
-# se ha reintentado sin saber la hora. Todo recibe `ahora` para poder probarlo con un reloj simulado.
-CUOTAS = "cuotas.json"   # estado/cuotas.json: {motor: {servicio, papel, desde, renueva, hora_conocida, intentos,
-#                                                         avisado_sin_cuota, avisado_disponible}}
+# Cuotas por servicio (#158). El reloj se inyecta para simular los reintentos.
+CUOTAS = "cuotas.json"
 ESPERAS_SIN_HORA = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a partir de ahí siempre 4 h
 SERVICIOS = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
 
 
 def servicio_de(agente: str, cfg: dict | None = None) -> str:
-    """Servicio cuya cuota consume el agente: «Claude (Pro)» si su proveedor o su CLI es claude, «Codex (ChatGPT
-    Plus)» si es codex y, si es otro (Ollama…), el propio nombre del agente."""
+    """Identifica Claude o Codex por proveedor o CLI y conserva el alias para otros servicios."""
     ag = ((cfg or {}).get("agentes") or {}).get(agente)
     ag = ag if isinstance(ag, dict) else {}
     candidatos = [ag.get("proveedor")]

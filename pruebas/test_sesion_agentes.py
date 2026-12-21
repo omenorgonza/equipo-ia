@@ -145,6 +145,20 @@ class Sesion(unittest.TestCase):
         S.D.marcar_disponible(b, "claude")
         self.assertEqual(S.D.leer_cuotas(a), {})
 
+    def test_cuota_local_conserva_la_clave_y_se_renueva_desde_otro_alias(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        S.D._escribir(a.parent / "config.json", self.cfg)
+        S.D._escribir(b.parent / "config.json", {"agentes": {
+            "junior": {"proveedor": "ollama"}, "local": {"proveedor": "anthropic"}}})
+        S.D.registrar_sin_cuota(a, "local", "local", "autor", "", 1000)
+        ruta = a / S.D.CUOTAS
+        renueva = S.D._leer(ruta)["local"]["renueva"]
+        self.assertTrue(S.D.motor_sin_cuota(b, "junior", 1000))
+        self.assertFalse(S.D.motor_sin_cuota(b, "local", 1000))
+        self.assertFalse(S.D.motor_sin_cuota(a, "local", renueva + 1))
+        S.D.marcar_disponible(b, "junior")
+        self.assertEqual(S.D._leer(ruta), {})
+
     def test_lectura_sin_migrar(self):
         a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
         ruta = a / S.D.CUOTAS

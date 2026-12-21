@@ -192,7 +192,7 @@ def configuracion(estado):
 
 
 def clave_motor(motor, cfg, servicio=None):
-    """Conserva las claves históricas de Claude y Codex para sus distintos alias."""
+    """Agrupa los alias por servicio y conserva las claves históricas del JSON."""
     import diagnosticos as D
 
     agente = (cfg.get("agentes") or {}).get(motor)
@@ -205,7 +205,8 @@ def clave_motor(motor, cfg, servicio=None):
         if servicio == D.SERVICIOS[nombre]:
             return nombre
     if proveedor:
-        return f"proveedor:{str(proveedor).strip().lower()}"
+        proveedor = str(proveedor).strip().lower()
+        return "local" if proveedor == "ollama" else f"proveedor:{proveedor}"
     if binario:
         return f"cli:{binario[0] if isinstance(binario, list) else binario}"
     return {"Claude": "claude", "Codex": "codex"}.get(servicio, motor)
@@ -232,7 +233,7 @@ def _reunir(ruta):
             if ruta.name == "sesiones-agentes.json":
                 clave = "claude"
             elif origen == ruta and motor.startswith(("proveedor:", "cli:")):
-                clave = motor
+                clave = "local" if motor == "proveedor:ollama" else motor
             else:
                 clave = clave_motor(motor, cfg, entrada.get("servicio"))
             previa = datos.get(clave, {})
