@@ -254,3 +254,24 @@ class SaludPC(unittest.TestCase):
             with patch.object(ML, "disco_libre_gb", return_value=50.0):
                 self.assertFalse(A.frenar_por_disco(Path(d), {}))
             self.assertEqual(A._disco_avisado, set())
+
+    def test_disco_lleno_no_lanza_lo_que_ya_estaba_en_todo(self):
+        tablero = Mock(return_value=[{"number": 7}])
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p, C = Mock(), Mock(PD=Path(d.name), STOP_PATH=Path(d.name) / "DETENER")
+        (C.PD / "config.json").write_text(json.dumps({"autonomo": {"activo": True}}), encoding="utf-8")
+        p.cola.candidatos = tablero
+        with patch.object(ML, "disco_libre_gb", return_value=4.0), patch.object(A, "log") as log:
+            A.reintentar_desatascos(p, C, None)
+            self.assertEqual(p.cola.candidatos(), [])  # la tarea elegible de To Do no se lanza
+            tablero.assert_called_once()  # pero el tablero se sigue leyendo
+            A.paso({"repo": "o/r"}, Mock(nombre="tablero"), C.PD / "config.json", C.STOP_PATH, Mock(), None, {})
+        C.DS.reintentar_esperas.assert_not_called()
+        log.assert_called_once()  # un solo aviso aunque frenen los dos ganchos
+        p.cola.candidatos = tablero
+        C.DS.reintentar_esperas.return_value = []
+        with patch.object(ML, "disco_libre_gb", return_value=50.0):
+            A.reintentar_desatascos(p, C, None)
+        self.assertIs(p.cola.candidatos, tablero)
+        C.DS.reintentar_esperas.assert_called_once()

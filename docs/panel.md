@@ -207,8 +207,9 @@ como mucho cada 15 s. Umbrales (`UMBRALES` en `iateam/motor_local.py`):
 | Disco libre | < 15 GB | < 5 GB |
 | RAM libre | < 21 GB (no cabe la variante grande de Qwen4, #406) | < 10 GB (no cabe ninguna) |
 
-Con el disco **en alerta** la gestión automática no pasa nada de Planning a To Do: no se lanza nada nuevo. Lo dice
-una vez en el log del coordinador y vuelve a funcionar sola en cuanto se libera espacio.
+Con el disco **en alerta** no se lanza nada nuevo: el coordinador no coge las tarjetas que ya esperan en To Do ni
+la gestión automática pasa nada de Planning a To Do (lo ya empezado sí se termina). Lo dice una vez en el log del
+coordinador y vuelve a funcionar solo en cuanto se libera espacio.
 
 El botón **Motores** de la cabecera abre el diagrama del equipo, de izquierda a derecha como el
 [flujo de la arquitectura](arquitectura.md#flujo-backlog--pro): **Coordinador → Autores → Revisores → CI**.

@@ -241,7 +241,16 @@ def frenar_por_disco(ruta: Path, resumen: dict) -> bool:
     resumen["disco_lleno"] = True
     if str(ruta) not in _disco_avisado:
         _disco_avisado.add(str(ruta))
-        log(f"Gestión automática: menos de {ML.UMBRALES['disco'][1]} GB libres en disco; no paso nada a To Do")
+        log(f"Disco: menos de {ML.UMBRALES['disco'][1]} GB libres; no lanzo tareas nuevas ni paso nada a To Do")
+    return True
+
+
+def frenar_lanzamientos(p, ruta: Path) -> bool:
+    """#471: con el disco lleno la cola de To Do no ofrece nada en esta pasada; lo ya empezado sí se retoma."""
+    if not frenar_por_disco(ruta, {}):
+        return False
+    leer_cola = p.cola.candidatos  # se sigue leyendo el tablero (items al día) pero no se lanza nada nuevo
+    p.cola.candidatos = lambda: (leer_cola(), [])[1]
     return True
 
 
@@ -537,7 +546,7 @@ def prevenir_atasco(p, C, f, firma: str, causa: str, evidencia: str, resultado: 
 
 def reintentar_desatascos(p, C, con) -> None:
     """Conserva el contexto anterior al reintento, que puede reanudar y cambiar la tarea."""
-    if not desbloqueo_activo(C.PD / "config.json", C.STOP_PATH):
+    if frenar_lanzamientos(p, C.PD) or not desbloqueo_activo(C.PD / "config.json", C.STOP_PATH):
         return
     esperas = C.DS.leer(C.ESTADO)
     for numero in C.DS.reintentar_esperas(p, C, con):

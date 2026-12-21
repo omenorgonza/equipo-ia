@@ -284,7 +284,7 @@ def disco_libre_gb(ruta):
     """Espacio libre en GiB de la unidad de `ruta`, o None si no se puede medir."""
     try:
         return shutil.disk_usage(ruta).free / 2**30
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return None
 
 
