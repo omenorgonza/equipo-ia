@@ -191,6 +191,8 @@
   .motores .leyenda { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
   .motores .activas { margin: 8px 0 0; font-size: 13px; }
   .motores .activas b { color: #b3362b; }
+  /* #471: salud del PC. Ámbar = aviso; rojo = alerta (con el disco en alerta no se lanza nada nuevo). */
+  .salud .aviso { color: #8a5a00; font-weight: 600; } .salud .alerta { color: #b3362b; font-weight: 700; }
   @media (prefers-color-scheme: dark) {
     .nodo.trabajando { background: #3a1d1b; box-shadow: 0 0 0 3px #5a2622; } .nodo.esperando { background: #3a2e14; }
     .motores .activas b { color: #f08a7e; }
@@ -310,6 +312,7 @@
   <section id="motores-box" hidden>
     <h2>Motores · quién trabaja ahora</h2>
     <div class="motores">
+      <p class="activas salud" id="motores-salud"></p>
       <div id="compartidos"></div>
       <div class="diagrama" id="motores"><div class="vacio">Cargando…</div></div>
       <p class="activas" id="motores-activas"></p>
@@ -1131,8 +1134,20 @@ function htmlCompartidos(proyectos, filas) {
       return `<p class="activas"><strong>${esc(f.motor)}</strong> · ${estado.filter(Boolean).join(" · ")}</p>`;
     }).join("");
 }
+// #471: disco libre, RAM libre y modelo local cargado (GET /api/motores → salud).
+function htmlSalud(s) {
+  if (!s) return "";
+  const dato = (n, gb, niv) => `<span class="${esc(niv)}">${n} ${gb != null ? gb + " GB" : "—"}` +
+    (niv === "alerta" ? " (alerta)" : niv === "aviso" ? " (aviso)" : "") + "</span>";
+  const modelo = s.ollama_error ? `sin Ollama (${esc(s.ollama_error)})`
+    : (s.modelos || []).length ? s.modelos.map(esc).join(", ") : "ninguno";
+  const freno = s.disco_nivel === "alerta" ? ` · <b>Disco casi lleno: no se lanza nada nuevo</b>` : "";
+  return `<strong>Salud del PC</strong> · ${dato("disco libre", s.disco_gb, s.disco_nivel)} · ` +
+    `${dato("RAM libre", s.ram_gb, s.ram_nivel)} · modelo local cargado: ${modelo}${freno}`;
+}
 function pintarMotores(m) {
   const caja = document.getElementById("motores");
+  document.getElementById("motores-salud").innerHTML = htmlSalud(m.salud);
   const por = Object.fromEntries((m.agentes || []).map(a => [a.id || a.nombre, a]));
   const coord = m.coordinador || {estado: "inactivo", tareas: [], proyectos: []};
   document.getElementById("compartidos").innerHTML = htmlCompartidos(coord.proyectos || [], m.compartidos || []);

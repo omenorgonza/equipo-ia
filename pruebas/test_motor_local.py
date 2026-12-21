@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import coordinador as C
-from iateam import motor_local as ML
+from iateam import autonomo as A, motor_local as ML
 
 
 class MotorLocal(unittest.TestCase):
@@ -207,3 +207,71 @@ class MotorWSL(unittest.TestCase):
             self.assertIsNone(ML.ram_libre_gb())
         self.assertEqual(ps.call_args.args[0][0], "powershell.exe")
         self.assertIn("FreePhysicalMemory", ps.call_args.args[0][-1])
+
+
+class SaludPC(unittest.TestCase):
+    """#471: salud del PC con valores simulados, sin disco, RAM ni Ollama reales."""
+
+    def setUp(self):
+        ML._salud.clear()
+        A._disco_avisado.clear()
+
+    def test_umbrales_de_aviso_y_alerta(self):
+        casos = {("disco", 20): "ok", ("disco", 14.9): "aviso", ("disco", 4.9): "alerta", ("disco", None): "desconocido",
+                 ("ram", 24): "ok", ("ram", 12): "aviso", ("ram", 9.5): "alerta"}
+        for (clave, gb), esperado in casos.items():
+            self.assertEqual(ML.nivel(clave, gb), esperado, (clave, gb))
+
+    def test_sin_ollama_no_se_rompe(self):
+        with patch.object(ML, "disco_libre_gb", return_value=30.0), patch.object(ML, "ram_libre_gb", return_value=None), \
+                patch.object(ML, "ollama_get", side_effect=OSError("conexión rechazada")):
+            s = ML.salud("/x", ["http://127.0.0.1:11434"])
+        self.assertEqual((s["disco_nivel"], s["ram_nivel"], s["modelos"]), ("ok", "desconocido", []))
+        self.assertIn("conexión rechazada", s["ollama_error"])
+
+    def test_modelo_cargado_y_cache(self):
+        with patch.object(ML, "disco_libre_gb", return_value=10.0), patch.object(ML, "ram_libre_gb", return_value=8.0), \
+                patch.object(ML, "ollama_get", return_value={"models": [{"name": "qwen4-64k:latest"}]}) as get:
+            s = ML.salud("/x")
+            ML.salud("/x")
+        self.assertEqual((s["disco_nivel"], s["ram_nivel"], s["modelos"]), ("aviso", "alerta", ["qwen4-64k:latest"]))
+        get.assert_called_once()
+
+    def test_disco_lleno_no_lanza_nada_y_avisa_una_vez(self):
+        cola = Mock(nombre="tablero", items=[])
+        with tempfile.TemporaryDirectory() as d:
+            ruta, parar = Path(d) / "config.json", Path(d) / "DETENER"
+            ruta.write_text(json.dumps({"autonomo": {"activo": True}}), encoding="utf-8")
+            resumen = {}
+            with patch.object(ML, "disco_libre_gb", return_value=4.0), patch.object(A, "elegir") as elegir, \
+                    patch.object(A, "log") as log:
+                self.assertEqual(A.paso({"repo": "o/r"}, cola, ruta, parar, Mock(), None, resumen), [])
+                A.paso({"repo": "o/r"}, cola, ruta, parar, Mock(), None, {})
+            elegir.assert_not_called()
+            self.assertTrue(resumen["disco_lleno"])
+            log.assert_called_once()
+            self.assertIn("GB libres", log.call_args.args[0])
+            with patch.object(ML, "disco_libre_gb", return_value=50.0):
+                self.assertFalse(A.frenar_por_disco(Path(d), {}))
+            self.assertEqual(A._disco_avisado, set())
+
+    def test_disco_lleno_no_lanza_lo_que_ya_estaba_en_todo(self):
+        tablero = Mock(return_value=[{"number": 7}])
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p, C = Mock(), Mock(PD=Path(d.name), STOP_PATH=Path(d.name) / "DETENER")
+        (C.PD / "config.json").write_text(json.dumps({"autonomo": {"activo": True}}), encoding="utf-8")
+        p.cola.candidatos = tablero
+        with patch.object(ML, "disco_libre_gb", return_value=4.0), patch.object(A, "log") as log:
+            A.reintentar_desatascos(p, C, None)
+            self.assertEqual(p.cola.candidatos(), [])  # la tarea elegible de To Do no se lanza
+            tablero.assert_called_once()  # pero el tablero se sigue leyendo
+            A.paso({"repo": "o/r"}, Mock(nombre="tablero"), C.PD / "config.json", C.STOP_PATH, Mock(), None, {})
+        C.DS.reintentar_esperas.assert_not_called()
+        log.assert_called_once()  # un solo aviso aunque frenen los dos ganchos
+        p.cola.candidatos = tablero
+        C.DS.reintentar_esperas.return_value = []
+        with patch.object(ML, "disco_libre_gb", return_value=50.0):
+            A.reintentar_desatascos(p, C, None)
+        self.assertIs(p.cola.candidatos, tablero)
+        C.DS.reintentar_esperas.assert_called_once()

@@ -10,6 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
 
+from iateam import motor_local as ML
 from iateam.sistema import _paginas_json, log
 
 CLAVE = "autonomo"
@@ -35,6 +36,7 @@ VENTANA_S = 30 * 60
 MAX_POR_TAREA = 3
 FRENO_S = 24 * 3600
 _lock_reanudar = Lock()
+_disco_avisado: set[str] = set()  # #471: proyectos ya avisados de disco lleno
 
 
 def _recomendada(diag: dict) -> str | None:
@@ -231,11 +233,32 @@ def cerrada_en_github(gh):
     return lambda n: gh.issue(n).get("state") == "CLOSED"
 
 
+def frenar_por_disco(ruta: Path, resumen: dict) -> bool:
+    """#471: con el disco bajo el umbral de alerta no se lanza nada nuevo; se avisa una vez hasta que se libere."""
+    if not ML.disco_lleno(ruta):
+        _disco_avisado.discard(str(ruta))
+        return False
+    resumen["disco_lleno"] = True
+    if str(ruta) not in _disco_avisado:
+        _disco_avisado.add(str(ruta))
+        log(f"Disco: menos de {ML.UMBRALES['disco'][1]} GB libres; no lanzo tareas nuevas ni paso nada a To Do")
+    return True
+
+
+def frenar_lanzamientos(p, ruta: Path) -> bool:
+    """#471: con el disco lleno la cola de To Do no ofrece nada en esta pasada; lo ya empezado sí se retoma."""
+    if not frenar_por_disco(ruta, {}):
+        return False
+    leer_cola = p.cola.candidatos  # se sigue leyendo el tablero (items al día) pero no se lanza nada nuevo
+    p.cola.candidatos = lambda: (leer_cola(), [])[1]
+    return True
+
+
 def paso(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, sin_cuota, resumen: dict) -> list[int]:
     """Una pasada: mueve a To Do lo elegido, de una en una. Antes de cada movimiento relee el interruptor y la
     señal de parada, así «Parar ya» corta a la primera."""
     auto = leer(ruta_cfg)
-    if not auto["activo"] or cola.nombre != "tablero":
+    if not auto["activo"] or cola.nombre != "tablero" or frenar_por_disco(Path(ruta_cfg).parent, resumen):
         return []
     elegidas, _ = elegir(cola.items, cfg["repo"], auto, T, cfg.get("agentes") or {},
                          cfg.get("autores_autorizados") or [], sin_cuota, cerrada_en_github(cola.gh))
@@ -523,7 +546,7 @@ def prevenir_atasco(p, C, f, firma: str, causa: str, evidencia: str, resultado: 
 
 def reintentar_desatascos(p, C, con) -> None:
     """Conserva el contexto anterior al reintento, que puede reanudar y cambiar la tarea."""
-    if not desbloqueo_activo(C.PD / "config.json", C.STOP_PATH):
+    if frenar_lanzamientos(p, C.PD) or not desbloqueo_activo(C.PD / "config.json", C.STOP_PATH):
         return
     esperas = C.DS.leer(C.ESTADO)
     for numero in C.DS.reintentar_esperas(p, C, con):
