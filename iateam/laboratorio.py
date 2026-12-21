@@ -4,6 +4,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -16,6 +17,39 @@ from urllib.parse import quote
 
 MAX_PROYECTOS = 2
 _reserva = ContextVar("reserva", default=None)
+
+
+def tareas_en_curso(lab: Path, pid_vivo, excluir_pid: int | None = None) -> list[str]:
+    """Combina el progreso de coordinadores vivos con las tareas pendientes de cada registro."""
+    dirs = [("", lab / "estado")]
+    if (lab / "proyectos").is_dir():
+        dirs += [(p.name, p / "estado") for p in sorted((lab / "proyectos").iterdir()) if p.is_dir()]
+    salida: list[str] = []
+
+    def anotar(nombre: str, n) -> None:
+        t = f"{nombre + ' ' if nombre else ''}#{n}"
+        if t not in salida:
+            salida.append(t)
+    for nombre, est in dirs:
+        try:
+            pid = int(json.loads((est / "coordinador.lock").read_text(encoding="utf-8") or "{}").get("pid", 0))
+            prog = json.loads((est / "progreso.json").read_text(encoding="utf-8"))
+            if pid != excluir_pid and pid_vivo(pid) and int(prog.get("pid") or 0) == pid:
+                for n in (prog.get("tareas") or {}):
+                    anotar(nombre, n)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        if (est / "registro.db").exists():
+            try:
+                con = sqlite3.connect((est / "registro.db").resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+                try:
+                    for (n,) in con.execute("SELECT issue FROM tareas WHERE estado='en_curso' ORDER BY issue"):
+                        anotar(nombre, n)
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                anotar(nombre, "? (registro ilegible)")  # sin saberlo, mejor esperar que actualizar debajo
+    return salida
 
 
 @contextmanager
@@ -31,6 +65,18 @@ def plaza(estado: Path):
 
 
 @contextmanager
+def consulta(estado: Path):
+    """Agrupa consultas simultáneas sin esperar a una petición de red lenta."""
+    estado.mkdir(parents=True, exist_ok=True)
+    with (estado / "consulta-lab.lock").open("a") as archivo:
+        if not _intentar(archivo):
+            time.sleep(0.1)
+            yield _intentar(archivo)
+        else:
+            yield True
+
+
+@contextmanager
 def revision(estado: Path, latir):
     """Espera a que termine la comprobación de humo o la reversión del otro coordinador."""
     estado.mkdir(parents=True, exist_ok=True)
@@ -42,7 +88,7 @@ def revision(estado: Path, latir):
 
 
 def _intentar(archivo) -> bool:
-    """Cada apertura compite también con los demás hilos del mismo proceso."""
+    """Bloqueo no bloqueante por apertura con msvcrt en Windows y flock en Linux/WSL."""
     if os.name == "nt":
         import msvcrt
 

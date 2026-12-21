@@ -6690,40 +6690,7 @@ def actualizar_lab(cfg: dict, quien: str, traer: bool = False, al_log=None) -> d
 
 
 def tareas_en_curso_lab(excluir_pid: int | None = None) -> list[str]:
-    """Tareas en marcha en el laboratorio, p. ej. «demo #12»: las que algún coordinador vivo tiene en curso (su
-    progreso.json) y las que el registro de cada proyecto da por empezadas y sin terminar (`en_curso`), aunque su
-    coordinador esté parado: una tarea a medias también es «algo en Doing» y no se actualiza el código debajo.
-    Una madre ya dividida (estado «dividida», #194) no cuenta: la hacen sus subtareas."""
-    lab = LAB
-    dirs = [("", lab / "estado")]
-    if (lab / "proyectos").is_dir():
-        dirs += [(p.name, p / "estado") for p in sorted((lab / "proyectos").iterdir()) if p.is_dir()]
-    salida: list[str] = []
-
-    def anotar(nombre: str, n) -> None:
-        t = f"{nombre + ' ' if nombre else ''}#{n}"
-        if t not in salida:
-            salida.append(t)
-    for nombre, est in dirs:
-        try:
-            pid = int(json.loads((est / "coordinador.lock").read_text(encoding="utf-8") or "{}").get("pid", 0))
-            prog = json.loads((est / "progreso.json").read_text(encoding="utf-8"))
-            if pid != excluir_pid and pid_vivo(pid) and int(prog.get("pid") or 0) == pid:
-                for n in (prog.get("tareas") or {}):
-                    anotar(nombre, n)
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-        if (est / "registro.db").exists():
-            try:
-                con = sqlite3.connect((est / "registro.db").resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
-                try:
-                    for (n,) in con.execute("SELECT issue FROM tareas WHERE estado='en_curso' ORDER BY issue"):
-                        anotar(nombre, n)
-                finally:
-                    con.close()
-            except sqlite3.Error:
-                anotar(nombre, "? (registro ilegible)")  # sin saberlo, mejor esperar que actualizar debajo
-    return salida
+    return laboratorio.tareas_en_curso(LAB, pid_vivo, excluir_pid)
 
 
 def tableros_lab(cfg: dict) -> list[tuple[str, dict | None]]:
@@ -6807,8 +6774,12 @@ def aviso_actualizacion(texto: str, opciones: list[dict], clave: str = "") -> di
 
 
 def revisar_actualizacion(cfg: dict) -> str | None:
-    with laboratorio.revision(estado_lab_dir(), lambda: SV.latido_coordinador(ESTADO)):
-        return _revisar_actualizacion(cfg)
+    global PAUSA_ACTUALIZACION
+    with laboratorio.consulta(estado_lab_dir()) as libre:
+        if libre:
+            return _revisar_actualizacion(cfg)
+        PAUSA_ACTUALIZACION = "Otro coordinador revisa la actualización. Espero antes de coger tareas nuevas."
+        return None
 
 
 def _revisar_actualizacion(cfg: dict) -> str | None:
@@ -6817,7 +6788,10 @@ def _revisar_actualizacion(cfg: dict) -> str | None:
     pedida = pedido_actualizar_path().exists()
     quien = f"coordinador {PROYECTO or '(un proyecto)'}"
     hecho = leer_estado_actualizacion().get("reiniciar_a")
-    validado = hecho and hecho != CODIGO_ARRANQUE and hecho == D.sha_codigo(LAB, cfg["git_bin"])
+    if hecho and hecho != D.sha_codigo(LAB, cfg["git_bin"]):
+        _guardar_estado_actualizacion(reiniciar_a="")
+        hecho = None
+    validado = hecho and hecho != CODIGO_ARRANQUE
     if modo == "avisar" and not (pedida or validado):
         PAUSA_ACTUALIZACION, _actualizacion["espera"] = "", ""
         if _actualizacion["fallo"] and not novedades_lab(cfg["git_bin"])["nuevo"]:
@@ -6852,7 +6826,17 @@ def _revisar_actualizacion(cfg: dict) -> str | None:
             log(PAUSA_ACTUALIZACION)
         return None
     _actualizacion["espera"] = ""
-    if validado and nov["head"] == hecho and not nov["nuevo"]:
+    with laboratorio.revision(estado_lab_dir(), lambda: SV.latido_coordinador(ESTADO)):
+        if hecho and D.sha_codigo(LAB, cfg["git_bin"]) != hecho:
+            _guardar_estado_actualizacion(reiniciar_a="")
+            return None
+        return _aplicar_actualizacion(cfg, nov, quien, modo, validado and nov["head"] == hecho)
+
+
+def _aplicar_actualizacion(cfg, nov, quien, modo, validado):
+    global PAUSA_ACTUALIZACION
+    if validado and not nov["nuevo"]:
+        _guardar_estado_actualizacion(reiniciar_a="")
         return "reiniciar"
     if nov["nuevo"]:
         res = actualizar_lab(cfg, quien)
@@ -7544,7 +7528,7 @@ def cmd_probar(a) -> None:
 
 def cmd_una_vez(a) -> None:
     cfg = cargar_config()
-    with laboratorio.plaza(estado_lab_dir()), cerrojo_coordinador():
+    with cerrojo_coordinador(), laboratorio.plaza(estado_lab_dir()):
         res = procesar_cola(cfg, a.detener_tras)
     print(json.dumps(res, ensure_ascii=False))
 
@@ -7557,7 +7541,8 @@ def cmd_vigilar(_a) -> None:
     detener = detener if detener in PASOS[:-1] else None
     gestionado = os.environ.get(SV.GESTIONADO) == "1"
     reiniciar = False
-    with laboratorio.plaza(estado_lab_dir()), cerrojo_coordinador():
+    with cerrojo_coordinador(), laboratorio.plaza(estado_lab_dir()):
+        (ESTADO / "ARRANCAR").unlink(missing_ok=True)
         if gestionado:
             SV.vigia_coordinador(ESTADO)
         else:
