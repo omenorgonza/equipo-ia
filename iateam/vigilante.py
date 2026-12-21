@@ -242,16 +242,30 @@ def servidor_panel(base, manejador, estado: Path, puerto: int):
 
 
 def pedir_arranque(E, nombre: str) -> bool:
-    if not sys.platform.startswith("linux") or not (E.LAB / "estado" / "vigilante.lock").is_file():
-        return False
-    with cerrojo(E.LAB / "estado") as libre:
-        if libre:
-            return False
+    estado = E.LAB / "estado"
+    if sys.platform.startswith("linux") and (estado / "vigilante.lock").is_file():
+        with cerrojo(estado) as libre:
+            if not libre:
+                try:
+                    seleccionar(E, [nombre], conservar=True)
+                except ValueError as error:
+                    raise ArranqueRechazado(str(error)) from error
+                return True
+    if not E.coordinador_activo(nombre):
         try:
-            seleccionar(E, [nombre], conservar=True)
-        except ValueError as error:
+            with laboratorio.plaza(estado):
+                pass  # El hijo volverá a comprobar la disponibilidad al arrancar.
+        except SystemExit as error:
             raise ArranqueRechazado(str(error)) from error
-        return True
+    return False
+
+
+def _pendiente(ruta):
+    """Una solicitud explícita reserva plaza hasta el primer arranque o dos ciclos."""
+    try:
+        return time.time() - (ruta / "ARRANCAR").stat().st_mtime < 2 * PERIODO
+    except FileNotFoundError:
+        return False
 
 
 def proyectos(E):
@@ -277,18 +291,24 @@ def seleccionar(E, nombres, parar=False, conservar=False):
         if parar:
             for nombre in elegidos:
                 rutas[nombre].mkdir(parents=True, exist_ok=True)
+                (rutas[nombre] / "ARRANCAR").unlink(missing_ok=True)
                 (rutas[nombre] / "DETENER").touch()
             return
-        if conservar:
-            elegidos.update(n for n in seleccionados(E, rutas) if not (rutas[n] / "DETENER").exists())
         vivos = {n for n in rutas if n and E.coordinador_activo(n)}
+        if conservar:
+            elegidos.update(n for n, ruta in rutas.items() if n not in vivos and _pendiente(ruta)
+                            and not (ruta / "DETENER").exists())
         if len(elegidos | vivos) > laboratorio.MAX_PROYECTOS:
             raise ValueError("Máximo 2 proyectos activos. Para uno antes de arrancar otro.")
         for nombre, ruta in rutas.items():
             if nombre in elegidos:
+                if nombre in nombres and nombre not in vivos:
+                    ruta.mkdir(parents=True, exist_ok=True)
+                    (ruta / "ARRANCAR").touch()
                 (ruta / "DETENER").unlink(missing_ok=True)
             elif nombre not in vivos:
                 ruta.mkdir(parents=True, exist_ok=True)
+                (ruta / "ARRANCAR").unlink(missing_ok=True)
                 (ruta / "DETENER").touch()
 
 

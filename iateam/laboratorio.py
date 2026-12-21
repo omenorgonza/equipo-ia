@@ -31,6 +31,18 @@ def plaza(estado: Path):
 
 
 @contextmanager
+def consulta(estado: Path):
+    """Agrupa consultas simultáneas sin esperar a una petición de red lenta."""
+    estado.mkdir(parents=True, exist_ok=True)
+    with (estado / "consulta-lab.lock").open("a") as archivo:
+        if not _intentar(archivo):
+            time.sleep(0.1)
+            yield _intentar(archivo)
+        else:
+            yield True
+
+
+@contextmanager
 def revision(estado: Path, latir):
     """Espera a que termine la comprobación de humo o la reversión del otro coordinador."""
     estado.mkdir(parents=True, exist_ok=True)
@@ -42,7 +54,7 @@ def revision(estado: Path, latir):
 
 
 def _intentar(archivo) -> bool:
-    """Cada apertura compite también con los demás hilos del mismo proceso."""
+    """Bloqueo no bloqueante por apertura con msvcrt en Windows y flock en Linux/WSL."""
     if os.name == "nt":
         import msvcrt
 
