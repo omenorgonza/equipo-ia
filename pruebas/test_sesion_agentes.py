@@ -14,6 +14,8 @@ ERROR = ('{"type":"result","subtype":"success","is_error":true,"result":"Failed 
 
 
 class Sesion(unittest.TestCase):
+    invocar_real = staticmethod(C.invocar_agente)
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -106,3 +108,109 @@ class Sesion(unittest.TestCase):
                     self.assertEqual(self.invocar.call_args.args[1], "local")
                 C.Procesador._pausar_revisor_por_cuota(self.p, 466, "claude", "")
         self.p.gh.comentar.assert_called_once()
+
+    def test_autor_de_otro_proyecto_sin_sesion(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        S.registrar(a, "principal", MagicMock())
+        self.cfg["agentes"]["redactor"] = self.cfg["agentes"]["claude"]
+        with patch.object(C, "ESTADO", b), patch.object(C, "_invocar_con_cocina") as lanzar:
+            with self.assertRaises(C.Bloqueo) as fallo:
+                self.invocar_real(self.cfg, "redactor", self.wt, "", self.wt / "prompt", cocina=(477, "autor"))
+            self.assertIn("Sin sesión", fallo.exception.causa)
+            lanzar.assert_not_called()
+            self.cfg["agentes"]["principal"] = {"proveedor": "ollama"}
+            self.assertFalse(C.sin_sesion(self.cfg, "principal"))
+
+    def test_autor_de_otro_proyecto_sin_cuota(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        S.D.registrar_sin_cuota(a, "principal", "Claude (Pro)", "autor", "", 1000)
+        self.cfg["agentes"]["principal"] = {"proveedor": "ollama"}
+        S.D._escribir(b.parent / "config.json", self.cfg)
+        self.assertFalse(S.D.motor_sin_cuota(b, "principal", 1000))
+        self.cfg.update(repo="repo", autores_autorizados=["oscar"])
+        cola = MagicMock(nombre="etiquetas")
+        cola.candidatos.return_value = [{"number": 477, "author": {"login": "oscar"}}]
+        with ExitStack() as stack:
+            for nombre in ("sincronizar_agentes_cfg", "db", "gestion_automatica", "integracion_automatica",
+                           "avisos_del_equipo", "actualizar_siguiente", "V", "A", "_MADRES_REVISADAS"):
+                stack.enter_context(patch.object(C, nombre))
+            stack.enter_context(patch.object(C, "obtener", return_value=None))
+            stack.enter_context(patch.object(C, "agente_de_etiquetas", return_value="claude"))
+            stack.enter_context(patch.object(C, "reloj", return_value=1000))
+            stack.enter_context(patch.object(C, "ESTADO", b))
+            resumen = C._procesar_cola(self.cfg, self.p, cola, ExitStack())
+        self.assertEqual(resumen["sin_cuota"], [477])
+        cola.a_doing.assert_not_called()
+        self.p.procesar.assert_not_called()
+        S.D.marcar_disponible(b, "claude")
+        self.assertEqual(S.D.leer_cuotas(a), {})
+
+    def test_cuota_local_conserva_la_clave_y_se_renueva_desde_otro_alias(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        S.D._escribir(a.parent / "config.json", self.cfg)
+        S.D._escribir(b.parent / "config.json", {"agentes": {
+            "junior": {"proveedor": "ollama"}, "local": {"proveedor": "anthropic"}}})
+        S.D.registrar_sin_cuota(a, "local", "local", "autor", "", 1000)
+        ruta = a / S.D.CUOTAS
+        renueva = S.D._leer(ruta)["local"]["renueva"]
+        self.assertTrue(S.D.motor_sin_cuota(b, "junior", 1000))
+        self.assertFalse(S.D.motor_sin_cuota(b, "local", 1000))
+        self.assertFalse(S.D.motor_sin_cuota(a, "local", renueva + 1))
+        S.D.marcar_disponible(b, "junior")
+        self.assertEqual(S.D._leer(ruta), {})
+
+    def test_reserva_local_con_otro_modelo_conserva_cuota(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        local = {"proveedor": "ollama", "modelo": "ollama/qwen"}
+        S.D._escribir(self.wt / "equipo.json", {"agentes": {"local": local}})
+        self.cfg["agentes"]["local-plus"] = dict(local, modelo="ollama/gpt-oss")
+        self.cfg["revision"]["reservas"] = {"codex": "claude"}
+        S.D._escribir(a.parent / "config.json", self.cfg)
+        S.D._escribir(b.parent / "config.json", {"agentes": {"junior": local}})
+        S.D.registrar_sin_cuota(a, "local", "local", "revisor", "", 1000)
+        self.assertIn("local", S.D._leer(a / S.D.CUOTAS))
+        self.assertTrue(S.D.motor_sin_cuota(b, "junior", 1000))
+        with patch.object(C, "ESTADO", a), patch.object(C, "reloj", return_value=1000):
+            reserva, _ = self.p._reserva_revisor("local", {"codex", "local"}, "claude", "codex")
+        self.assertEqual(reserva, "local-plus")
+
+    def test_lectura_sin_migrar(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        ruta = a / S.D.CUOTAS
+        S.D._escribir(ruta, {"claude": {"renueva": 2000}})
+        self.assertTrue(S.D.motor_sin_cuota(b, "claude", 1000))
+        self.assertFalse(ruta.is_symlink())
+        self.assertTrue(ruta.exists())
+        self.assertFalse((self.wt / "estado").exists())
+        self.assertFalse(b.exists())
+
+    def test_operaciones_externas_sin_bloqueo(self):
+        from iateam import laboratorio
+
+        def comprobar(*args, **kwargs):
+            with (self.wt / (S.ARCHIVO + ".lock")).open("a") as archivo:
+                self.assertTrue(laboratorio._intentar(archivo))
+            self.assertTrue(C.sin_sesion(self.cfg, "claude"))
+            return CompletedProcess([], 0, '{"loggedIn":true}', "")
+
+        S.registrar(self.wt, "claude", comprobar)
+        self.assertTrue(S.D._leer(self.wt / S.ARCHIVO)["claude"]["avisado"])
+        self.reloj.return_value += S.INTERVALO
+        self.status.side_effect = comprobar
+        self.assertFalse(C.sin_sesion(self.cfg, "claude"))
+        self.status.assert_called_once()
+
+    def test_sondeo_antiguo_no_borra_otra_caducidad(self):
+        aviso = MagicMock()
+        S.registrar(self.wt, "claude", aviso)
+        self.reloj.return_value += S.INTERVALO
+
+        def renovar_pausa(*args, **kwargs):
+            S.registrar(self.wt, "claude", aviso)
+            return CompletedProcess([], 0, '{"loggedIn":true}', "")
+
+        self.status.side_effect = renovar_pausa
+        self.assertTrue(C.sin_sesion(self.cfg, "claude"))
+        self.assertTrue(C.sin_sesion(self.cfg, "claude"))
+        self.status.assert_called_once()
+        aviso.assert_called_once()

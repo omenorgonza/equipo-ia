@@ -163,12 +163,17 @@ def turno(estado: Path, proveedor: str, maximo: int, proyecto: str, issue: int,
         time.sleep(0.1)
 
 
-@contextmanager
-def bloqueo(estado, nombre):
-    """Serializa hilos y procesos de los proyectos del mismo laboratorio."""
+def _comun(estado):
     carpeta = Path(estado)
     if carpeta.name == "estado" and carpeta.parent.parent.name == "proyectos":
         carpeta = carpeta.parents[2] / "estado"
+    return carpeta
+
+
+@contextmanager
+def bloqueo(estado, nombre):
+    """Serializa hilos y procesos de los proyectos del mismo laboratorio."""
+    carpeta = _comun(estado)
     carpeta.mkdir(parents=True, exist_ok=True)
     with (carpeta / (nombre + ".lock")).open("a") as archivo:
         while not _intentar(archivo):
@@ -176,31 +181,95 @@ def bloqueo(estado, nombre):
         yield carpeta
 
 
+def configuracion(estado):
+    """Combina los agentes del laboratorio y los del proyecto como el coordinador."""
+    import diagnosticos as D
+    from iateam.sistema import fusionar
+
+    carpeta = _comun(estado)
+    base = D._leer(carpeta.parent / "equipo.json") if carpeta != Path(estado) else {}
+    cfg = fusionar(base, D._leer(Path(estado).parent / "config.json"))
+    local = (base.get("agentes") or {}).get("local") or {}
+    cfg["_modelo_local_lab"] = local.get("modelo") if isinstance(local, dict) else None
+    return cfg
+
+
+def clave_motor(motor, cfg, servicio=None):
+    """Agrupa los alias por servicio y conserva las claves históricas del JSON."""
+    import diagnosticos as D
+
+    agente = (cfg.get("agentes") or {}).get(motor)
+    agente = agente if isinstance(agente, dict) else {}
+    proveedor = agente.get("proveedor")
+    binario = agente.get("bin")
+    if servicio not in D.SERVICIOS.values() and (agente or not servicio):
+        servicio = D.servicio_de(motor, cfg)
+    for nombre in ("claude", "codex"):
+        if servicio == D.SERVICIOS[nombre]:
+            return nombre
+    if proveedor:
+        proveedor = str(proveedor).strip().lower()
+        if proveedor == "ollama":
+            # La clave histórica corresponde al modelo local del laboratorio.
+            modelo = agente.get("modelo")
+            if not modelo or modelo == cfg.get("_modelo_local_lab"):
+                return "local"
+            return f"proveedor:ollama:{modelo}"
+        return f"proveedor:{proveedor}"
+    if binario:
+        return f"cli:{binario[0] if isinstance(binario, list) else binario}"
+    return {"Claude": "claude", "Codex": "codex"}.get(servicio, motor)
+
+
+def _reunir(ruta):
+    """Lee primero los archivos locales por si otra escritura los migra durante la consulta."""
+    import diagnosticos as D
+
+    datos, pendientes = {}, []
+    carpeta = ruta.parent
+    locales = (carpeta.parent / "proyectos").glob(f"*/estado/{ruta.name}") if carpeta.name == "estado" else ()
+    for origen in [*locales, ruta]:
+        if origen != ruta and origen.is_symlink():
+            continue
+        entradas = D._leer(origen)
+        if origen != ruta and (entradas or ruta.name == "cuotas.json"):
+            pendientes.append(origen)
+        cfg = configuracion(origen.parent) if origen != ruta else {}
+        for motor, entrada in entradas.items():
+            if not isinstance(entrada, dict):
+                continue
+            # Solo Claude genera el diagnóstico de sesión caducada.
+            if ruta.name == "sesiones-agentes.json":
+                clave = "claude"
+            elif origen == ruta and motor.startswith(("proveedor:", "cli:")):
+                clave = "local" if motor == "proveedor:ollama" else motor
+            else:
+                clave = clave_motor(motor, cfg, entrada.get("servicio"))
+            previa = datos.get(clave, {})
+            conjunta = max((entrada, previa), key=_vencimiento)
+            for campo in ("avisado", "avisado_sin_cuota", "avisado_disponible"):
+                if entrada.get(campo) or previa.get(campo):
+                    conjunta[campo] = True
+            datos[clave] = conjunta
+    return datos, pendientes
+
+
+def leer_registros(estado, nombre):
+    """Consulta las pausas sin crear archivos, migrar ni bloquear a los escritores."""
+    return _reunir(_comun(estado) / nombre)[0]
+
+
 @contextmanager
 def registros(estado, nombre):
-    """Importa las pausas locales una vez, antes de consultar o actualizar el motor."""
+    """Migra las pausas locales bajo el bloqueo de escritura."""
     import diagnosticos as D
 
     with bloqueo(estado, nombre) as carpeta:
         ruta = carpeta / nombre
-        datos = {k: v for k, v in D._leer(ruta).items() if isinstance(v, dict)}
-        if carpeta.name == "estado":
-            for antigua in (carpeta.parent / "proyectos").glob(f"*/estado/{nombre}"):
-                if antigua.is_symlink():
-                    continue
-                locales = D._leer(antigua)
-                if not locales and nombre != "cuotas.json":
-                    continue
-                for motor, entrada in locales.items():
-                    if not isinstance(entrada, dict):
-                        continue
-                    previa = datos.get(motor, {})
-                    conjunta = max((entrada, previa), key=_vencimiento)
-                    for campo in ("avisado", "avisado_sin_cuota", "avisado_disponible"):
-                        if entrada.get(campo) or previa.get(campo):
-                            conjunta[campo] = True
-                    datos[motor] = conjunta
-                D._escribir(ruta, datos)
+        datos, pendientes = _reunir(ruta)
+        if pendientes:
+            D._escribir(ruta, datos)
+            for antigua in pendientes:
                 antigua.replace(antigua.with_suffix(".json.migrado"))
                 _enlazar_cuotas(antigua, ruta)
         yield ruta, datos
