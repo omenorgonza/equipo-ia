@@ -6690,40 +6690,7 @@ def actualizar_lab(cfg: dict, quien: str, traer: bool = False, al_log=None) -> d
 
 
 def tareas_en_curso_lab(excluir_pid: int | None = None) -> list[str]:
-    """Tareas en marcha en el laboratorio, p. ej. «demo #12»: las que algún coordinador vivo tiene en curso (su
-    progreso.json) y las que el registro de cada proyecto da por empezadas y sin terminar (`en_curso`), aunque su
-    coordinador esté parado: una tarea a medias también es «algo en Doing» y no se actualiza el código debajo.
-    Una madre ya dividida (estado «dividida», #194) no cuenta: la hacen sus subtareas."""
-    lab = LAB
-    dirs = [("", lab / "estado")]
-    if (lab / "proyectos").is_dir():
-        dirs += [(p.name, p / "estado") for p in sorted((lab / "proyectos").iterdir()) if p.is_dir()]
-    salida: list[str] = []
-
-    def anotar(nombre: str, n) -> None:
-        t = f"{nombre + ' ' if nombre else ''}#{n}"
-        if t not in salida:
-            salida.append(t)
-    for nombre, est in dirs:
-        try:
-            pid = int(json.loads((est / "coordinador.lock").read_text(encoding="utf-8") or "{}").get("pid", 0))
-            prog = json.loads((est / "progreso.json").read_text(encoding="utf-8"))
-            if pid != excluir_pid and pid_vivo(pid) and int(prog.get("pid") or 0) == pid:
-                for n in (prog.get("tareas") or {}):
-                    anotar(nombre, n)
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-        if (est / "registro.db").exists():
-            try:
-                con = sqlite3.connect((est / "registro.db").resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
-                try:
-                    for (n,) in con.execute("SELECT issue FROM tareas WHERE estado='en_curso' ORDER BY issue"):
-                        anotar(nombre, n)
-                finally:
-                    con.close()
-            except sqlite3.Error:
-                anotar(nombre, "? (registro ilegible)")  # sin saberlo, mejor esperar que actualizar debajo
-    return salida
+    return laboratorio.tareas_en_curso(LAB, pid_vivo, excluir_pid)
 
 
 def tableros_lab(cfg: dict) -> list[tuple[str, dict | None]]:
