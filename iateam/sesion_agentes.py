@@ -1,10 +1,11 @@
 """Pausa persistente por motor hasta que el CLI confirme una sesión válida."""
 import json
-from iateam.laboratorio import registros
 import subprocess
 import time
+import uuid
 
 import diagnosticos as D
+from iateam.laboratorio import clave_motor, leer_registros, registros
 from iateam.sistema import log
 
 ARCHIVO = "sesiones-agentes.json"
@@ -21,18 +22,31 @@ def caducada(r) -> bool:
 
 
 def registrar(estado, motor, avisar, mencion=""):
+    token = uuid.uuid4().hex
     with registros(estado, ARCHIVO) as (ruta, sesiones):
-        entrada = sesiones.setdefault(motor, {"comprobar": time.time() + INTERVALO})
-        if entrada.get("avisado"):
-            return
+        ahora = time.time()
+        entrada = sesiones.setdefault("claude", {"comprobar": ahora + INTERVALO})
+        entrada["comprobar"] = max(entrada["comprobar"], ahora + INTERVALO)
+        entrada.pop("sondeo", None)
+        ocupado = entrada.get("avisado") or entrada.get("avisando_hasta", 0) > ahora
+        if not ocupado:
+            entrada.update(aviso=token, avisando_hasta=ahora + INTERVALO)
         D._escribir(ruta, sesiones)
-        try:
-            avisar(f"**Sin sesión · {motor}** {mencion}\n\nÓscar, ejecuta `claude auth login`. "
-                   "El motor queda en pausa hasta que el CLI confirme el inicio de sesión.")
-        except Exception as ex:  # noqa: BLE001
-            log(f"No pude avisar de la sesión de {motor}: {str(ex)[:160]}")
-        else:
-            entrada["avisado"] = True
+    if ocupado:
+        return
+    try:
+        avisar(f"**Sin sesión · {motor}** {mencion}\n\nÓscar, ejecuta `claude auth login`. "
+               "El motor queda en pausa hasta que el CLI confirme el inicio de sesión.")
+    except Exception as ex:  # noqa: BLE001
+        log(f"No pude avisar de la sesión de {motor}: {str(ex)[:160]}")
+        enviado = False
+    else:
+        enviado = True
+    with registros(estado, ARCHIVO) as (ruta, sesiones):
+        entrada = sesiones.get("claude", {})
+        if entrada.get("aviso") == token:
+            del entrada["aviso"], entrada["avisando_hasta"]
+            entrada["avisado"] = enviado
             D._escribir(ruta, sesiones)
 
 
@@ -47,16 +61,24 @@ def _activa(binario, entorno):
 
 
 def sin_sesion(estado, cfg, motor, entorno):
+    clave = clave_motor(motor, cfg)
+    entrada = leer_registros(estado, ARCHIVO).get(clave)
+    if not entrada or time.time() < entrada["comprobar"]:
+        return bool(entrada)
     with registros(estado, ARCHIVO) as (ruta, sesiones):
-        if motor not in sesiones:
-            return False
-        entrada = sesiones[motor]
-        if time.time() < entrada["comprobar"]:
-            return True
-        binario = cfg["agentes"][motor].get("bin") or ["claude"]
-        if _activa(binario, entorno):
-            del sesiones[motor]
-        else:
-            entrada["comprobar"] = time.time() + INTERVALO
+        entrada = sesiones.get(clave)
+        if not entrada or time.time() < entrada["comprobar"]:
+            return bool(entrada)
+        entrada["comprobar"] = time.time() + INTERVALO
+        token = entrada["sondeo"] = uuid.uuid4().hex
         D._escribir(ruta, sesiones)
-        return motor in sesiones
+    binario = cfg["agentes"][motor].get("bin") or ["claude"]
+    activa = _activa(binario, entorno)
+    with registros(estado, ARCHIVO) as (ruta, sesiones):
+        if sesiones.get(clave, {}).get("sondeo") == token:
+            if activa:
+                del sesiones[clave]
+            else:
+                del sesiones[clave]["sondeo"]
+            D._escribir(ruta, sesiones)
+        return clave in sesiones

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from iateam.laboratorio import registros
+from iateam.laboratorio import clave_motor, configuracion, leer_registros, registros
 
 AVISOS = "avisos.json"            # estado/avisos.json: avisos del equipo vigentes (los reescribe cada ciclo)
 MEMORIA = "diagnosticos.json"     # estado/diagnosticos.json: huellas de los comentarios ya publicados
@@ -1187,7 +1187,6 @@ ESPERAS_SIN_HORA = (1800, 3600, 7200, 14400)   # 30 min, 1 h, 2 h, 4 h… y a pa
 SERVICIOS = {"claude": "Claude (Pro)", "anthropic": "Claude (Pro)", "codex": "Codex (ChatGPT Plus)"}
 
 
-
 def servicio_de(agente: str, cfg: dict | None = None) -> str:
     """Servicio cuya cuota consume el agente: «Claude (Pro)» si su proveedor o su CLI es claude, «Codex (ChatGPT
     Plus)» si es codex y, si es otro (Ollama…), el propio nombre del agente."""
@@ -1215,14 +1214,20 @@ def espera_sin_hora(n_intento: int) -> int:
 
 
 def leer_cuotas(estado: Path) -> dict:
-    with registros(estado, CUOTAS) as (_, cuotas):
+    """Devuelve las pausas comunes con los nombres de los agentes del proyecto."""
+    cuotas = leer_registros(estado, CUOTAS)
+    cfg = configuracion(estado)
+    agentes = cfg.get("agentes") or {}
+    if not agentes:
         return cuotas
+    return {motor: cuotas[clave] for motor in agentes if (clave := clave_motor(motor, cfg)) in cuotas}
 
 
 def registrar_sin_cuota(estado: Path, motor: str, servicio: str, papel: str, texto: str, ahora: float) -> dict:
     """Registra y devuelve la cuota agotada. Conserva el inicio y usa esperas crecientes si falta la hora de renovación."""
     renueva = renovacion_cuota(texto, ahora)
     with registros(estado, CUOTAS) as (ruta, cuotas):
+        motor = clave_motor(motor, configuracion(estado), servicio)
         previa = cuotas.get(motor) or {}
         intentos = previa.get("intentos")
         intentos = (intentos if isinstance(intentos, int) and not isinstance(intentos, bool) and intentos > 0
@@ -1255,6 +1260,7 @@ def marcar_avisado(estado: Path, motor: str, campo: str = "avisado_sin_cuota") -
     if campo not in ("avisado_sin_cuota", "avisado_disponible"):
         raise ValueError(campo)
     with registros(estado, CUOTAS) as (ruta, cuotas):
+        motor = clave_motor(motor, configuracion(estado))
         if motor in cuotas:
             cuotas[motor][campo] = True
             _escribir(ruta, cuotas)
@@ -1264,6 +1270,7 @@ def marcar_disponible(estado: Path, motor: str) -> dict | None:
     """El motor vuelve a tener cuota: se quita de estado/cuotas.json. Devuelve la entrada que tenía (None si no
     estaba), por si hay que avisar de que vuelve a estar disponible."""
     with registros(estado, CUOTAS) as (ruta, cuotas):
+        motor = clave_motor(motor, configuracion(estado))
         previa = cuotas.pop(motor, None)
         if previa is not None:
             _escribir(ruta, cuotas)
