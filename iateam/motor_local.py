@@ -275,6 +275,48 @@ def comprobar_carga(r, ultima_linea):
                 raise NoDisponible(f"Ollama no pudo cargar el modelo ({fallo.group()})")
 
 
+# #471: umbrales en GB (aviso, alerta). RAM: la variante grande de Qwen4 pide 21 y la pequeña 10 (#406).
+UMBRALES = {"disco": (15, 5), "ram": (21, 10)}
+_salud = {}
+
+
+def disco_libre_gb(ruta):
+    """Espacio libre en GiB de la unidad de `ruta`, o None si no se puede medir."""
+    try:
+        return shutil.disk_usage(ruta).free / 2**30
+    except (OSError, ValueError):
+        return None
+
+
+def nivel(clave, gb):
+    """«ok», «aviso», «alerta» o «desconocido» según UMBRALES[clave]."""
+    aviso, alerta = UMBRALES[clave]
+    return "desconocido" if gb is None else "alerta" if gb < alerta else "aviso" if gb < aviso else "ok"
+
+
+def disco_lleno(ruta):
+    """True si el disco está por debajo del umbral de alerta: no se lanza nada nuevo."""
+    return nivel("disco", disco_libre_gb(ruta)) == "alerta"
+
+
+def salud(ruta, urls=(), cache_s=15):
+    """Disco libre, RAM libre y modelos cargados en Ollama (vista Motores). Nunca lanza."""
+    url = next((u for u in urls if isinstance(u, str) and re.match(r"https?://(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)", u)),
+               "http://127.0.0.1:11434")
+    if (guardada := _salud.get((str(ruta), url))) and time.time() - guardada[0] < cache_s:
+        return guardada[1]
+    disco, ram = disco_libre_gb(ruta), ram_libre_gb()
+    d = {"disco_gb": disco and round(disco, 1), "disco_nivel": nivel("disco", disco),
+         "ram_gb": ram and round(ram, 1), "ram_nivel": nivel("ram", ram), "umbrales": UMBRALES,
+         "modelos": [], "ollama_error": None}
+    try:
+        d["modelos"] = [m["name"] for m in ollama_get({"ollama_url": url}, "/api/ps", timeout=2).get("models", [])]
+    except Exception as e:  # noqa: BLE001 — sin Ollama se informa, el panel sigue
+        d["ollama_error"] = f"Ollama no responde en {url}: {str(e)[:120]}"
+    _salud[(str(ruta), url)] = (time.time(), d)
+    return d
+
+
 __test__ = {"cliente": r"""
 >>> from unittest.mock import patch, mock_open
 >>> cfg = {"ollama_url": "http://localhost:11434"}

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import diagnosticos as D
 import equipo as E
-from iateam import historial, panel_ajustes, panel_motores
+from iateam import historial, motor_local, panel_ajustes, panel_motores
 
 T, C = E.T, E.C
 TOKEN = secrets.token_urlsafe(24)
@@ -611,7 +611,7 @@ def estado_motores(solo: str | None = None) -> dict:
                             "proyectos": coordinadores, "tareas": en_coord},
             "ci": {"estado": "trabajando" if en_ci else "inactivo", "tareas": en_ci},
             "sin_cuota": [s for c in cfgs.values() for s in c["sin_cuota"]],
-            "gpu": gpu, "errores": errores}
+            "gpu": gpu, "errores": errores, "salud": motor_local.salud(E.LAB, [c["url"] for c in cfgs.values()])}
 
 
 def log_progreso(nombre: str, numero: int) -> dict:

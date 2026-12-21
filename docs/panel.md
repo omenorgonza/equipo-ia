@@ -196,6 +196,20 @@ La casilla «Ver cuándo piensa» oculta o muestra los momentos en que piensa. S
 
 En la parte superior se ven los proyectos con coordinador activo y una fila por motor. Las ranuras bloqueadas en `estado/turnos/` indican quién lo ocupa. El progreso de cada proyecto indica quién espera. Los avisos **Sin cuota** y **Sin sesión** reflejan las pausas registradas en `estado/cuotas.json` y `estado/sesiones-agentes.json`. La ausencia de avisos no confirma el acceso al proveedor.
 
+### Salud del PC
+
+Encima de los motores, la línea **Salud del PC** (#471) muestra el disco libre de la unidad del laboratorio, la RAM
+libre y los modelos que Ollama tiene cargados (`api/ps`); sin Ollama dice «sin Ollama» y el resto sigue. Se mide
+como mucho cada 15 s. Umbrales (`UMBRALES` en `iateam/motor_local.py`):
+
+| Dato | Aviso (ámbar) | Alerta (rojo) |
+|---|---|---|
+| Disco libre | < 15 GB | < 5 GB |
+| RAM libre | < 21 GB (no cabe la variante grande de Qwen4, #406) | < 10 GB (no cabe ninguna) |
+
+Con el disco **en alerta** la gestión automática no pasa nada de Planning a To Do: no se lanza nada nuevo. Lo dice
+una vez en el log del coordinador y vuelve a funcionar sola en cuanto se libera espacio.
+
 El botón **Motores** de la cabecera abre el diagrama del equipo, de izquierda a derecha como el
 [flujo de la arquitectura](arquitectura.md#flujo-backlog--pro): **Coordinador → Autores → Revisores → CI**.
 
