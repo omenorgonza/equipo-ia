@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import select
 import signal
 import sqlite3
@@ -17,7 +18,7 @@ from concurrent.futures import wait
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from threading import Event, Thread, main_thread
+from threading import Event, Lock, Thread, main_thread
 from uuid import uuid4
 
 from iateam import autonomo, laboratorio
@@ -27,6 +28,53 @@ CADUCIDAD = 60
 PLAZO_PARADA = 5
 GESTIONADO = "EQUIPO_IA_VIGILANTE"
 SESION = "EQUIPO_IA_VIGILANTE_SESION"
+
+
+_paradas = set()
+_cerrojo_avisos = Lock()
+
+
+def estado_coordinador(estado: Path, pid, tareas, avisar) -> dict:
+    """El PID vivo manda sobre cualquier error de una ejecución anterior."""
+    if pid:
+        with _cerrojo_avisos:
+            _paradas.discard(estado)
+        return {"estado": "trabajando" if tareas else "esperando", "motivo": ""}
+
+    marca, ultima = 0, ""
+    try:
+        with (estado / "vigilar.log").open("rb") as log:
+            datos = os.fstat(log.fileno())
+            log.seek(max(0, datos.st_size - 8192))
+            lineas = log.read().decode("utf-8", "replace").rstrip().splitlines()
+            if lineas:
+                marca, ultima = datos.st_mtime, lineas[-1].strip()
+    except OSError:
+        pass
+    muerto = (estado / "coordinador.lock").is_file()
+    if not marca:
+        for archivo in ("coordinador.latido", "coordinador.lock"):
+            try:
+                marca = (estado / archivo).stat().st_mtime
+                break
+            except OSError:
+                continue
+    texto = "parado"
+    if marca:
+        texto += time.strftime(" desde %H:%M", time.localtime(marca))
+    error = re.match(r"^(?:[\w.]+(?:Error|Exception|Interrupt|Exit)|Exception|Error)(?::|$)", ultima)
+    if error or muerto:
+        motivo = ultima[:300] if error else "El proceso del coordinador ya no está vivo."
+        with _cerrojo_avisos:
+            nuevo = estado not in _paradas
+            _paradas.add(estado)
+        if nuevo:
+            avisar(f"{estado.parent.name} · Coordinador {texto}", motivo)
+    elif ultima.endswith("Coordinador detenido."):
+        motivo = "Parada normal."
+    else:
+        motivo = "Sin motivo registrado."
+    return {"estado": texto, "motivo": motivo}
 
 
 @contextlib.contextmanager

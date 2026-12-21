@@ -1,8 +1,5 @@
 """Panel local de __NOMBRE_EQUIPO__: http://127.0.0.1:8765 (solo en tu PC).
-
-Muestra todos los proyectos, lo que requiere tu atención, el estado de cada tablero y un resumen del
-README; permite arrancar/parar el equipo de un proyecto, reintentar tareas y dar de alta proyectos.
-"""
+Muestra proyectos y avisos, permite arrancar o parar equipos, reintentar tareas y dar de alta proyectos."""
 from __future__ import annotations
 
 import base64
@@ -764,6 +761,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         prog = progreso_tareas(nombre, cfg)
     except Exception:  # noqa: BLE001
         prog = {}
+    salida["coordinador"] = C.SV.estado_coordinador(E.PROYECTOS / nombre / "estado", salida["activo"], prog,
+                                                  lambda t, m: D.notificar(t, m, cfg))
     repo_cola = (cfg.get("repo") or "").lower()
     vistos: set[int] = set()
     def items():

@@ -34,6 +34,39 @@ class VigilanteTest(unittest.TestCase):
     def setUp(self):
         self.estado = Path(self.enterContext(TemporaryDirectory(dir=Path.cwd())))
 
+    def test_caida_y_recuperacion(self):
+        import equipo as E
+
+        estado = self.estado / "demo" / "estado"
+        estado.mkdir(parents=True)
+        (estado / "coordinador.lock").write_text('{"pid": 123}', encoding="utf-8")
+        log = estado / "vigilar.log"
+        error = "OSError: [Errno 28] No space left on device"
+        log.write_text(f"Traceback (most recent call last):\n{error}\n", encoding="utf-8")
+        hora = time.strftime("%H:%M", time.localtime(log.stat().st_mtime))
+        avisos = []
+
+        def consultar(tareas=None):
+            return V.estado_coordinador(estado, E.coordinador_activo("demo"), tareas,
+                                        lambda t, m: avisos.append((t, m)))
+
+        with patch.object(E, "PROYECTOS", self.estado), patch.object(E.C, "pid_vivo") as vivo:
+            vivo.return_value = False
+            for _ in range(3):
+                self.assertEqual(consultar(), {"estado": f"parado desde {hora}", "motivo": error})
+            self.assertEqual(avisos, [(f"demo · Coordinador parado desde {hora}", error)])
+            vivo.return_value = True
+            self.assertEqual(consultar()["estado"], "esperando")
+            self.assertEqual(consultar({1: {}})["estado"], "trabajando")
+            vivo.return_value = False
+            consultar()
+            self.assertEqual(len(avisos), 2)
+
+    def test_parada_normal_no_avisa(self):
+        self.assertEqual(V.estado_coordinador(self.estado, None, {}, self.fail)["estado"], "parado")
+        (self.estado / "vigilar.log").write_text("OSError: anterior\nCoordinador detenido.\n", encoding="utf-8")
+        self.assertEqual(V.estado_coordinador(self.estado, None, {}, self.fail)["motivo"], "Parada normal.")
+
     def test_vigia_solo_late_al_esperar_un_hijo(self):
         # Aislamos el hilo daemon para que no sobreviva a la prueba.
         programa = """
