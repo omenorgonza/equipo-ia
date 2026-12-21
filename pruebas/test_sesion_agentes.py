@@ -159,6 +159,21 @@ class Sesion(unittest.TestCase):
         S.D.marcar_disponible(b, "junior")
         self.assertEqual(S.D._leer(ruta), {})
 
+    def test_reserva_local_con_otro_modelo_conserva_cuota(self):
+        a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
+        local = {"proveedor": "ollama", "modelo": "ollama/qwen"}
+        S.D._escribir(self.wt / "equipo.json", {"agentes": {"local": local}})
+        self.cfg["agentes"]["local-plus"] = dict(local, modelo="ollama/gpt-oss")
+        self.cfg["revision"]["reservas"] = {"codex": "claude"}
+        S.D._escribir(a.parent / "config.json", self.cfg)
+        S.D._escribir(b.parent / "config.json", {"agentes": {"junior": local}})
+        S.D.registrar_sin_cuota(a, "local", "local", "revisor", "", 1000)
+        self.assertIn("local", S.D._leer(a / S.D.CUOTAS))
+        self.assertTrue(S.D.motor_sin_cuota(b, "junior", 1000))
+        with patch.object(C, "ESTADO", a), patch.object(C, "reloj", return_value=1000):
+            reserva, _ = self.p._reserva_revisor("local", {"codex", "local"}, "claude", "codex")
+        self.assertEqual(reserva, "local-plus")
+
     def test_lectura_sin_migrar(self):
         a, b = (self.wt / "proyectos" / p / "estado" for p in "ab")
         ruta = a / S.D.CUOTAS

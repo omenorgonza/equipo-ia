@@ -188,7 +188,10 @@ def configuracion(estado):
 
     carpeta = _comun(estado)
     base = D._leer(carpeta.parent / "equipo.json") if carpeta != Path(estado) else {}
-    return fusionar(base, D._leer(Path(estado).parent / "config.json"))
+    cfg = fusionar(base, D._leer(Path(estado).parent / "config.json"))
+    local = (base.get("agentes") or {}).get("local") or {}
+    cfg["_modelo_local_lab"] = local.get("modelo") if isinstance(local, dict) else None
+    return cfg
 
 
 def clave_motor(motor, cfg, servicio=None):
@@ -206,7 +209,13 @@ def clave_motor(motor, cfg, servicio=None):
             return nombre
     if proveedor:
         proveedor = str(proveedor).strip().lower()
-        return "local" if proveedor == "ollama" else f"proveedor:{proveedor}"
+        if proveedor == "ollama":
+            # La clave histórica corresponde al modelo local del laboratorio.
+            modelo = agente.get("modelo")
+            if not modelo or modelo == cfg.get("_modelo_local_lab"):
+                return "local"
+            return f"proveedor:ollama:{modelo}"
+        return f"proveedor:{proveedor}"
     if binario:
         return f"cli:{binario[0] if isinstance(binario, list) else binario}"
     return {"Claude": "claude", "Codex": "codex"}.get(servicio, motor)
