@@ -425,7 +425,7 @@ function botonesPausa(p, a) {
   const titulos = {reanudar: "▶ Continuar", reintentar: "🔧 Corregir con el agente",
                    aceptar: "Aceptar el código tal cual"};
   const opcion = (a.opciones || []).find(o => o.recomendada);
-  const disponibles = Object.keys(titulos).filter(accion => a[accion]);
+  const disponibles = Object.keys(titulos).filter(accion => a[accion] && !(accion === "reanudar" && a.aceptar));
   if (!disponibles.length) return "";
   let recomendada = a.recomendada, motivo = a.motivo_recomendacion || "";
   // Los avisos del panel solo incluyen el título y la descripción de cada opción.

@@ -37,13 +37,14 @@ archivo_grupo() {  # archivo_grupo <n> → ruta de pruebas-dobles/ensayo/NN-*.sh
 
 ensayar_aceptar_revision_panel() {
   local numero
-  echo "== Aceptar desde el panel una revisión con las rondas agotadas"
   numero=$(nueva_rev rev-agota-panel claude agota ci)
   python3 equipo.py demo una-vez > "$S.rev-agota-panel.log" 2>&1 || true
   if ! comprobar_rev "$numero" "el panel recomienda aceptar y su API reanuda la tarea" <<'PY'
 from revlib import campos, com, n
 import json
+import subprocess
 import threading
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 import panel as P
@@ -65,7 +66,40 @@ with P.ThreadingHTTPServer(("127.0.0.1", 0), P.Manejador) as servidor:
         demo = next(p for p in api("/api/estado")["proyectos"] if p["nombre"] == "demo")
         tarjeta = next(t for t in demo["tarjetas"]["To Do"] if t["numero"] == n)
         assert tarjeta["recomendada"] == "aceptar" and tarjeta["aceptar"] and tarjeta["reintentar"], tarjeta
-        resultado = api("/api/proyecto/demo/reanudar", {"numero": n, "aceptar_revision": True})
+        navegador = r"""
+const assert = require("node:assert/strict");
+const html = require("node:fs").readFileSync("panel.html", "utf8");
+const tarjeta = JSON.parse(process.argv[1]);
+const numero = tarjeta.numero;
+const peticiones = [];
+const post = (ruta, cuerpo) => { peticiones.push([ruta, cuerpo]); return {ok: true}; };
+const toast = () => {}, setTimeout = () => {}, confirm = () => true;
+const funciones = ["esc", "botonesPausa", "reanudar"].map(nombre =>
+  html.match(new RegExp("^(?:async )?function " + nombre + "\\(.*?(?:}$|\\n[^]*?^})", "m"))[0]);
+const contexto = require("node:vm").createContext({post, toast, setTimeout, confirm, dataset: {}});
+const pintar = require("node:vm").runInContext(funciones.join("\n") + "\nbotonesPausa", contexto);
+function pulsar(acciones, texto) {
+  const boton = acciones.match(/<button\b[^>]*>[^<]*<\/button>/g).find(b => b.includes(texto));
+  assert.ok(boton, acciones);
+  const clic = boton.match(/onclick="([^"]+)"/)[1];
+  require("node:vm").runInContext(clic, contexto);
+  return boton;
+}
+const agotada = pintar("demo", tarjeta);
+assert.ok(!agotada.includes("▶ Continuar") && agotada.includes("Corregir con el agente"), agotada);
+const aceptar = pulsar(agotada, "Aceptar el código tal cual");
+assert.ok(aceptar.includes(`title="python3 coordinador.py reanudar ${numero} --aceptar-revision"`), aceptar);
+pulsar(pintar("demo", {numero, reanudar: true}), "▶ Continuar");
+console.log(JSON.stringify(peticiones));
+"""
+        aceptar, continuar = json.loads(subprocess.check_output(["node", "-e", navegador, json.dumps(tarjeta)]))
+        ruta = "/api/proyecto/demo/reanudar"
+        assert continuar == [ruta, {"numero": n}], continuar
+        with patch.object(P, "reanudar", return_value={"ok": True}) as reanudar:
+            api(*continuar)
+            reanudar.assert_called_once_with("demo", n)
+        assert aceptar == [ruta, {"numero": n, "aceptar_revision": True}], aceptar
+        resultado = api(*aceptar)
         assert resultado["ok"], resultado
     finally:
         servidor.shutdown()
@@ -84,7 +118,6 @@ PY
 }
 
 ensayar_limites_correccion() {
-  echo "== Freno de crecimiento y correcciones sin cambios"
   python3 - <<'PY' \
     && ok "la primera ronda con al menos 10 líneas fija la referencia del freno" \
     || mal "el freno no toma una referencia tras el diff inicial pequeño"
@@ -159,7 +192,6 @@ PY
 }
 
 ensayar_nombre_pr_instalacion() {
-  echo "== Nombre del equipo en la PR de instalación"
   GIT_ALLOW_PROTOCOL=file python3 - <<'PY' \
     && ok "nombre configurado en el título y el cuerpo de la PR de instalación" \
     || mal "nombre configurado en el título o el cuerpo de la PR de instalación"
@@ -189,7 +221,6 @@ PY
 }
 
 ensayar_aviso_sencillo() {
-  echo "== Aviso sencillo con configuración explícita"
   python3 - <<'PY' && ok "aviso sencillo, detalles literales y opciones sin plantilla" || mal "aviso sencillo"
 import re
 from unittest.mock import patch
@@ -222,7 +253,6 @@ PY
 }
 
 ensayar_traductor_sin_credenciales() {
-  echo "== El traductor simulado falla si hereda ANTHROPIC_API_KEY"
   # #162: el grupo 8 da por hecho que el doble rechaza la clave en la rama del traductor; aquí se comprueba.
   python3 - <<'PY' && ok "traductor simulado: con ANTHROPIC_API_KEY sale con «FUGA DE CREDENCIALES» y sin frase" \
     || mal "traductor simulado: no detecta ANTHROPIC_API_KEY"
@@ -239,6 +269,33 @@ fuga = subprocess.run(orden, env={**limpio, "FAKE_TRADUCTOR_FRASE": frase, "ANTH
                       capture_output=True, text=True)
 assert fuga.returncode == 3 and frase not in fuga.stdout and "FUGA DE CREDENCIALES" in fuga.stderr, fuga
 PY
+}
+
+seccion_extra() {
+  if [ "$1" = listar ]; then
+    echo "    $3"
+  else
+    echo "== $3"
+    "$2"
+  fi
+}
+
+extras_grupo() {
+  case "$1" in
+    2)
+      seccion_extra "$2" ensayar_aceptar_revision_panel "Aceptar desde el panel una revisión con las rondas agotadas"
+      ;;
+    3)
+      seccion_extra "$2" ensayar_limites_correccion "Freno de crecimiento y correcciones sin cambios"
+      ;;
+    8)
+      seccion_extra "$2" ensayar_aviso_sencillo "Aviso sencillo con configuración explícita"
+      seccion_extra "$2" ensayar_traductor_sin_credenciales "El traductor simulado falla si hereda ANTHROPIC_API_KEY"
+      ;;
+    10)
+      seccion_extra "$2" ensayar_nombre_pr_instalacion "Nombre del equipo en la PR de instalación"
+      ;;
+  esac
 }
 
 # --interno <n> <sim>: lo que ejecuta cada grupo (no se usa a mano). Montaje, ayudas y el archivo del grupo se cargan
@@ -265,10 +322,7 @@ if [ "${1:-}" = --interno ]; then
   . "$ENSAYO/ayudas.sh"
   # shellcheck disable=SC1090
   . "$ENSAYO_ARCHIVO"
-  if [ "$ENSAYO_GRUPO" = 2 ]; then ensayar_aceptar_revision_panel; fi
-  if [ "$ENSAYO_GRUPO" = 3 ]; then ensayar_limites_correccion; fi
-  if [ "$ENSAYO_GRUPO" = 8 ]; then ensayar_aviso_sencillo; ensayar_traductor_sin_credenciales; fi
-  if [ "$ENSAYO_GRUPO" = 10 ]; then ensayar_nombre_pr_instalacion; fi
+  extras_grupo "$ENSAYO_GRUPO" ejecutar
   if [ "$FALLOS" -gt 0 ]; then echo "RESULTADO del grupo $ENSAYO_GRUPO: $FALLOS fallo(s)"; exit 1; fi
   echo "RESULTADO del grupo $ENSAYO_GRUPO: todo en verde"
   exit 0
@@ -348,13 +402,7 @@ case "${1:-}" in
       f=$(archivo_grupo "$n")
       echo "Grupo $n ($(basename "$f")):"
       sed -n 's/^ *echo "== \(.*\)"$/    \1/p' "$f"
-      if [ "$n" = 2 ]; then echo "    Aceptar desde el panel una revisión con las rondas agotadas"; fi
-      if [ "$n" = 3 ]; then echo "    Freno de crecimiento y correcciones sin cambios"; fi
-      if [ "$n" = 8 ]; then
-        echo "    Aviso sencillo con configuración explícita"
-        echo "    El traductor simulado falla si hereda ANTHROPIC_API_KEY"
-      fi
-      if [ "$n" = 10 ]; then echo "    Nombre del equipo en la PR de instalación"; fi
+      extras_grupo "$n" listar
     done
     exit 0 ;;
   --total)
