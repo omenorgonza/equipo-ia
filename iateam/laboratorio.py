@@ -1,15 +1,21 @@
 """Estado y turnos de motor compartidos por todos los proyectos del laboratorio."""
 from __future__ import annotations
 
+import errno
 import json
 import os
+import subprocess
+import sys
 import time
+import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import quote
 
 
 MAX_PROYECTOS = 2
+_reserva = ContextVar("reserva", default=None)
 
 
 @contextmanager
@@ -37,39 +43,98 @@ def revision(estado: Path, latir):
 
 def _intentar(archivo) -> bool:
     """Cada apertura compite también con los demás hilos del mismo proceso."""
-    import fcntl
+    if os.name == "nt":
+        import msvcrt
 
-    try:
-        fcntl.flock(archivo, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
+        archivo.seek(0)
+        try:
+            msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            return False
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(archivo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
     return True
 
 
+def _leer(ruta):
+    try:
+        # Windows impide leer el primer byte bloqueado. Se reserva un espacio inicial.
+        with ruta.open("rb") as archivo:
+            archivo.seek(int(os.name == "nt"))
+            datos = json.load(archivo)
+            return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _escribir(archivo, datos):
+    archivo.truncate(0)
+    archivo.write(" " + json.dumps(datos))
+    archivo.flush()
+
+
 def ocupantes(estado: Path) -> list[dict]:
-    """Ignora registros abandonados si el núcleo ya liberó la ranura."""
+    """Consulta los PID publicados sin competir por los cerrojos."""
+    from iateam.sistema import pid_vivo
+
+    def vivo(pid):
+        return isinstance(pid, int) and 0 < pid < 2**31 and pid_vivo(pid)
+
     activos = []
     for ruta in (estado / "turnos").glob("*.lock"):
-        with ruta.open("a+", encoding="utf-8") as archivo:
-            if _intentar(archivo):
+        registro = _leer(ruta)
+        clave = registro.pop("reserva", None)
+        pid = registro.get("pid")
+        if not vivo(pid):
+            motor = _leer(ruta.with_suffix(".motor"))
+            pid = motor.get("pid")
+            if not clave or motor.get("reserva") != clave or not vivo(pid):
                 continue
-            archivo.seek(0)
-            try:
-                activos.append(json.load(archivo))
-            except ValueError:  # está entrando o saliendo
-                continue
+            registro["pid"] = pid
+        activos.append(registro)
     return activos
+
+
+def comando_motor(cmd):
+    """El supervisor conserva el segundo cerrojo mientras vive el motor."""
+    reserva = _reserva.get()
+    if reserva is None:
+        return cmd
+    from iateam.sistema import resolver_bin
+
+    return [sys.executable, "-I", str(Path(__file__).resolve()), *reserva, *resolver_bin(cmd)]
+
+
+def _supervisar(ruta, clave, cmd):
+    with ruta.with_suffix(".motor").open("a+", encoding="utf-8") as motor:
+        if not _intentar(motor) or _leer(ruta).get("reserva") != clave:
+            raise SystemExit("El turno de motor ha caducado")
+        _escribir(motor, dict(pid=os.getpid(), reserva=clave))
+        try:
+            return subprocess.call(cmd, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
+        except FileNotFoundError:
+            print(f"No se encuentra el ejecutable: {cmd[0]}", file=sys.stderr)
+            return 127
+        finally:
+            motor.truncate(0)
 
 
 @contextmanager
 def turno(estado: Path, proveedor: str, maximo: int, proyecto: str, issue: int,
           agente: str, papel: str, al_esperar, al_latir):
-    """Reserva una ranura hasta salir del contexto o morir el proceso."""
+    """La ranura queda libre cuando terminan tanto el coordinador del turno como su motor."""
     carpeta = estado / "turnos"
     carpeta.mkdir(parents=True, exist_ok=True)
     nombre = quote(proveedor, safe="")
     registro = dict(pid=os.getpid(), proyecto=proyecto, issue=issue, proveedor=proveedor,
-                    agente=agente, papel=papel)
+                    agente=agente, papel=papel, reserva=uuid.uuid4().hex)
     siguiente = None
     while True:
         for numero in range(max(1, int(maximo))):
@@ -78,12 +143,15 @@ def turno(estado: Path, proveedor: str, maximo: int, proyecto: str, issue: int,
             with ruta.open("a+", encoding="utf-8") as archivo:
                 if not _intentar(archivo):
                     continue
-                archivo.truncate(0)
-                json.dump(registro, archivo)
-                archivo.flush()
+                with ruta.with_suffix(".motor").open("a") as motor:
+                    if not _intentar(motor):
+                        continue
+                    _escribir(archivo, registro)
+                token = _reserva.set((str(ruta.resolve()), registro["reserva"]))
                 try:
                     yield
                 finally:
+                    _reserva.reset(token)
                     archivo.truncate(0)
                 return
         if siguiente is None:
@@ -98,14 +166,13 @@ def turno(estado: Path, proveedor: str, maximo: int, proyecto: str, issue: int,
 @contextmanager
 def bloqueo(estado, nombre):
     """Serializa hilos y procesos de los proyectos del mismo laboratorio."""
-    import fcntl
-
     carpeta = Path(estado)
     if carpeta.name == "estado" and carpeta.parent.parent.name == "proyectos":
         carpeta = carpeta.parents[2] / "estado"
     carpeta.mkdir(parents=True, exist_ok=True)
     with (carpeta / (nombre + ".lock")).open("a") as archivo:
-        fcntl.flock(archivo, fcntl.LOCK_EX)
+        while not _intentar(archivo):
+            time.sleep(0.1)
         yield carpeta
 
 
@@ -151,3 +218,7 @@ def _enlazar_cuotas(local, ruta):
 def _vencimiento(entrada):
     valor = entrada.get("renueva", entrada.get("comprobar"))
     return valor if isinstance(valor, (float, int)) and not isinstance(valor, bool) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_supervisar(Path(sys.argv[1]), sys.argv[2], sys.argv[3:]))

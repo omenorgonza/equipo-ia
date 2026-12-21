@@ -417,8 +417,9 @@ def _volcar_progreso(forzar: bool = True) -> None:
         try:  # el progreso es informativo: un fallo al escribirlo nunca para la tarea
             ESTADO.mkdir(parents=True, exist_ok=True)
             tmp = PROGRESO_PATH.with_name(f"progreso.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"pid": os.getpid(), "actualizado": ahora(), "tareas": _progreso},
-                                      ensure_ascii=False, indent=1), encoding="utf-8")
+            progreso = {"pid": os.getpid(), "actualizado": ahora(), "tareas": _progreso,
+                        "turnos": laboratorio.ocupantes(estado_lab_dir())}
+            tmp.write_text(json.dumps(progreso, ensure_ascii=False, indent=1), encoding="utf-8")
             for intento in range(5):
                 try:
                     os.replace(tmp, PROGRESO_PATH)
@@ -2884,7 +2885,8 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         cmd = ag["bin"] + ["run", *aislado, "--model", modelo] + \
             (args_opencode_solo_lectura(extra) if solo_lectura else extra) + \
             ["--file", str(archivo_prompt), "Sigue exactamente las instrucciones del archivo adjunto."]
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=timeout, env=ML.entorno_modelo(entorno_opencode(), ag, modelo),
+        r = ejecutar_en_directo(laboratorio.comando_motor(cmd), cwd=cwd, timeout=timeout,
+                                env=ML.entorno_modelo(entorno_opencode(), ag, modelo),
                                 al_linea=al_linea, al_crudo=al_crudo)
         evidencia["ollama_ps"] = ollama_ps(cfg)
         ML.comprobar_carga(r, _ultima_linea)
@@ -2893,13 +2895,13 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
     elif ag["proveedor"] == "anthropic":
         args = ag.get("args", [])
         cmd = ag["bin"] + args_claude_en_directo(args_claude_solo_lectura(args) if solo_lectura else args)
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=timeout, stdin_text=prompt,
+        r = ejecutar_en_directo(laboratorio.comando_motor(cmd), cwd=cwd, timeout=timeout, stdin_text=prompt,
                                 env=entorno_limpio(), resumir=resumir_evento_claude, al_linea=al_linea,
                                 al_crudo=al_crudo)
     elif ag["proveedor"] == "codex":
         # entorno_limpio quita OPENAI_*/CODEX_API_KEY para usar la sesión de `codex login`.
         cmd = ag["bin"] + args_codex(ag.get("args") or ["exec", "--sandbox", "workspace-write"], solo_lectura)
-        r = ejecutar_en_directo(cmd, cwd=cwd, timeout=timeout, stdin_text=prompt,
+        r = ejecutar_en_directo(laboratorio.comando_motor(cmd), cwd=cwd, timeout=timeout, stdin_text=prompt,
                                 env=entorno_limpio(), resumir=resumir_evento_codex, al_linea=al_linea,
                                 al_crudo=al_crudo)
     else:
@@ -3737,16 +3739,17 @@ class Procesador:
     def turno(self, numero: int, agente: str, papel: str = "autor"):
         """Comparte los turnos del proveedor y muestra la espera en la vista Motores."""
         prov = self.cfg["agentes"][agente]["proveedor"]
-        with laboratorio.turno(
-            estado_lab_dir(), prov, self.cfg["max_por_proveedor"], PROYECTO or self.cfg.get("repo", LAB.name), numero, agente, papel,
-            al_esperar=lambda: progreso_motor(numero, agente, papel, esperando=True),
-            al_latir=lambda: progreso_actividad(numero, f"esperando turno de {agente} ({prov})"),
-        ):
-            progreso_motor(numero, agente, papel)
-            try:
+        try:
+            with laboratorio.turno(
+                estado_lab_dir(), prov, self.cfg["max_por_proveedor"],
+                PROYECTO or self.cfg.get("repo", LAB.name), numero, agente, papel,
+                al_esperar=lambda: progreso_motor(numero, agente, papel, esperando=True),
+                al_latir=lambda: progreso_actividad(numero, f"esperando turno de {agente} ({prov})"),
+            ):
+                progreso_motor(numero, agente, papel)
                 yield
-            finally:
-                progreso_motor(numero, None)
+        finally:
+            progreso_motor(numero, None)
 
     def _log_archivo(self, issue: int, paso: str, contenido: str) -> Path:
         d = LOGS / f"issue-{issue}"
