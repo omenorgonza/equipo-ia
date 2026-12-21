@@ -2879,8 +2879,7 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         cfg = ML.configurar_cliente(cfg, ag["bin"][0])
         modelo = ML.preparar(cfg, ag, ollama_disponible, ollama_ps)
         extra = ag.get("args_extra", [])
-        # `opencode run --standalone`: cada ejecución por su cuenta, sin compartir sesión con otro agente local.
-        # Un OpenCode que no conozca la opción: "standalone": false en el agente.
+        # Configura standalone=false si OpenCode no admite sesiones aisladas.
         aislado = ["--standalone"] if ag.get("standalone", True) and "--standalone" not in extra else []
         cmd = ag["bin"] + ["run", *aislado, "--model", modelo] + \
             (args_opencode_solo_lectura(extra) if solo_lectura else extra) + \
@@ -2892,18 +2891,16 @@ def _invocar_agente(cfg: dict, nombre: str, cwd: Path, prompt: str, archivo_prom
         ML.comprobar_carga(r, _ultima_linea)
         if r.returncode and not ollama_disponible(cfg)[0]:
             raise ML.NoDisponible("Ollama dejó de responder durante la tarea")
-    elif ag["proveedor"] == "anthropic":
+    elif ag["proveedor"] in ("anthropic", "codex"):
         args = ag.get("args", [])
-        cmd = ag["bin"] + args_claude_en_directo(args_claude_solo_lectura(args) if solo_lectura else args)
+        if ag["proveedor"] == "anthropic":
+            cmd = ag["bin"] + args_claude_en_directo(args_claude_solo_lectura(args) if solo_lectura else args)
+            resumir = resumir_evento_claude
+        else:
+            cmd = ag["bin"] + args_codex(args or ["exec", "--sandbox", "workspace-write"], solo_lectura)
+            resumir = resumir_evento_codex
         r = ejecutar_en_directo(laboratorio.comando_motor(cmd), cwd=cwd, timeout=timeout, stdin_text=prompt,
-                                env=entorno_limpio(), resumir=resumir_evento_claude, al_linea=al_linea,
-                                al_crudo=al_crudo)
-    elif ag["proveedor"] == "codex":
-        # entorno_limpio quita OPENAI_*/CODEX_API_KEY para usar la sesión de `codex login`.
-        cmd = ag["bin"] + args_codex(ag.get("args") or ["exec", "--sandbox", "workspace-write"], solo_lectura)
-        r = ejecutar_en_directo(laboratorio.comando_motor(cmd), cwd=cwd, timeout=timeout, stdin_text=prompt,
-                                env=entorno_limpio(), resumir=resumir_evento_codex, al_linea=al_linea,
-                                al_crudo=al_crudo)
+                                env=entorno_limpio(), resumir=resumir, al_linea=al_linea, al_crudo=al_crudo)
     else:
         raise Bloqueo(f"Proveedor desconocido {ag['proveedor']}", "Revisa config.json.")
     return r, evidencia
