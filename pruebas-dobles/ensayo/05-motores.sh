@@ -1,6 +1,6 @@
 # Grupo 5 del ensayo: motores del equipo (Codex, segundo local, cadena de escalado, turnos de GPU) y agentes locales
 # que se desbordan (secciones 4 novies y 4 novies bis). Van juntas: la segunda usa la configuración de motores
-# que monta la primera y la restaura al final.
+# que monta la primera y la restaura al final. 4 novies ter (M5 de #469) no usa el laboratorio: dos_proyectos.py.
 
 echo "== 4 novies. Motores del equipo: Codex (autor y revisor), segundo agente local, cadena de escalado y turnos de GPU"
 grep -q '"--standalone"' coordinador.py && ok "opencode se invoca con --standalone" || mal "opencode sin --standalone"
@@ -642,3 +642,8 @@ assert "agent:solo-demo" not in s["labels"]["oscar/demo-app"], s["labels"]
 PY
 cp "$S.demo-sin-motores.json" proyectos/demo/config.json
 
+echo "== 4 novies ter. Dos proyectos compiten por los motores del laboratorio (M5 de #469)"
+# Sin agentes reales: dos procesos con el `Procesador.turno` real y un control sin el cerrojo global.
+python3 "$ORIG/pruebas-dobles/ensayo/dos_proyectos.py" > "$S.dos-proyectos.log" 2>&1 \
+  && ok "dos proyectos: turnos comunes por proveedor, tercer proyecto rechazado y control sin cerrojo detectado" \
+  || { cat "$S.dos-proyectos.log"; mal "dos proyectos compitiendo por los motores (M5 de #469)"; }
