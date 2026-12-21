@@ -587,6 +587,22 @@ class Paso(ConfigTemporal):
         cola = ColaFalsa([card(1)])
         self.assertEqual(self.paso(cola)[0], [])
 
+    def test_disco_lleno_frena_y_recupera_tarjeta_ya_en_todo(self):  # #495
+        from coordinador import ColaTablero
+        self.guardar(ACTIVO)
+        cola = ColaTablero.__new__(ColaTablero)
+        cola.cfg, cola.gh, cola.t = self.cfg, Mock(), Mock()
+        cola.t.items.return_value = [card(7, T.TODO)]
+        p, C = Mock(cola=cola), Mock(PD=self.cfg_path.parent, STOP_PATH=self.parar)
+        C.DS.reintentar_esperas.return_value = []
+        with patch.object(A.ML, "disco_libre_gb", return_value=50.0) as libre, patch.object(A, "log"):
+            self.assertEqual([it["number"] for it in cola.candidatos()], [7])
+            libre.return_value = 4.0
+            A.reintentar_desatascos(p, C, None)
+            self.assertEqual(cola.candidatos(), [])
+            libre.return_value = 50.0
+            self.assertEqual([it["number"] for it in cola.candidatos()], [7])
+
     def test_disco_lleno_misma_cola_sin_acumular_filtros(self):  # #491
         from coordinador import ColaTablero
         self.guardar({"activo": True, "max_a_la_vez": 2})
