@@ -176,3 +176,101 @@ repeticiones del montaje no pueden tapar una comprobación perdida al mover secc
    `ensayo/NN-nombre.sh` con el número siguiente. La matriz de `ci-equipo.yml` sale de los `NN-*.sh` que haya
    (`grupos_afectados.py`), y en el completo el job `ensayos` falla si un grupo no tiene recuento, así que no se
    queda fuera sin que se note. Si el grupo nuevo prueba un módulo concreto, añádelo al `MAPA` del selector.
+
+## Demo de cierre de #335 · Pausa y reanudación (#492)
+
+Ensayo ejecutado en memoria con el proyecto ficticio `demo` y una sola tarjeta,
+`O/R#1`. El panel y la cola leen la misma tarjeta. El doble del motor registra
+una creación de PR por llamada, incluso si se repite, y deja la tarjeta en revisión.
+Los contadores son acumulados.
+
+| Paso | Resultado observado | Lanzamientos | PR creadas |
+| --- | --- | ---: | ---: |
+| Leer el panel con «Pruebas fallidas» y pasar la cola | La ficha indica `fallo_real` y propone `reanudar 1`. Sigue en To Do sin movimientos. | 0 | 0 |
+| Vaciar solo el bloqueo y pasar la cola | La #1 pasa por Doing y llega a Testing / Review con la PR #11. | 1 | 1 |
+| Repetir la pasada sin reiniciar los dobles | La selección queda vacía y la #1 sigue en Testing / Review. | 1 | 1 |
+
+Después, con «CI en rojo: test» en la tarjeta, un `FAILURE` vigente en la PR #11
+dio `fallo_real` y «reanudar 1 --desde agente». Sin borrar ese aviso, al simular
+`CANCELLED` y después `SUCCESS` para el mismo check y SHA, el panel devolvió
+`pr_por_integrar` y «integrar la PR #11».
+
+### Reproducción desde la raíz del worktree
+
+Ejecuta el bloque completo con Python 3. Las aserciones comprueban los recuentos
+y motivos. La salida muestra las recomendaciones y el estado tras cada pasada.
+
+```bash
+python3 -B - <<'PY'
+from contextlib import ExitStack
+from pruebas.test_espera import C, P, T, Mock, patch, tarjeta, pr, K
+
+cfg = dict(repo="O/R", tablero=dict(owner="o", numero=1), gh_bin=[],
+           fuente_cola="tablero", autores_autorizados=["demo"], agentes={},
+           solapes=dict(respetar=False), max_trabajadores=1, max_por_proveedor=1)
+it = dict(tarjeta(1, T.TODO), creada="2026-01-01", autor="demo",
+          bloqueo="Pruebas fallidas")
+motor, github = Mock(), Mock()
+motor.dependencias_de.return_value = []
+def trabajar(issue):
+    assert issue["number"] == 1 and it["estado"] == T.DOING
+    github.crear_pr(1, 11)
+    cola.a_review(1)
+    return "revision"
+
+def panel(prs):
+    lectura = dict(items=[it], siguiente=T.recomendar([it], prs))
+    P.cacheado.side_effect = lambda k, *_: lectura if k == "items:demo" else {}
+    ficha = P.estado_proyecto("demo")["tarjetas"][it["estado"]][0]
+    print(ficha["numero"], ficha["motivo"], ficha["siguiente"])
+    return ficha["motivo"]
+
+with ExitStack() as pila:
+    def doble(obj, nombre, valor=None):
+        return pila.enter_context(patch.object(obj, nombre, return_value=valor))
+
+    for nombre in ("sincronizar_agentes_cfg gestion_automatica integracion_automatica "
+                   "avisos_del_equipo actualizar_siguiente obtener toca_planificar").split():
+        doble(C, nombre)
+    doble(C, "db", Mock()).return_value.execute.return_value.fetchall.return_value = []
+    doble(C, "reservar", True)
+    doble(C.V, "reconciliar")
+    doble(C.V, "descartar", False)
+    doble(C.A, "reintentar_desatascos")
+    doble(C.A, "guardar_cola_diaria")
+    doble(C.CUOTAS, "motor_sin_cuota", False)
+    doble(C.SV, "esperar_agentes")
+    doble(P.E, "cfg_proyecto", cfg)
+    doble(P.E, "coordinador_activo", False)
+    doble(P, "datos_repo", dict(alertas={}, ci={}, secreto=True))
+    for nombre in ("cacheado", "prs_registro", "progreso_tareas"):
+        doble(P, nombre, {})
+    t = doble(T, "Tablero", Mock()).return_value
+    t.items.return_value = [it]
+    t.item_de_issue.return_value = it
+    t.mover.side_effect = lambda id, estado: it.update(estado=estado)
+    cola = C.ColaTablero(cfg, github)
+    motor.procesar.side_effect = trabajar
+    assert panel({}) == "fallo_real"
+    for bloqueo, esperado in [(it["bloqueo"], 0), ("", 1), ("", 1)]:
+        it["bloqueo"] = bloqueo
+        print(C._procesar_cola(cfg, motor, cola, ExitStack()), it["estado"])
+        if not esperado:
+            assert it["estado"] == T.TODO
+            t.mover.assert_not_called()
+        assert motor.procesar.call_count == github.crear_pr.call_count == esperado
+    assert it["estado"] == T.REVIEW
+    it["bloqueo"] = "CI en rojo: test"
+    for resultados, motivo in [(("FAILURE",), "fallo_real"),
+                               (("CANCELLED", "SUCCESS"), "pr_por_integrar")]:
+        checks = [dict(name="test", conclusion=r, headSha="abc") for r in resultados]
+        assert panel({K: pr(T.estado_ci(checks, "abc")["estado"])}) == motivo
+PY
+```
+
+**Alcance.** Se ejecutaron `estado_proyecto`, la recomendación, la clasificación
+de CI y la selección y el despacho de `_procesar_cola`. Se inyectó la lectura
+del tablero y se simuló la retirada del bloqueo. Quedan sin comprobar el clic y
+la vista en navegador, la persistencia tras reiniciar y la creación efectiva de PR
+en GitHub. No hubo llamadas a motores ni consumo de cuota. La épica #335 queda
+pendiente de decisión del equipo.
