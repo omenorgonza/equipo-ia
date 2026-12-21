@@ -422,13 +422,38 @@ function htmlAvisoPausa(a) {
 }
 
 function botonesPausa(p, a) {
-  if (!a.recomendada) return "";
   const titulos = {reanudar: "▶ Continuar", reintentar: "🔧 Corregir con el agente",
                    aceptar: "Aceptar el código tal cual"};
-  const alternativas = Object.keys(titulos).filter(accion => accion !== a.recomendada && a[accion]);
+  const opcion = (a.opciones || []).find(o => o.recomendada);
+  const disponibles = Object.keys(titulos).filter(accion => a[accion]);
+  if (!disponibles.length) return "";
+  let recomendada = a.recomendada, motivo = a.motivo_recomendacion || "";
+  // Los avisos del panel solo incluyen el título y la descripción de cada opción.
+  if (opcion) {
+    const titulo = opcion.titulo;
+    if (/^(Cambiar de agente|Esperar$|Esperar al ciclo siguiente)/.test(titulo)) {
+      recomendada = "";
+      motivo = `⭐ ${titulo}. ${opcion.hace || ""}`;
+    } else if (/^(Reanudar|Revisar el log y reanudar|Esperar a las dependencias|Retirarlo tú)/.test(titulo)) {
+      recomendada = "reanudar";
+      motivo = opcion.hace || motivo;
+    } else if (titulo === "Reintentar con el agente" || titulo === "Otra vuelta con el agente") {
+      recomendada = "reintentar";
+      motivo = opcion.hace || motivo;
+    } else if (titulo === titulos.aceptar) {
+      recomendada = "aceptar";
+      motivo = opcion.hace || motivo;
+    }
+  }
+  if (!recomendada && !motivo) {
+    recomendada = a.reintentar ? "reintentar" : "reanudar";
+    motivo = a.reintentar ? "El agente puede revisar el fallo." : "Continúa desde el paso pendiente cuando se resuelva la causa.";
+  }
+  const alternativas = disponibles.filter(accion => accion !== recomendada);
   const boton = accion => {
-    const principal = a.recomendada === accion;
-    const aviso = principal ? "" : `Se recomienda ${titulos[a.recomendada]}. ${a.motivo_recomendacion}\n\n¿Quieres usar «${titulos[accion]}» de todos modos?`;
+    const principal = recomendada === accion;
+    const consejo = recomendada ? `Se recomienda ${titulos[recomendada]}. ${motivo}` : motivo;
+    const aviso = principal ? (a.confirmar ? `${motivo}\n\n¿Quieres usar «${titulos[accion]}»?` : "") : `${consejo}\n\n¿Quieres usar «${titulos[accion]}» de todos modos?`;
     const aceptar = accion === "aceptar";
     const llamada = aceptar ? `reanudar('${p}', ${a.numero}, true)` : `${accion}('${p}', ${a.numero})`;
     const title = aceptar ? ` title="python3 coordinador.py reanudar ${a.numero} --aceptar-revision"` : "";
@@ -436,8 +461,8 @@ function botonesPausa(p, a) {
       data-confirmacion="${esc(aviso)}" onclick="if (!this.dataset.confirmacion || confirm(this.dataset.confirmacion)) ${llamada}"
       >${principal ? "⭐ " : ""}${titulos[accion]}</button>`;
   };
-  return `<div class="acciones-pausa"><div class="acciones">${boton(a.recomendada)}${alternativas.map(boton).join("")}</div>
-    <p class="motivo-pausa">${esc(a.motivo_recomendacion)}</p></div>`;
+  return `<div class="acciones-pausa"><div class="acciones">${disponibles.includes(recomendada) ? boton(recomendada) : ""}${alternativas.map(boton).join("")}</div>
+    <p class="motivo-pausa">${esc(motivo)}</p></div>`;
 }
 
 const MODOS_ACT = {avisar: "Solo avisar", pausar: "Pausar y esperar a que actualice yo",
@@ -502,8 +527,8 @@ function pintar() {
   document.getElementById("siguiente").innerHTML = sig.length ? sig.map(p => {
     const s = p.siguiente, acciones = s.acciones || [], primera = acciones[0], esperas = s.esperas || [];
     const pausa = primera?.comando?.startsWith("reanudar") && p.atencion.find(t =>
-      t.recomendada && t.numero === primera.numero && t.repo === primera.repo);
-    const texto = pausa ? pausa.texto : s.resumen;
+      t.tipo === "bloqueo" && t.numero === primera.numero && t.repo === primera.repo);
+    const texto = s.resumen || primera?.texto || "";
     const resumen = primera && primera.url
       ? `<a href="${esc(primera.url)}" target="_blank" rel="noopener">${esc(texto)}</a>` : esc(texto);
     return `<div class="at sig ${primera ? "alta" : ""}"><span class="p c-${esc(p.color)}">${esc(p.nombre)}</span>
@@ -715,10 +740,13 @@ async function guardarAutonomo(p, parar) {
 // Botón de la primera acción del banner: reanudar / reintentar se hacen desde aquí; integrar o pasar a To Do, en GitHub.
 function botonSiguiente(p, a) {
   const c = a.comando || "";
-  if (c.startsWith("reanudar") && c.includes("--desde agente"))
-    return `<button class="mini" onclick="reintentar('${p}', ${a.numero})">Reintentar con el agente</button>`;
-  if (c.startsWith("reanudar"))
-    return `<button class="mini" onclick="reanudar('${p}', ${a.numero})" title="python3 equipo.py ${esc(p)} ${esc(c)}">Reanudar</button>`;
+  if (c.startsWith("reanudar")) {
+    const agente = c.includes("--desde agente"), aceptar = c.includes("--aceptar-revision");
+    return botonesPausa(p, {...a, confirmar: true, reanudar: true, reintentar: agente || !!a.reintentar, aceptar,
+      recomendada: aceptar ? "aceptar" : agente ? "reintentar" : "reanudar",
+      motivo_recomendacion: aceptar ? "Pasa a revisión con los hallazgos pendientes." :
+        agente ? "El agente recibe el fallo para intentar corregirlo." : "Se retoma el paso pendiente."});
+  }
   return a.url ? `<a class="btn mini" href="${esc(a.url)}" target="_blank" rel="noopener">${a.tipo === "integrar" ? "Abrir PR ↗" : "Abrir ↗"}</a>` : "";
 }
 async function accion(p, a) { const r = await post(`/api/proyecto/${p}/${a}`); toast(r.mensaje || r.error); setTimeout(() => cargar(), 1200); }
