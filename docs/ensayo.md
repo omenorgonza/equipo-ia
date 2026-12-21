@@ -38,7 +38,7 @@ Los grupos actuales (`bash pruebas-dobles/ensayo_completo.sh --lista` los enseñ
 | 2 | `02-revision.sh` | 4 quinquies, 4 quinquies bis: revisión entre agentes y criterio de revisión |
 | 3 | `03-revision-converge.sh` | 4 quinquies ter: revisión que converge y revisión antes de la PR |
 | 4 | `04-fallos-junior.sh` | 4 septies: fallos del junior, reintentos, escalado y cuotas |
-| 5 | `05-motores.sh` | 4 novies, 4 novies bis: Codex, segundo local, cadena de escalado, turnos de GPU y desbordes |
+| 5 | `05-motores.sh` | 4 novies, 4 novies bis, 4 novies ter: Codex, segundo local, cadena de escalado, turnos de GPU, desbordes y [dos proyectos compitiendo por los motores](#dos-proyectos-compiten-por-los-motores-m5-de-469) |
 | 6 | `06-cola-y-panel.sh` | 4 bis, 4 sexies, 4 octies, 4 decies, 4 decies ter y 5, 5b, 5c, 5a bis, 5d, 5e: tablero, cola de To Do (con [solapes encadenados](#solapes-encadenados-y-ci-cancelada-s3-de-335)) y panel |
 | 7 | `07-grandes-y-agente.sh` | 4 decies bis, 5f: tareas grandes y agente asignado |
 | 8 | `08-avisos.sh` | 4 undecies (1.ª parte): diagnósticos, traductor, cuotas y actualización automática |
@@ -66,6 +66,29 @@ En cada lectura comprueba el motivo único de cada tarjeta (S1, `motivos`), que 
 Siguiente y que Siguiente nombra todas las PR que frenan la tarjeta (S2). Sin la lógica de S1 falta `motivos`, y
 sin la de S2 #3 solo nombra la primera PR: en los dos casos el ensayo falla. Para lanzarlo solo:
 `python3 pruebas-dobles/ensayo/solapes_encadenados.py`.
+
+### Dos proyectos compiten por los motores (M5 de #469)
+
+[`ensayo/dos_proyectos.py`](../pruebas-dobles/ensayo/dos_proyectos.py) (sección 4 novies ter del grupo 5) lanza
+dos proyectos simulados, `alfa` y `beta`, sin agentes reales y sin gastar cuota. Cada proyecto es un proceso que
+importa el coordinador con su `EQUIPO_IA_PROYECTO` y pide turno con el `Procesador.turno` de verdad, que usa el
+cerrojo global del laboratorio (`iateam/laboratorio.turno`, M1 de #465). El «agente» es una espera de 0,3 s.
+Todo pasa en un laboratorio temporal, así que no toca el `estado/` del repositorio.
+
+- Cada proyecto lanza a la vez tres tareas de `ollama` y una de `codex`, con `max_por_proveedor: 1`.
+- **Turnos comunes**: entre los dos proyectos, nunca corren dos tareas del mismo proveedor a la vez. La tarea de
+  codex de un proyecto espera mientras trabaja la del otro.
+- **Por proveedor**: codex trabaja mientras ollama está ocupado.
+- **Lo que ve el panel**: durante su turno, cada tarea aparece entre los ocupantes del motor con su proyecto y su
+  issue (M4). Al terminar no queda ningún motor ocupado.
+- **Máximo 2 proyectos** (M3): con `alfa` y `beta` activos, un tercer proyecto no arranca.
+- **Control sin cerrojo global**: el script repite la ronda cambiando el cerrojo por el semáforo de cada proceso
+  que había antes de M1. Los dos proyectos se pisan en ollama y el ensayo tiene que detectarlo. Si no lo detecta,
+  la comprobación no vale y el script falla.
+
+Para comprobarlo a mano, cambia el `with laboratorio.turno(...)` de `Procesador.turno` en `coordinador.py` por
+el semáforo de antes de #465 (`git show ea30c1f^:coordinador.py`). La comprobación «ollama (máx. 1)» sale como
+`MAL` y el script acaba con código 1. Para lanzarlo solo: `python3 pruebas-dobles/ensayo/dos_proyectos.py`.
 
 ## Cómo lanzarlo
 
