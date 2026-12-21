@@ -38,10 +38,8 @@ class EntornoEnsayo(unittest.TestCase):
 
 class OpcionPausa(unittest.TestCase):
     def test_solo_aplica_la_recomendada_si_puede_completarla(self):
-        diag = {"intento": {"firma": "abc"}, "opciones": [
-            {"accion": {"tipo": "reanudar"}},
-            {"accion": {"tipo": "agente"}, "recomendada": True},
-        ]}
+        diag = {"intento": {"firma": "abc"},
+                "opciones": [{"accion": {"tipo": "reanudar"}}, {"accion": {"tipo": "agente"}, "recomendada": True}]}
         self.assertIsNone(A.opcion_pausa(diag))
         diag["opciones"][1]["accion"]["tipo"] = "reanudar"
         self.assertEqual(A.opcion_pausa(diag), 2)
@@ -100,8 +98,7 @@ class FrenoReanudar(unittest.TestCase):
             self.assertEqual(self.reanudar(diag), 1)
 
     def test_el_freno_caduca_y_sin_guardar_no_reanuda(self):
-        for _ in range(3):
-            self.reanudar(diag_reanudar())
+        [self.reanudar(diag_reanudar()) for _ in range(3)]
         with patch.object(A.time, "time", return_value=A.time.time() + A.FRENO_S + 1):
             self.assertEqual(self.reanudar(diag_reanudar()), 1)
         self.estado = self.estado / "no-existe" / A.REANUDADAS
@@ -233,8 +230,7 @@ class DesbloqueoAutomatico(ConCoordinador):
     def test_bucle_sin_ejecucion_entre_medias_para_a_la_tercera(self):
         """Caso #320: el mismo bloqueo sin trabajar entre medias no suma intentos; el freno corta igual."""
         self.pausar(causa="Error inesperado: boom", evidencia="")
-        for _ in range(3):
-            self.proc._bloquear(self.con, 1, self.bloqueo)
+        [self.proc._bloquear(self.con, 1, self.bloqueo) for _ in range(3)]
         self.assertEqual(self.C.obtener(self.con, R, 1)["estado"], "bloqueada")
         self.assertEqual(self.proc.cola.desbloquear.call_count, A.MAX_REANUDAR)
         self.assertEqual(sum(A.NECESITA_OSCAR in c.args[1] for c in self.proc.gh.comentar.call_args_list), 1)
@@ -437,15 +433,13 @@ class OrdenDeSeleccion(unittest.TestCase):
         self.assertEqual(numeros(items, auto={"activo": True, "max_a_la_vez": 5}), [3, 2, 6, 4, 5])
 
     def test_solo_planning_abiertas_del_repo(self):
-        otro = dict(card(1), repo="otro/y")
-        items = [otro, card(2, abierta=False), card(3, estado=T.BACKLOG), card(4)]
+        items = [card(1, repo="otro/y"), card(2, abierta=False), card(3, estado=T.BACKLOG), card(4)]
         self.assertEqual(numeros(items, auto={"activo": True, "max_a_la_vez": 5}), [4])
 
 
 class Limites(unittest.TestCase):
     def test_apagado_no_mueve_nada(self):
-        elegidas, esperas = elegir([card(1), card(2)], auto={"activo": False, "max_a_la_vez": 5})
-        self.assertEqual((elegidas, esperas), ([], {}))
+        self.assertEqual(elegir([card(1), card(2)], auto={"activo": False, "max_a_la_vez": 5}), ([], {}))
 
     def test_max_a_la_vez_cuenta_todo_y_doing(self):
         items = [card(1, estado=T.TODO), card(2, estado=T.DOING), card(3), card(4), card(5)]
@@ -543,19 +537,19 @@ class ColaFalsa:
         return {"number": numero, "state": "CLOSED" if numero in self.cerradas else "OPEN"}
 
 
-class Paso(unittest.TestCase):
+class ConfigTemporal(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.cfg_path = Path(self.dir.name) / "config.json"
-        self.parar = Path(self.dir.name) / "DETENER"
+        self.addCleanup(self.dir.cleanup)
+        base = Path(self.dir.name)
+        self.cfg_path, self.parar = base / "config.json", base / "DETENER"
         self.cfg = {"repo": R, "agentes": AGENTES, "autores_autorizados": ["oscar"]}
-
-    def tearDown(self):
-        self.dir.cleanup()
 
     def guardar(self, auto):
         self.cfg_path.write_text(json.dumps({"autonomo": auto}), encoding="utf-8")
 
+
+class Paso(ConfigTemporal):
     def paso(self, cola):
         resumen = {}
         movidas = A.paso(self.cfg, cola, self.cfg_path, self.parar, T, lambda _a: False, resumen)
@@ -593,6 +587,29 @@ class Paso(unittest.TestCase):
         cola = ColaFalsa([card(1)])
         self.assertEqual(self.paso(cola)[0], [])
 
+    def test_disco_lleno_misma_cola_sin_acumular_filtros(self):  # #491
+        from coordinador import ColaTablero
+        self.guardar({"activo": True, "max_a_la_vez": 2})
+        cola = ColaTablero.__new__(ColaTablero)
+        cola.cfg, cola.gh, cola.t = self.cfg, Mock(), Mock()
+        cola.t.items.return_value = [card(6, T.DOING), card(7)]
+        p, C = Mock(cola=cola), Mock(PD=self.cfg_path.parent, STOP_PATH=self.parar)
+        original, C.DS.reintentar_esperas.return_value = cola.candidatos, []
+        with patch.object(A.ML, "disco_libre_gb", return_value=4.0) as libre, patch.object(A, "log"):
+            for _ in range(2):
+                A.reintentar_desatascos(p, C, None)
+                self.assertEqual((cola.candidatos(), cola.candidatos.leer), ([], original))
+                self.assertEqual(self.paso(cola), ([], {"disco_lleno": True}))
+            C.DS.reintentar_esperas.assert_not_called()
+            cola.t.mover.assert_not_called()
+            libre.return_value = 50.0
+            self.assertEqual(self.paso(cola)[0], [7])
+            self.assertEqual([it["number"] for it in cola.candidatos()], [7])
+            cola.items[1]["estado"] = T.DOING
+            A.reintentar_desatascos(p, C, None)
+            self.assertEqual((cola.candidatos, cola.candidatos(), self.paso(cola)[0]), (original, [], []))
+            cola.t.mover.assert_called_once_with("I7", T.TODO)
+
 
 class ColaIntegrar(ColaFalsa):
     """Cola con lo que usa la integración: `gh pr merge` y comentarios en la issue."""
@@ -615,20 +632,13 @@ def pr(n, ci="verde", archivos=None, **extra):
             **extra}
 
 
-class Integrar(unittest.TestCase):
+class Integrar(ConfigTemporal):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        base = Path(self.dir.name)
-        self.cfg_path, self.parar, self.cuenta = base / "config.json", base / "DETENER", base / "integraciones.json"
+        super().setUp()
+        self.cuenta = self.cfg_path.with_name("integraciones.json")
         self.cfg = {"repo": R, "gh_bin": ["gh"], "autores_autorizados": ["oscar"], "ci": {"checks": ["pruebas"]}}
         self.pedidas = 0
         self.guardar({"activo": True, "max_a_la_vez": 1})
-
-    def tearDown(self):
-        self.dir.cleanup()
-
-    def guardar(self, auto):
-        self.cfg_path.write_text(json.dumps({"autonomo": auto}), encoding="utf-8")
 
     def pedir(self):
         self.pedidas += 1

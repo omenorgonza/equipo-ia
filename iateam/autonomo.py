@@ -245,13 +245,25 @@ def frenar_por_disco(ruta: Path, resumen: dict) -> bool:
     return True
 
 
+class _SinNuevas:
+    """#491: `candidatos` con el disco lleno: lee el tablero (items al día) y no ofrece nada nuevo."""
+
+    def __init__(self, leer, ruta: Path):
+        self.leer, self.ruta = leer, ruta
+
+    def __call__(self):
+        lista = self.leer()  # se comprueba en cada lectura: al liberar espacio vuelve a ofrecer sin reiniciar
+        return lista if not frenar_por_disco(self.ruta, {}) else []
+
+
 def frenar_lanzamientos(p, ruta: Path) -> bool:
-    """#471: con el disco lleno la cola de To Do no ofrece nada en esta pasada; lo ya empezado sí se retoma."""
-    if not frenar_por_disco(ruta, {}):
-        return False
-    leer_cola = p.cola.candidatos  # se sigue leyendo el tablero (items al día) pero no se lanza nada nuevo
-    p.cola.candidatos = lambda: (leer_cola(), [])[1]
-    return True
+    """#471: con el disco lleno la cola de To Do no ofrece nada; una sola envoltura, que se quita al liberar."""
+    leer = p.cola.candidatos
+    leer = leer.leer if isinstance(leer, _SinNuevas) else leer
+    frena = frenar_por_disco(ruta, {})
+    if frena or isinstance(p.cola.candidatos, _SinNuevas):
+        p.cola.candidatos = _SinNuevas(leer, ruta) if frena else leer
+    return frena
 
 
 def paso(cfg: dict, cola, ruta_cfg: Path, parar: Path, T, sin_cuota, resumen: dict) -> list[int]:
