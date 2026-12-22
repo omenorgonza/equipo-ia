@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from iateam import vigilante as V
 
@@ -56,11 +56,68 @@ class VigilanteTest(unittest.TestCase):
                 self.assertEqual(consultar(), {"estado": f"parado desde {hora}", "motivo": error})
             self.assertEqual(avisos, [(f"demo · Coordinador parado desde {hora}", error)])
             vivo.return_value = True
-            self.assertEqual(consultar()["estado"], "esperando")
+            reloj = self.enterContext(patch.object(V.time, "monotonic", return_value=0))
+            self.assertEqual(consultar()["estado"], f"en recuperación desde {hora}")
+            self.assertEqual(consultar({1: {}})["motivo"], error)
+            reloj.return_value = V.ESTABILIDAD
             self.assertEqual(consultar({1: {}})["estado"], "trabajando")
             vivo.return_value = False
             consultar()
             self.assertEqual(len(avisos), 2)
+
+    def test_reinicios_con_caidas_espaciadas(self):
+        latido = self.estado / "coordinador.latido"
+        log = self.estado / "vigilar.log"
+        servicio = V.Servicio(["doble"], latido, log, parada=self.estado / "DETENER")
+        lanzar = self.enterContext(patch.object(V.subprocess, "Popen"))
+        self.enterContext(patch.object(V, "limpiar_sesion"))
+        reloj = self.enterContext(patch.object(V.time, "monotonic"))
+        fecha = self.enterContext(patch.object(V.time, "time"))
+        avisar = Mock()
+        base = 1_700_000_000
+
+        def consultar(segundos, late=True):
+            reloj.return_value = segundos
+            fecha.return_value = base + segundos
+            if late:
+                latido.touch()
+                os.utime(latido, (base + segundos,) * 2)
+            return V.coordinador_panel(self.estado, servicio.proceso.pid, {}, avisar)
+
+        servicio.proceso = Mock(pid=10)
+        self.assertEqual(consultar(0), {"estado": "esperando", "motivo": "", "caida": False})
+        for i, segundo in enumerate((5, 25, 115, 205)):
+            log.write_text(f"OSError: fallo {i}\n", encoding="utf-8")
+            servicio.proceso.poll.return_value = 1
+            lanzar.return_value = Mock(pid=11 + i)
+            servicio.paso(self.estado)
+            resultado = consultar(segundo)
+            if not i:
+                primero = resultado
+                self.assertTrue(primero["caida"])
+                self.assertIn("desde ", primero["estado"])
+                self.assertEqual(primero["motivo"], "OSError: fallo 0")
+            self.assertEqual(resultado, primero)
+            self.assertEqual(consultar(segundo + 15), primero)
+            if i:
+                self.assertEqual(consultar(segundo + 75), primero)
+            avisar.assert_called_once()
+        self.assertEqual(consultar(405, late=False), primero)
+        for segundo in range(410, 410 + V.ESTABILIDAD, 30):
+            self.assertEqual(consultar(segundo), primero)
+        self.assertFalse(consultar(410 + V.ESTABILIDAD)["caida"])
+        servicio.proceso.poll.return_value = 1
+        lanzar.return_value = Mock(pid=20)
+        servicio.paso(self.estado)
+        self.assertTrue(consultar(600)["caida"])
+        self.assertTrue(consultar(605)["caida"])
+        self.assertEqual(avisar.call_count, 2)
+
+    def test_reinicio_normal_y_detencion_voluntaria(self):
+        for pid in (12, 13):
+            self.assertFalse(V.coordinador_panel(self.estado, pid, {}, self.fail)["caida"])
+        (self.estado / "DETENER").touch()
+        self.assertEqual(V.coordinador_panel(self.estado, None, {}, self.fail)["motivo"], V.NORMAL)
 
     def test_parada_normal_no_avisa(self):
         self.assertEqual(V.estado_coordinador(self.estado, None, {}, self.fail)["estado"], "parado")
