@@ -8,12 +8,11 @@ import tempfile
 import unittest
 from datetime import date, datetime
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 RAIZ = Path(__file__).resolve().parents[1]
-for ruta in (RAIZ, RAIZ / "repo-plantilla" / ".equipo-ia"):
-    if str(ruta) not in sys.path:
-        sys.path.insert(0, str(ruta))
+rutas = (str(RAIZ / "repo-plantilla" / ".equipo-ia"), str(RAIZ))
+sys.path[:0] = [ruta for ruta in rutas if ruta not in sys.path]
 
 import tablero_lib as T  # noqa: E402
 import diagnosticos as D  # noqa: E402
@@ -539,11 +538,10 @@ class ColaFalsa:
 
 class ConfigTemporal(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.dir.cleanup)
-        base = Path(self.dir.name)
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg_path, self.parar = base / "config.json", base / "DETENER"
         self.cfg = {"repo": R, "agentes": AGENTES, "autores_autorizados": ["oscar"]}
+        self.guardar(ACTIVO)
 
     def guardar(self, auto):
         self.cfg_path.write_text(json.dumps({"autonomo": auto}), encoding="utf-8")
@@ -552,8 +550,7 @@ class ConfigTemporal(unittest.TestCase):
 class Paso(ConfigTemporal):
     def paso(self, cola):
         resumen = {}
-        movidas = A.paso(self.cfg, cola, self.cfg_path, self.parar, T, lambda _a: False, resumen)
-        return movidas, resumen
+        return A.paso(self.cfg, cola, self.cfg_path, self.parar, T, lambda _a: False, resumen), resumen
 
     def test_mueve_en_orden_y_respeta_hueco(self):
         self.guardar({"activo": True, "max_a_la_vez": 2})
@@ -587,47 +584,32 @@ class Paso(ConfigTemporal):
         cola = ColaFalsa([card(1)])
         self.assertEqual(self.paso(cola)[0], [])
 
-    def cola_con_disco_lleno(self, *items):
+    def liberar_disco(self, tarjeta):
         from coordinador import ColaTablero
-        self.guardar({"activo": True, "max_a_la_vez": 2})
-        cola = ColaTablero.__new__(ColaTablero)
-        cola.cfg, cola.gh, cola.t = self.cfg, Mock(), Mock()
-        cola.t.items.return_value = list(items)
-        self.enterContext(patch.object(A, "log"))
-        return cola, self.enterContext(patch.object(A.ML, "disco_libre_gb", return_value=4.0))
-
-    def test_disco_lleno_frena_y_recupera_una_sola_vez_la_tarjeta_en_todo(self):  # #495
-        tarjeta = card(6, T.TODO)
-        cola, libre = self.cola_con_disco_lleno(tarjeta)
-        cola.t.item_de_issue.return_value = tarjeta
+        cola = ColaTablero(dict(self.cfg, tablero=dict(owner="oscar", numero=1), gh_bin=["gh"]), Mock())
+        cola.t = Mock(items=Mock(return_value=[tarjeta]), item_de_issue=Mock(return_value=tarjeta))
         cola.t.mover.side_effect = lambda item_id, estado: tarjeta.update(estado=estado)
-        self.assertEqual([it["number"] for it in cola.candidatos()], [6])
-        A.frenar_lanzamientos(Mock(cola=cola), self.cfg_path.parent)
-        self.assertEqual(cola.candidatos(), [])
+        C = Mock(PD=self.cfg_path.parent, STOP_PATH=self.parar)
+        libre = self.enterContext(patch.object(A.ML, "disco_libre_gb", return_value=4.0))
+        for _ in range(2):
+            A.reintentar_desatascos(Mock(cola=cola), C, None)
+            self.assertEqual(cola.candidatos(), [])
+        C.DS.reintentar_esperas.assert_not_called()
+        self.assertEqual(self.paso(cola), ([], {"disco_lleno": True}))
         libre.return_value = 50.0
-        recuperadas = [it["number"] for it in cola.candidatos()]
-        self.assertEqual(recuperadas, [6])
-        self.assertTrue(cola.a_doing(recuperadas[0]))
-        self.assertEqual(cola.candidatos(), [])
+        return cola
+
+    def test_recupera_y_consume_una_sola_vez_la_tarjeta_en_todo(self):
+        cola = self.liberar_disco(card(6, T.TODO))
+        candidata, = cola.candidatos()
+        self.assertEqual((cola.a_doing(candidata["number"]), cola.candidatos()), (True, []))
         cola.t.mover.assert_called_once_with("I6", T.DOING)
 
-    def test_disco_lleno_misma_cola_sin_acumular_filtros(self):  # #491
-        cola, libre = self.cola_con_disco_lleno(card(6, T.DOING), card(7))
-        p, C = Mock(cola=cola), Mock(PD=self.cfg_path.parent, STOP_PATH=self.parar)
-        original, C.DS.reintentar_esperas.return_value = cola.candidatos, []
-        for _ in range(2):
-            A.reintentar_desatascos(p, C, None)
-            self.assertEqual((cola.candidatos(), cola.candidatos.leer), ([], original))
-            self.assertEqual(self.paso(cola), ([], {"disco_lleno": True}))
-        C.DS.reintentar_esperas.assert_not_called()
-        cola.t.mover.assert_not_called()
-        libre.return_value = 50.0
-        self.assertEqual(self.paso(cola)[0], [7])
-        self.assertEqual([it["number"] for it in cola.candidatos()], [7])
-        cola.items[1]["estado"] = T.DOING
-        A.reintentar_desatascos(p, C, None)
-        self.assertEqual((cola.candidatos, cola.candidatos(), self.paso(cola)[0]), (original, [], []))
-        cola.t.mover.assert_called_once_with("I7", T.TODO)
+    def test_disco_lleno_misma_cola_sin_acumular_filtros(self):
+        cola = self.liberar_disco(card(7))
+        self.assertEqual((self.paso(cola)[0], cola.t.mover.call_args_list), ([7], [call("I7", T.TODO)]))
+        A.frenar_lanzamientos(Mock(cola=cola), self.cfg_path.parent)
+        self.assertIs(cola.candidatos.__func__, type(cola).candidatos)
 
 
 class ColaIntegrar(ColaFalsa):
@@ -657,7 +639,6 @@ class Integrar(ConfigTemporal):
         self.cuenta = self.cfg_path.with_name("integraciones.json")
         self.cfg = {"repo": R, "gh_bin": ["gh"], "autores_autorizados": ["oscar"], "ci": {"checks": ["pruebas"]}}
         self.pedidas = 0
-        self.guardar({"activo": True, "max_a_la_vez": 1})
 
     def pedir(self):
         self.pedidas += 1
