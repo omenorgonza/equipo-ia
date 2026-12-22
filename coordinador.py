@@ -2098,7 +2098,7 @@ def anotar_leccion_pendiente(agente: str, numero: int, causa: str, evidencia: st
 # --------------------------------------------------------------------------- issue
 
 CAMPOS = {
-    "objetivo": "Objetivo", "agente": "Agente", "rama_base": "Rama base",
+    "objetivo": "Objetivo", "agente": "Agente", "rama_base": "Rama base", "rama_destino": "Rama destino",
     "commit_base": "Commit base", "archivos": "Archivos permitidos",
     "criterios": "Criterios de aceptación", "prueba": "Comando de prueba",
     "dependencias": "Dependencias", "specs": "Tarea de specs",
@@ -2125,9 +2125,8 @@ def parsear_issue(cuerpo: str) -> dict:
                          for l in datos["archivos"].splitlines() if l.strip()]
     datos["dependencias"] = [int(n) for n in re.findall(r"#(\d+)", datos["dependencias"])]
     datos["agente"] = datos["agente"].strip().lower()
-    datos["rama_base"] = datos["rama_base"].strip().strip("`")
-    datos["commit_base"] = datos["commit_base"].strip().strip("`")
-    datos["prueba"] = datos["prueba"].strip().strip("`")
+    for clave in ("rama_base", "rama_destino", "commit_base", "prueba"):
+        datos[clave] = datos[clave].strip("`")
     datos["specs"] = (datos["specs"].strip().splitlines() or [""])[0].strip().strip("`").strip()
     datos["subtareas"] = T.numeros_de_lista(datos["subtareas"])
     datos["madre"] = (T.numeros_de_lista(datos["madre"]) or [None])[0]
@@ -3936,8 +3935,9 @@ class Procesador:
                     pendiente(f["issue"], None)  # ya no está abierta: nada que poner al día
                     continue
             n, pr, rama = f["issue"], f["pr_numero"], f["rama"]
-            previo = json.loads(f["tiempos"] or "{}").get("al_dia_pendiente") or {}
-            base = f["rama_base"] or self.git.rama_por_defecto()
+            meta = json.loads(f["tiempos"] or "{}")
+            previo = meta.get("al_dia_pendiente") or {}
+            base = meta.get("rama_destino") or f["rama_base"] or self.git.rama_por_defecto()
             al_dia = ejecutar(self.cfg["git_bin"] + ["merge-base", "--is-ancestor", f"origin/{base}", f"origin/{rama}"],
                               cwd=self.git.clon, timeout=120)
             if al_dia.returncode == 0:
@@ -4576,7 +4576,7 @@ class Procesador:
         """PR con conflictos: si `merge-tree` dice que el merge de origin/<base> en la rama es limpio, se hace en el
         worktree, se sube y la tarea sigue desde la CI o la revisión, sin llamar al agente. Si no, no toca nada."""
         n, rama, wt = f["issue"], f["rama"], Path(f["worktree"]) if f["worktree"] else None
-        base = (t.get("conflicto") or {}).get("base") or f["rama_base"] or self.git.rama_por_defecto()
+        base = (t.get("conflicto") or {}).get("base") or t.get("rama_destino") or f["rama_base"] or self.git.rama_por_defecto()
         r = ejecutar(self.cfg["git_bin"] + ["merge-tree", "--write-tree", "--no-messages", f"origin/{base}",
                                             f"origin/{rama}"], cwd=self.git.clon, timeout=120)
         if r.returncode != 0 or not wt or not wt.exists() or self._sucio(wt):
@@ -4946,9 +4946,7 @@ class Procesador:
                                 raise
                 else:
                     self.git.run("worktree", "add", "-b", rama, str(wt), commit)
-            # Una sola escritura: commit base, paso completado y `tras_solape` consumida. Si se retirara la marca
-            # antes de registrar el paso, una caída entre ambas dejaría un worktree válido que la recuperación
-            # rechazaría por falta de un registro coherente (o lo rehará desde la base vieja).
+            # Registrar juntos el commit, el paso y el consumo de tras_solape para poder reanudar.
             t_reg = json.loads(obtener(con, self.repo, numero)["tiempos"] or "{}")
             t_reg.pop("tras_solape", None)  # ya consumida: el commit base real queda en el registro
             t_reg["worktree"] = round(time.time() - t0, 1)
@@ -5101,10 +5099,10 @@ class Procesador:
             actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
         f = obtener(con, self.repo, numero)
 
-        # 4 bis. revision.antes_de_pr: las rondas van antes de subir la rama
+        destino = t_ini.get("rama_destino") or datos.get("rama_destino") or base
         if antes and not paso_hecho(f, "push"):
             t0 = time.time()
-            agente = self.revisar(con, numero, titulo, datos, agente, wt, rama, base, publicada=False)
+            agente = self.revisar(con, numero, titulo, datos, agente, wt, rama, destino, publicada=False)
             t = self._tiempos(con, numero)
             t["revision-previa"] = round(time.time() - t0, 1)
             actualizar(con, self.repo, numero, tiempos=json.dumps(t))
@@ -5130,9 +5128,10 @@ class Procesador:
             t0 = time.time()
             meta = json.loads(f["tiempos"] or "{}")
             cuerpo = self.cuerpo_pr(numero, agente, f, meta)
-            pr = self.gh.crear_o_actualizar_pr(rama, base, f"#{numero} {titulo} [{agente}]", cuerpo,
+            pr = self.gh.crear_o_actualizar_pr(rama, destino, f"#{numero} {titulo} [{agente}]", cuerpo,
                                                borrador=datos["prueba"] == "ci")
-            actualizar(con, self.repo, numero, pr_url=pr["url"], pr_numero=pr["number"])
+            meta["rama_destino"] = destino
+            actualizar(con, self.repo, numero, pr_url=pr["url"], pr_numero=pr["number"], tiempos=json.dumps(meta))
             NV.marcar_nivel(self.gh, parsear_issue, numero, datos, issue_gh.get("body") or "", pr["number"])  # #224
             self._marcar(con, numero, "pr", t0)
             log(f"#{numero}: PR {pr['url']}")
@@ -5144,25 +5143,25 @@ class Procesador:
             t0 = time.time()
             self.traer_rama_remota(numero, wt, rama)
             self._subir(numero, wt, rama)  # una corrección confirmada y aún sin subir
-            self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, base)
+            self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, destino)
             self._marcar(con, numero, "ci", t0)
 
         # 6 ter. revisión entre agentes sobre el commit que hay de verdad en la PR
         t0 = time.time()
         for _ in range(4):
-            agente = self.revisar(con, numero, titulo, datos, agente, wt, rama, base, publicada=True)
+            agente = self.revisar(con, numero, titulo, datos, agente, wt, rama, destino, publicada=True)
             self.traer_rama_remota(numero, wt, rama)
             if self._head(wt) == self._tiempos(con, numero)["revision"]["completa_sha"]:
                 break
             if datos["prueba"] == "ci":  # commits ajenos durante la revisión: CI y revisión del código nuevo
                 self._paso(numero, "ci", self.cfg["ci"].get("timeout_s", 2400))
-                self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, base)
+                self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, destino)
         else:
             raise Bloqueo("La rama de la PR cambia mientras se revisa",
                           f"Cuando no haya más commits, ejecuta `reanudar {numero} --desde ci`.")
         # 6 quater. juez CI: la casilla de specs se marca solo ahora, con la CI en verde y la revisión aprobada
         if datos["prueba"] == "ci" and datos.get("specs"):
-            self.marcar_specs_tras_ci(con, numero, titulo, datos, agente, wt, rama, base, commit, f["pr_numero"])
+            self.marcar_specs_tras_ci(con, numero, titulo, datos, agente, wt, rama, destino, commit, f["pr_numero"])
         self._marcar(con, numero, "revision-agentes", t0)
 
         # 7. review
@@ -5872,7 +5871,7 @@ class Procesador:
         self.git.run("clean", "-fdq", cwd=wt, comprobar=False)
 
     def _base_del_diff(self, wt: Path, base: str, con, numero: int) -> str:
-        """Como GitHub: el diff de la PR parte del ancestro común con la rama base."""
+        """Como GitHub: el diff de la PR parte del ancestro común con la rama destino."""
         with self.git_lock:
             self.git.run("fetch", "origin", base, cwd=wt, comprobar=False)
         return self.git.run("merge-base", f"origin/{base}", "HEAD", cwd=wt, comprobar=False) \
