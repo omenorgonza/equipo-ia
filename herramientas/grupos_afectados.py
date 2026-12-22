@@ -8,7 +8,8 @@ Reglas del modo rápido, en este orden:
 1. Un archivo de un grupo (`pruebas-dobles/ensayo/NN-*.sh`) lanza solo ese grupo.
 2. Si no, manda la primera entrada de `MAPA` cuyo patrón encaje: unos grupos concretos, ninguno (documentación,
    pruebas unitarias…) o `TODOS` (el montaje común y lo que usa todo el ensayo).
-3. Un archivo que no está en el mapa lanza **todos** los grupos: ante la duda, se prueba todo.
+3. Un `.md` de la raíz (CHANGELOG, README…) no lanza ninguno (#525).
+4. Un archivo que no está en el mapa lanza **todos** los grupos: ante la duda, se prueba todo.
 
 Uso:
   python3 herramientas/grupos_afectados.py [--completo] [--salida-github F] [archivo…]
@@ -52,9 +53,15 @@ MAPA: list[tuple[str, tuple[int, ...] | str]] = [
     ("plantillas/estandares/*", (2, 10)),
     ("pruebas-dobles/fake_codex.py", (2, 5)),
     ("pruebas-dobles/ensayo/revisor_sintaxis.py", (3,)),
+    ("herramientas/evaluar_agente.py", (11,)),
+    # Módulos de iateam/ que no carga el coordinador (los que sí carga siguen en TODOS, fuera del mapa)
+    ("iateam/panel_ajustes.py", (6,)),
+    ("iateam/panel_motores.py", (6,)),
+    ("iateam/historial.py", (6, 11)),
     # Nada del ensayo: documentación, lecciones y pruebas unitarias (las corre siempre el job `unitarias`)
     ("docs/*", ()),
     ("README.md", ()),
+    ("CHANGELOG.md", ()),
     ("lecciones/*", ()),
     ("pruebas/*", ()),
     ("herramientas/tamanos.py", ()),
@@ -84,6 +91,8 @@ def grupos_de(ruta: str) -> tuple[tuple[int, ...] | str, str]:
     for patron, grupos in MAPA:
         if fnmatch.fnmatchcase(ruta, patron):
             return grupos, f"mapa: {patron}"
+    if "/" not in ruta and ruta.endswith(".md"):  # #525: documentación de la raíz
+        return (), "documentación de la raíz"
     return TODOS, "no está en el mapa"
 
 
