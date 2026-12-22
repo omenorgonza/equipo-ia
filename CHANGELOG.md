@@ -16,10 +16,11 @@ tablero de IA-Team. La etiqueta se pondrá al terminar el rodaje (22/12).
 - Pruebas por niveles de la CI: rápido (solo grupos afectados), completo con etiqueta `ensayo:completo` y nocturno
   sobre `main` (#224).
 - Nota de evaluación de cada ejecución (#280).
-- Dependencias entre tarjetas: cola de To Do, «Siguiente» y motivos de bloqueo visibles en el tablero (#248, #335).
+- Dependencias entre tarjetas: cola de To Do, «Siguiente» y motivos de bloqueo visibles en el tablero, con la PR
+  que desbloquea cada tarjeta (#248; épica #335, casos #365 y #366).
 - Vigía de escrituras fuera del worktree de una tarea (#142).
 - Paquete `iateam/`: módulos extraídos de `coordinador.py` sin cambiar su comportamiento (épica #198, caso #201).
-- Solapes encadenados en el ensayo: cola de punta a punta sin red y sin agentes (#335).
+- Solapes encadenados en el ensayo: cola de punta a punta sin red y sin agentes (épica #335, caso #367).
 
 ### Cambiado
 
