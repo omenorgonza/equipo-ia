@@ -15,6 +15,8 @@ SCRIPT = "pruebas-dobles/ensayo_completo.sh"
 
 def ensayar(wt, archivos, limite, anotar, max_grupos=3):
     """Devuelve el extracto del primer fallo. El presupuesto cubre todos los grupos."""
+    if type(max_grupos) is not int:
+        raise ValueError("ensayo_local_max_grupos debe ser un entero")
     fin = time.monotonic() + limite
     with tempfile.TemporaryDirectory(prefix="ensayo-") as carpeta:
         salida = Path(carpeta) / "grupos"
@@ -29,9 +31,17 @@ def ensayar(wt, archivos, limite, anotar, max_grupos=3):
         grupos = json.loads(campos.get("grupos", ""))
         if not isinstance(grupos, list) or not all(type(g) is int for g in grupos):
             raise ValueError("lista de grupos inválida")
-        todos = grupos and json.loads(campos.get("saltados", "null")) == []
-        if todos or len(grupos) > max_grupos:
-            motivo = f"todos los grupos ({len(grupos)})" if todos else f"{len(grupos)} grupos (máximo {max_grupos})"
+        cubre_todos = grupos and json.loads(campos.get("saltados", "null")) == []
+        if cubre_todos or len(grupos) > max_grupos:
+            # Solo el informe del selector distingue TODOS de la unión de grupos concretos.
+            motivo = "1 grupo" if len(grupos) == 1 else f"{len(grupos)} grupos"
+            if cubre_todos and any(linea.rpartition(" → ")[2].startswith("todos (")
+                                   for linea in seleccion.stdout.splitlines()):
+                motivo = f"todos los grupos ({len(grupos)})"
+            elif len(grupos) > max_grupos:
+                motivo += f" (máximo {max_grupos})"
+            else:
+                motivo += " (ensayo completo)"
             anotar(f"omitido por afectar a {motivo}, decide la CI")
             return
         for grupo in grupos:

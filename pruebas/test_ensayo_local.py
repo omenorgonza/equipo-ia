@@ -62,10 +62,17 @@ class EnsayoLocal(unittest.TestCase):
         self.entregar()
         self.assertIn("2 grupos (máximo 1)", self.log.call_args.args[0])
 
+    def test_limite_invalido_conserva_entrega(self):
+        for valor in ("3", None, True, 3.5):
+            with self.subTest(valor=valor):
+                self.equipo.cfg["ensayo_local_max_grupos"] = valor
+                self.entregar()
+                self.assertIn("ensayo_local_max_grupos debe ser un entero", self.log.call_args.args[0])
+
     def test_doce_grupos(self):
         self.equipo.cambios.return_value = ["coordinador.py"]
         self.entregar()
-        self.assertIn("decide la CI", self.log.call_args.args[0])
+        self.assertIn("todos los grupos (12), decide la CI", self.log.call_args.args[0])
 
     def test_todos_incluso_con_limite_alto(self):
         self.equipo.cfg["ensayo_local_max_grupos"] = 100
@@ -113,6 +120,10 @@ class EnsayoLocal(unittest.TestCase):
                 (ensayo / f"{grupo}-prueba.sh").touch()
             self.entregar(0)
             self.assertEqual(self.ejecutar.call_args.args[0][3], "8")
+            self.ejecutar.reset_mock()
+            (ensayo / "06-prueba.sh").unlink()
+            self.entregar()
+            self.assertIn("1 grupo (ensayo completo)", self.log.call_args.args[0])
 
     def test_reintento_fallido_conserva_resultado_y_evidencia(self):
         self.autor.side_effect = [self.autor.return_value, (subprocess.CompletedProcess([], -9), {})]
