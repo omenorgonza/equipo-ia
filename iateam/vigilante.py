@@ -37,6 +37,16 @@ SIN_MOTIVO = "Sin motivo registrado."
 _cerrojo_avisos = Lock()
 
 
+def coordinador_panel(estado: Path, pid, tareas, avisar) -> dict:
+    """Aísla los fallos de diagnóstico de cada proyecto y distingue las caídas en el panel."""
+    try:
+        coord = estado_coordinador(estado, pid, tareas, avisar)
+    except Exception:  # noqa: BLE001
+        coord = {"estado": "activo" if pid else "parado", "motivo": SIN_MOTIVO}
+    coord["caida"] = coord["motivo"] not in ("", NORMAL, SIN_MOTIVO)
+    return coord
+
+
 def estado_coordinador(estado: Path, pid, tareas, avisar) -> dict:
     """El PID vivo manda sobre cualquier error de una ejecución anterior."""
     caida = estado / "coordinador.caida"
