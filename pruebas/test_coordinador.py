@@ -16,6 +16,9 @@ if str(RAIZ) not in sys.path:
 import coordinador as C  # noqa: E402
 
 
+GH_REAL = C.GH
+
+
 class Reanudaciones(unittest.TestCase):
     def setUp(self):
         carpeta = TemporaryDirectory()
@@ -34,6 +37,44 @@ class Reanudaciones(unittest.TestCase):
         self.args = SimpleNamespace(issue=7, desde=None)
         C.reservar(self.con, "org/repo", 7, "demo", "prueba", False)
         C.actualizar(self.con, "org/repo", 7, estado="bloqueada")
+
+    def test_rama_destino(self):
+        self.comprobar_ramas("### Rama destino\n\n`main`", "main")
+
+    def test_sin_rama_destino(self):
+        self.comprobar_ramas("", "feat/x")
+
+    def comprobar_ramas(self, seccion, destino):
+        issue = {"number": 7, "title": "demo", "body": "### Rama base\n\nfeat/x\n\n" + seccion}
+        datos = C.parsear_issue(issue["body"])
+        p = object.__new__(C.Procesador)
+        p.cfg, p.repo, p.cola = {"revision": {"antes_de_pr": True}}, "org/repo", self.cola
+        p.git, p.git_lock, p.gh = Mock(), contextlib.nullcontext(), Mock(repo=p.repo)
+        p.git.run.side_effect = lambda *args, **kw: {
+            ("rev-parse", "--verify", "origin/feat/x^{commit}"): "abc",
+            ("rev-parse", "--verify", "abc^{commit}"): "abc",
+        }.get(args, "")
+        p.gh.pr_de_rama.side_effect = [None, {"url": "pr/8", "number": 8}]
+        p.gh.crear_o_actualizar_pr = GH_REAL.crear_o_actualizar_pr.__get__(p.gh)
+        p._estado_escalada_fallos, p.dependencias_listas = Mock(return_value=None), Mock(return_value=[])
+        p.dependencias_de, p.reconciliar, p._paso, p._subir = Mock(), Mock(), Mock(), Mock()
+        p.cuerpo_pr, p.revisar = Mock(return_value="demo"), Mock(side_effect=["demo", C.DetenerTrasPaso("revision")])
+        with patch.multiple(C, validar_issue=lambda *a: ("demo", datos), toca_planificar=lambda *a: False,
+                            carpeta_worktrees=lambda cfg: self.ruta.parent, instalar_estandares=lambda *a: False,
+                            log=Mock(), progreso_iniciar=Mock()), patch.object(C.NV, "marcar_nivel"):
+            p.detener_tras = "worktree"
+            with self.assertRaises(C.DetenerTrasPaso):
+                p._procesar(self.con, issue)
+            fila = C.obtener(self.con, p.repo, 7)
+            p.git.run.assert_any_call("worktree", "add", "-b", fila["rama"], fila["worktree"], "abc")
+            C.actualizar(self.con, p.repo, 7, paso="commit")
+            p.detener_tras = None
+            with self.assertRaises(C.DetenerTrasPaso):
+                p._procesar(self.con, issue)
+        args = p.gh.run.call_args.args
+        self.assertEqual(args[:2], ("pr", "create"))
+        self.assertEqual(args[args.index("--base") + 1], destino)
+        self.assertEqual([c.args[-1] for c in p.revisar.call_args_list], [destino, destino])
 
     def test_panel_y_recuperacion_el_mismo_dia(self):
         with contextlib.redirect_stdout(io.StringIO()):
