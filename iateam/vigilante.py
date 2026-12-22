@@ -21,7 +21,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread, main_thread
 from uuid import uuid4
 
-from iateam import autonomo, laboratorio
+from iateam import autonomo, laboratorio, sistema
 
 PERIODO = 5
 CADUCIDAD = 60
@@ -31,15 +31,42 @@ SESION = "EQUIPO_IA_VIGILANTE_SESION"
 
 
 _paradas = set()
+_vivos = {}
+NORMAL = "Parada normal."
+SIN_MOTIVO = "Sin motivo registrado."
 _cerrojo_avisos = Lock()
+
+
+def coordinador_panel(estado: Path, pid, tareas, avisar) -> dict:
+    """Aísla los fallos de diagnóstico de cada proyecto y distingue las caídas en el panel."""
+    try:
+        coord = estado_coordinador(estado, pid, tareas, avisar)
+    except Exception:  # noqa: BLE001
+        coord = {"estado": "activo" if pid else "parado", "motivo": SIN_MOTIVO}
+    coord["caida"] = coord["motivo"] not in ("", NORMAL, SIN_MOTIVO)
+    return coord
 
 
 def estado_coordinador(estado: Path, pid, tareas, avisar) -> dict:
     """El PID vivo manda sobre cualquier error de una ejecución anterior."""
-    if pid:
-        with _cerrojo_avisos:
-            _paradas.discard(estado)
-        return {"estado": "trabajando" if tareas else "esperando", "motivo": ""}
+    caida = estado / "coordinador.caida"
+    aviso = estado / "coordinador.avisado"
+    detenido = (estado / "DETENER").exists()
+    activo = {"estado": "trabajando" if tareas else "esperando", "motivo": ""}
+    with _cerrojo_avisos:
+        anterior, inicio, trabajando = _vivos.pop(estado, (None, 0, False))
+        if pid:
+            if anterior != pid:
+                inicio, trabajando = time.monotonic(), bool(tareas)
+            _vivos[estado] = pid, inicio, bool(tareas)
+            manual = not (estado / "coordinador.latido").exists() and not caida.exists()
+            recuperado = time.monotonic() - inicio >= CADUCIDAD or (manual and tareas and not trabajando)
+        else:
+            recuperado = False
+        if recuperado or detenido:
+            _olvidar(estado)
+        if pid and (not caida.exists() or aviso.exists() or detenido):
+            return activo
 
     marca, ultima = 0, ""
     try:
@@ -59,22 +86,50 @@ def estado_coordinador(estado: Path, pid, tareas, avisar) -> dict:
                 break
             except OSError:
                 continue
+    fallo = caida.is_file()
+    if fallo or aviso.exists():
+        with contextlib.suppress(OSError):
+            marca = (caida if fallo else aviso).stat().st_mtime
+    elif anterior and not muerto and not pid:
+        marca = time.time()
     texto = "parado"
     if marca:
         texto += time.strftime(" desde %H:%M", time.localtime(marca))
     error = re.match(r"^(?:[\w.]+(?:Error|Exception|Interrupt|Exit)|Exception|Error)(?::|$)", ultima)
-    if error or muerto:
-        motivo = ultima[:300] if error else "El proceso del coordinador ya no está vivo."
+    if detenido or (not fallo and not muerto and ultima.endswith("Coordinador detenido.")):
+        motivo = NORMAL
         with _cerrojo_avisos:
-            nuevo = estado not in _paradas
+            _olvidar(estado)
+    elif error or muerto or fallo or anterior or aviso.exists() or estado in _paradas:
+        motivo = "El proceso del coordinador ya no está vivo."
+        if error:
+            motivo = sistema.redactar(re.sub(r"(://)[^/\s]+@", r"\1***@", ultima))[:300]
+        with _cerrojo_avisos:
+            nuevo = estado not in _paradas and not aviso.exists()
             _paradas.add(estado)
+            if nuevo:
+                with contextlib.suppress(OSError):
+                    aviso.touch()
+                    if marca:
+                        os.utime(aviso, (marca, marca))
         if nuevo:
-            avisar(f"{estado.parent.name} · Coordinador {texto}", motivo)
-    elif ultima.endswith("Coordinador detenido."):
-        motivo = "Parada normal."
+            try:
+                avisar(f"{estado.parent.name} · Coordinador {texto}", motivo)
+            except Exception:  # noqa: BLE001 — conserva el diagnóstico aunque falle Windows
+                with _cerrojo_avisos:
+                    _paradas.discard(estado)
+                    with contextlib.suppress(OSError):
+                        aviso.unlink(missing_ok=True)
     else:
-        motivo = "Sin motivo registrado."
-    return {"estado": texto, "motivo": motivo}
+        motivo = SIN_MOTIVO
+    return activo if pid else {"estado": texto, "motivo": motivo}
+
+
+def _olvidar(estado):
+    _paradas.discard(estado)
+    for nombre in ("coordinador.avisado", "coordinador.caida"):
+        with contextlib.suppress(OSError):
+            (estado / nombre).unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -173,7 +228,8 @@ class Servicio:
 
     def paso(self, lab: Path, caducidad: float = CADUCIDAD) -> None:
         if self.proceso is not None:
-            if self.proceso.poll() is None:
+            codigo = self.proceso.poll()
+            if codigo is None:
                 try:
                     edad = time.time() - self.latido.stat().st_mtime
                 except FileNotFoundError:
@@ -181,6 +237,14 @@ class Servicio:
                 if edad < caducidad or time.monotonic() - self.arranque < caducidad:
                     return
                 print(f"{self.latido}: latido caducado, reinicio PID {self.proceso.pid}", flush=True)
+            if codigo and self.parada and not self.parada.exists():
+                # Reutiliza el latido si el disco no admite archivos nuevos.
+                caida = self.latido.with_suffix(".caida")
+                if not caida.exists():
+                    with contextlib.suppress(OSError):
+                        if self.latido.exists():
+                            self.latido.replace(caida)
+                        caida.touch()
             self.detener()
         if (self.parada and self.parada.exists()) or self.ocupado():
             return

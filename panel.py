@@ -761,8 +761,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         prog = progreso_tareas(nombre, cfg)
     except Exception:  # noqa: BLE001
         prog = {}
-    salida["coordinador"] = C.SV.estado_coordinador(E.PROYECTOS / nombre / "estado", salida["activo"], prog,
-                                                  lambda t, m: D.notificar(t, m, cfg))
+    salida["coordinador"] = C.SV.coordinador_panel(
+        E.PROYECTOS / nombre / "estado", salida["activo"], prog, lambda t, m: D.notificar(t, m, cfg))
     repo_cola = (cfg.get("repo") or "").lower()
     vistos: set[int] = set()
     def items():
