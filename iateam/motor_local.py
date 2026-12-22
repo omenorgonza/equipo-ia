@@ -94,9 +94,10 @@ def ollama_get(cfg: dict, ruta: str, cuerpo: dict | None = None, timeout=5):
                     f"-TimeoutSec {int(timeout)} -ErrorAction Stop).Content")
         if cfg.get("_esperar_arranque") and ruta == "/api/tags":
             # Un solo proceso de PowerShell para todos los sondeos de arranque.
-            consulta = ("foreach ($i in 1..10) { Start-Sleep -Seconds 1; try { " + consulta +
-                        "; break } catch { if ($i -eq 10) { throw } } }")
-            timeout = 10 * (timeout + 1)
+            n = cfg["_esperar_arranque"]
+            consulta = (f"foreach ($i in 1..{n}) " + "{ Start-Sleep -Seconds 1; try { " + consulta +
+                        "; break } catch { if ($i -eq " + str(n) + ") { throw } } }")
+            timeout = n * (timeout + 1)
         return json.loads(subprocess.check_output(powershell(consulta), timeout=timeout + 2, stderr=subprocess.DEVNULL))
     data = json.dumps(cuerpo).encode() if cuerpo is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
@@ -197,20 +198,23 @@ def preparar(cfg, agente, comprobar, residentes=None):
         return modelo
     if local and url.scheme == "http" and url.port == 11434:
         try:
-            proceso = arrancar(windows=cfg.get("_ollama_windows"))
+            arrancar(windows=cfg.get("_ollama_windows"))
         except OSError as exc:
             raise NoDisponible("no se pudo arrancar Ollama") from exc
+        espera = cfg.get("ollama_arranque_s", 30)
+        if type(espera) is not int or espera < 1:
+            espera = 30
         if cfg.get("_ollama_windows"):
-            if comprobar(dict(cfg, _esperar_arranque=True))[0]:
+            if comprobar(dict(cfg, _esperar_arranque=espera))[0]:
                 return modelo
-            raise NoDisponible("Ollama no responde")
-        for _ in range(10):
-            time.sleep(1)
-            ok, _ = comprobar(cfg)
-            if ok:
-                return modelo
-            if proceso.poll() not in (None, 0):
-                break
+        else:
+            for _ in range(espera):
+                time.sleep(1)
+                if comprobar(cfg)[0]:
+                    return modelo
+        if comprobar(cfg)[0]:
+            return modelo
+        raise NoDisponible(f"Ollama no responde tras {espera} s de espera y un sondeo extra")
     raise NoDisponible("Ollama no responde")
 
 
@@ -328,9 +332,9 @@ False
 ...     win = configurar_cliente(cfg, "agente")
 >>> assert win["_ollama_windows"]
 >>> with patch.object(subprocess, "check_output", return_value=b"{}") as ps:
-...     _ = ollama_get(dict(win, _esperar_arranque=True), "/api/tags")
+...     _ = ollama_get(dict(win, _esperar_arranque=23), "/api/tags")
 >>> orden = ps.call_args.args[0][-1]
->>> ps.call_count == 1 and "1..10" in orden and "127.0.0.1:11434/api/tags" in orden
+>>> ps.call_count == 1 and "1..23" in orden and "127.0.0.1:11434/api/tags" in orden
 True
 """, "carga": r"""
 >>> def falla(texto):

@@ -14,6 +14,7 @@
   "ensayo_local": true,
   "ensayo_local_max_grupos": 3,
   "espera_reintento_s": 30,
+  "ollama_arranque_s": 30,
   "ollama_url": "http://127.0.0.1:11434",
   "git_bin": [
     "git"

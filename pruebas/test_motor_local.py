@@ -22,7 +22,7 @@ class MotorLocal(unittest.TestCase):
         self.simular(C, "cocina_registrar")
         self.sondeo = self.simular(C, "ollama_disponible", return_value=(True, ""))
         self.arranque = self.simular(ML, "arrancar")
-        self.simular(ML.time, "sleep")
+        self.pausa = self.simular(ML.time, "sleep")
         self.simular(C, "ollama_ps", return_value=[])
         self.simular(C, "instalar_estandares")
         self.simular(C, "quitar_estandares")
@@ -99,9 +99,32 @@ class MotorLocal(unittest.TestCase):
         self.assertIn(motivo, fallo.causa)
         self.assertEqual(C.D.diagnosticar(fallo.causa, 351)["titulo"], "Motor local no disponible")
 
+    def test_arranque_lento(self):
+        def comprobar(cfg):
+            return self.pausa.call_count >= 20, ""
+
+        self.assertEqual(ML.preparar(self.cfg, self.ag, comprobar), self.ag["modelo"])
+        self.assertEqual(self.pausa.call_count, 20)
+        self.pausa.assert_called_with(1)
+        self.arranque.assert_called_once()
+
+    def test_agota_espera_y_sondeo_extra(self):
+        self.cfg["ollama_arranque_s"] = 4
+        self.sondeo.return_value = False, ""
+        with self.assertRaisesRegex(ML.NoDisponible, "tras 4 s"):
+            ML.preparar(self.cfg, self.ag, self.sondeo)
+        self.assertEqual(self.pausa.call_count, 4)
+        self.assertEqual(self.sondeo.call_count, 6)
+
+    def test_windows_responde_en_sondeo_extra(self):
+        self.cfg.update(_ollama_windows=True, ollama_arranque_s=25)
+        self.sondeo.side_effect = [(False, ""), (False, ""), (True, "")]
+        self.assertEqual(ML.preparar(self.cfg, self.ag, self.sondeo), self.ag["modelo"])
+        self.assertEqual(self.sondeo.call_args_list[1].args[0]["_esperar_arranque"], 25)
+        self.sondeo.assert_called_with(self.cfg)
+
     def test_no_arranca(self):
         self.sondeo.return_value = False, "timed out"
-        self.arranque.return_value.poll.return_value = None
         self.comprobar_escalado("Ollama no responde")
         self.arranque.assert_called_once()
         self.lanzar.assert_not_called()

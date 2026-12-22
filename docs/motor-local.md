@@ -36,3 +36,14 @@ Consulta las [opciones de modelo](https://opencode.ai/docs/models/#model-options
 la [configuración en línea](https://opencode.ai/docs/config/#inline-config)
 y las [variables experimentales de la CLI](https://opencode.ai/docs/cli/#experimental)
 de OpenCode. La variable de salida es experimental y depende de la versión instalada.
+
+## Arranque automático de Ollama
+
+Si Ollama no responde en el puerto HTTP local 11434, el motor lanza
+`ollama serve`. La opción global `ollama_arranque_s` fija cuántos segundos
+de espera se reparten entre sondeos, con una pausa de un segundo antes de
+cada uno. El valor predeterminado es 30. Puedes aumentarlo si Windows tarda
+en detectar la GPU. Usa un entero positivo.
+
+Antes de escalar, el motor hace un último sondeo sin pausa adicional.
+El tiempo de las consultas se suma al de las pausas.
