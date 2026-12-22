@@ -28,6 +28,7 @@ ACTIVO = {"activo": True, "max_a_la_vez": 1}
 class EntornoEnsayo(unittest.TestCase):
     def test_montaje_no_hereda_proyecto_del_coordinador(self):
         import coordinador as C
+
         with patch.dict(os.environ, EQUIPO_IA_PROYECTO="equipo-ia"):
             env = C.ensayo_local.entorno_limpio()
             self.assertNotIn("EQUIPO_IA_PROYECTO", env)
@@ -522,6 +523,7 @@ class Limites(unittest.TestCase):
 
 class ColaFalsa:
     nombre = "tablero"
+
     def __init__(self, items, al_mover=None, cerradas=()):
         self.items, self.movidas, self.al_mover, self.cerradas = items, [], al_mover, set(cerradas)
         self.t = self.gh = self
@@ -585,35 +587,52 @@ class Paso(ConfigTemporal):
         cola = ColaFalsa([card(1)])
         self.assertEqual(self.paso(cola)[0], [])
 
-    def test_disco_lleno_misma_cola_sin_acumular_filtros(self):  # #491 y #495
+    def cola_con_disco_lleno(self, *items):
         from coordinador import ColaTablero
         self.guardar({"activo": True, "max_a_la_vez": 2})
         cola = ColaTablero.__new__(ColaTablero)
         cola.cfg, cola.gh, cola.t = self.cfg, Mock(), Mock()
-        cola.t.items.return_value = [card(6, T.TODO), card(7)]
+        cola.t.items.return_value = list(items)
+        self.enterContext(patch.object(A, "log"))
+        return cola, self.enterContext(patch.object(A.ML, "disco_libre_gb", return_value=4.0))
+
+    def test_disco_lleno_frena_y_recupera_una_sola_vez_la_tarjeta_en_todo(self):  # #495
+        tarjeta = card(6, T.TODO)
+        cola, libre = self.cola_con_disco_lleno(tarjeta)
+        cola.t.item_de_issue.return_value = tarjeta
+        cola.t.mover.side_effect = lambda item_id, estado: tarjeta.update(estado=estado)
+        self.assertEqual([it["number"] for it in cola.candidatos()], [6])
+        A.frenar_lanzamientos(Mock(cola=cola), self.cfg_path.parent)
+        self.assertEqual(cola.candidatos(), [])
+        libre.return_value = 50.0
+        recuperadas = [it["number"] for it in cola.candidatos()]
+        self.assertEqual(recuperadas, [6])
+        self.assertTrue(cola.a_doing(recuperadas[0]))
+        self.assertEqual(cola.candidatos(), [])
+        cola.t.mover.assert_called_once_with("I6", T.DOING)
+
+    def test_disco_lleno_misma_cola_sin_acumular_filtros(self):  # #491
+        cola, libre = self.cola_con_disco_lleno(card(6, T.DOING), card(7))
         p, C = Mock(cola=cola), Mock(PD=self.cfg_path.parent, STOP_PATH=self.parar)
         original, C.DS.reintentar_esperas.return_value = cola.candidatos, []
-        with patch.object(A.ML, "disco_libre_gb", return_value=50.0) as libre, patch.object(A, "log"):
-            self.assertEqual([it["number"] for it in cola.candidatos()], [6])
-            libre.return_value = 4.0
-            for _ in range(2):
-                A.reintentar_desatascos(p, C, None)
-                self.assertEqual((cola.candidatos(), cola.candidatos.leer), ([], original))
-                self.assertEqual(self.paso(cola), ([], {"disco_lleno": True}))
-            C.DS.reintentar_esperas.assert_not_called()
-            cola.t.mover.assert_not_called()
-            libre.return_value = 50.0
-            self.assertEqual([it["number"] for it in cola.candidatos()], [6])
-            cola.items[0]["estado"] = T.DOING
-            self.assertEqual(self.paso(cola)[0], [7])
-            self.assertEqual([it["number"] for it in cola.candidatos()], [7])
-            cola.items[1]["estado"] = T.DOING
+        for _ in range(2):
             A.reintentar_desatascos(p, C, None)
-            self.assertEqual((cola.candidatos, cola.candidatos(), self.paso(cola)[0]), (original, [], []))
-            cola.t.mover.assert_called_once_with("I7", T.TODO)
+            self.assertEqual((cola.candidatos(), cola.candidatos.leer), ([], original))
+            self.assertEqual(self.paso(cola), ([], {"disco_lleno": True}))
+        C.DS.reintentar_esperas.assert_not_called()
+        cola.t.mover.assert_not_called()
+        libre.return_value = 50.0
+        self.assertEqual(self.paso(cola)[0], [7])
+        self.assertEqual([it["number"] for it in cola.candidatos()], [7])
+        cola.items[1]["estado"] = T.DOING
+        A.reintentar_desatascos(p, C, None)
+        self.assertEqual((cola.candidatos, cola.candidatos(), self.paso(cola)[0]), (original, [], []))
+        cola.t.mover.assert_called_once_with("I7", T.TODO)
 
 
 class ColaIntegrar(ColaFalsa):
+    """Cola con lo que usa la integración: `gh pr merge` y comentarios en la issue."""
+
     def __init__(self, items, fallan=()):
         super().__init__(items)
         self.merges, self.comentarios, self.fallan = [], [], set(fallan)
