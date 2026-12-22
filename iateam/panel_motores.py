@@ -1,4 +1,6 @@
 """Ocupación y pausas del laboratorio para la vista Motores."""
+import time
+
 import diagnosticos as D
 from iateam import laboratorio, sesion_agentes
 
@@ -6,6 +8,13 @@ from iateam import laboratorio, sesion_agentes
 def resumen(estado, agentes, tareas, solo=None):
     """Cruza los turnos vivos con las esperas que publica cada coordinador."""
     filas = {}
+    ahora = time.time()
+
+    def vigente(pausa, campo):
+        if not isinstance(pausa, dict):
+            return False
+        limite = pausa.get(campo)
+        return isinstance(limite, (int, float)) and limite > ahora
 
     def fila(motor):
         return filas.setdefault(motor, {"motor": motor, "ocupantes": [], "esperan": [],
@@ -13,7 +22,7 @@ def resumen(estado, agentes, tareas, solo=None):
 
     for agente in agentes.values():
         datos = fila(agente["nombre"])
-        datos["sin_cuota"] |= bool(agente["sin_cuota"])
+        datos["sin_cuota"] |= any(vigente(p, "renueva") for p in agente["sin_cuota"])
 
     try:
         turnos = laboratorio.ocupantes(estado)
@@ -35,8 +44,9 @@ def resumen(estado, agentes, tareas, solo=None):
             if ref not in datos["ocupantes"]:
                 datos["esperan"].append(ref)
 
-    for archivo, campo in ((sesion_agentes.ARCHIVO, "sin_sesion"), (D.CUOTAS, "sin_cuota")):
+    for archivo, campo, plazo in ((sesion_agentes.ARCHIVO, "sin_sesion", "comprobar"),
+                                  (D.CUOTAS, "sin_cuota", "renueva")):
         for motor, pausa in D._leer(estado / archivo).items():
-            if isinstance(pausa, dict) and (solo is None or motor in filas):
+            if vigente(pausa, plazo) and (solo is None or motor in filas):
                 fila(motor)[campo] = True
     return [filas[motor] for motor in sorted(filas)]
