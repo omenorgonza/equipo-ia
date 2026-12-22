@@ -761,8 +761,13 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         prog = progreso_tareas(nombre, cfg)
     except Exception:  # noqa: BLE001
         prog = {}
-    salida["coordinador"] = C.SV.estado_coordinador(E.PROYECTOS / nombre / "estado", salida["activo"], prog,
-                                                  lambda t, m: D.notificar(t, m, cfg))
+    try:
+        coord = C.SV.estado_coordinador(E.PROYECTOS / nombre / "estado", salida["activo"], prog,
+                                        lambda t, m: D.notificar(t, m, cfg))
+    except Exception:  # noqa: BLE001
+        coord = {"estado": "activo" if salida["activo"] else "parado", "motivo": C.SV.SIN_MOTIVO}
+    coord["caida"] = coord["motivo"] not in ("", C.SV.NORMAL, C.SV.SIN_MOTIVO)
+    salida["coordinador"] = coord
     repo_cola = (cfg.get("repo") or "").lower()
     vistos: set[int] = set()
     def items():

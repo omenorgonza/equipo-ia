@@ -556,8 +556,8 @@ function pintar() {
     const activas = columnas.flatMap(e => ((p.tarjetas || {})[e] || []).map(t => ({...t, e})));
     return `<article class="card c-${esc(p.color)} ${altas ? "foco" : ""}">
       <div class="top"><h3>${esc(p.nombre)}</h3>
-        <span class="pill ${p.activo ? "on" : "off"}">Coordinador ${esc(p.coordinador.estado)}</span></div>
-      ${p.activo ? "" : `<div class="parada">⚠ ${esc(p.coordinador.motivo)}</div>`}
+        <span class="pill ${p.activo ? "on" : p.coordinador.caida ? "off" : ""}">Coordinador ${esc(p.coordinador.estado)}</span></div>
+      ${!p.coordinador.caida ? "" : `<div class="parada">⚠ ${esc(p.coordinador.motivo)}</div>`}
       ${p.descripcion ? `<p class="desc">${esc(p.descripcion)}</p>` : ""}
       ${rd.estado ? `<div class="estado">${esc(rd.estado)}</div>` : ""}
       ${rd.resumen ? `<p class="desc">${esc(rd.resumen)} <a href="${esc(rd.url)}" target="_blank" rel="noopener">README</a></p>` : ""}
