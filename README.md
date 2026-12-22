@@ -53,6 +53,7 @@ Toda la documentación vive en [`docs/`](docs/README.md):
 - [Estándares](docs/estandares.md): perfiles de proyecto, reglas y bloqueos.
 - [Arquitectura](docs/arquitectura.md): piezas, pasos del coordinador y diagrama del flujo Backlog → PRO.
 - [Limitaciones](docs/limitaciones.md): limitaciones conocidas y problemas resueltos.
+- [CHANGELOG](CHANGELOG.md): cambios de cada versión (borrador de la v1.0).
 
 Si cambias el comportamiento del equipo, actualiza la página de `docs/` correspondiente en la misma PR: el
 ensayo completo comprueba que los enlaces entre páginas siguen funcionando.
