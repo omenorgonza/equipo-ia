@@ -52,6 +52,19 @@ class Selector(unittest.TestCase):
         self.assertEqual(elegir("coordinador.py")["grupos"], TODOS)
         self.assertEqual(elegir("iateam/niveles.py")["grupos"], TODOS)
 
+    def test_documentacion_no_lanza_grupos(self):  # #525
+        for archivos in (["CHANGELOG.md"], ["README.md"], ["docs/x.md"], ["NOTAS.md", "./CHANGELOG.md"]):
+            self.assertEqual(elegir(*archivos)["grupos"], [], archivos)
+        self.assertEqual(G.grupos_de("NOTAS.md"), ((), "documentación de la raíz"))
+        self.assertEqual(elegir("repo-plantilla/AGENTS.md")["grupos"], TODOS)  # solo los .md de la raíz
+
+    def test_modulos_de_iateam_mapeados_dan_sus_grupos(self):  # #525
+        doce = list(range(1, 13))
+        for ruta, grupos in (("iateam/panel_ajustes.py", [6]), ("iateam/panel_motores.py", [6]),
+                             ("iateam/historial.py", [6, 11]), ("herramientas/evaluar_agente.py", [11])):
+            self.assertEqual(G.seleccionar([ruta], doce)["grupos"], grupos, ruta)
+        self.assertEqual(G.seleccionar(["iateam/historial.py", "CHANGELOG.md"], doce)["grupos"], [6, 11])
+
     def test_rutas_normalizadas(self):
         self.assertEqual(elegir("./panel.py", "docs\\a.md")["grupos"], [6])
 
