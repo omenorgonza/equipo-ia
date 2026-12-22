@@ -16,9 +16,24 @@ def caducada(r) -> bool:
     """Claude devuelve el error en result (JSON) o en stderr."""
     if not r.returncode:
         return False
-    texto = f"{r.stdout}\n{r.stderr}".lower()
-    return ("failed to authenticate" in texto and
-            ("this login reached its time limit" in texto or "claude auth login" in texto))
+    if _error_sesion(r.stderr or ""):
+        return True
+    # El último evento de stream-json contiene el resultado del CLI.
+    try:
+        evento = json.loads((r.stdout or "").rstrip().rpartition("\n")[2])
+    except ValueError:
+        return False
+    return (isinstance(evento, dict) and evento.get("type") == "result"
+            and evento.get("is_error") is True and _error_sesion(evento.get("result")))
+
+
+def _error_sesion(mensaje):
+    if not isinstance(mensaje, str):
+        return False
+    texto = " ".join(mensaje.lower().split())
+    return (texto.startswith("failed to authenticate:") and
+            (texto.startswith("failed to authenticate: this login reached its time limit")
+             or "claude auth login" in texto))
 
 
 def registrar(estado, motor, avisar, mencion=""):
