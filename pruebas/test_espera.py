@@ -1,5 +1,6 @@
 """Motivo de cada tarjeta y publicación de Siguiente con GitHub simulado."""
 import unittest
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -234,3 +235,84 @@ class Espera(unittest.TestCase):
                 rec = O.lectura_panel(t, [it], ["O/R"], escribir, True, gh, None, False)["siguiente"]
                 self.assertTrue(rec["tarjetas"][K].startswith("▶ reanudar 1"))
                 t.poner_texto.assert_called_once_with("1", T.CAMPO_SIGUIENTE, rec["tarjetas"][K])
+
+
+class DemoCierre(unittest.TestCase):
+    def test_pausa_y_reanudacion_sin_duplicar(self):
+        cfg = dict(repo="O/R", tablero=dict(owner="o", numero=1), gh_bin=[],
+                   fuente_cola="tablero", autores_autorizados=["demo"], agentes={},
+                   solapes=dict(respetar=False), max_trabajadores=1, max_por_proveedor=1)
+        it = dict(tarjeta(1, T.TODO), creada="2026-01-01", autor="demo",
+                  bloqueo="Pruebas fallidas")
+        motor, github = Mock(), Mock()
+        motor.dependencias_de.return_value = []
+
+        def trabajar(issue):
+            self.assertEqual(issue["number"], 1)
+            self.assertEqual(it["estado"], T.DOING)
+            github.crear_pr(1, 11)
+            cola.a_review(1)
+            return "revision"
+
+        def panel(prs):
+            lectura = dict(items=[it], siguiente=T.recomendar([it], prs))
+            P.cacheado.side_effect = lambda k, *_: lectura if k == "items:demo" else {}
+            ficha = P.estado_proyecto("demo")["tarjetas"][it["estado"]][0]
+            self.assertEqual(ficha["numero"], 1)
+            return ficha
+
+        with ExitStack() as pila:
+            def doble(obj, nombre, valor=None):
+                return pila.enter_context(patch.object(obj, nombre, return_value=valor))
+
+            for nombre in ("sincronizar_agentes_cfg gestion_automatica integracion_automatica "
+                           "avisos_del_equipo actualizar_siguiente obtener toca_planificar").split():
+                doble(C, nombre)
+            doble(C, "db", Mock()).return_value.execute.return_value.fetchall.return_value = []
+            doble(C, "reservar", True)
+            doble(C.V, "reconciliar")
+            doble(C.V, "descartar", False)
+            doble(C.A, "reintentar_desatascos")
+            doble(C.A, "guardar_cola_diaria")
+            doble(C.CUOTAS, "motor_sin_cuota", False)
+            doble(C.SV, "esperar_agentes")
+            doble(P.E, "cfg_proyecto", cfg)
+            doble(P.E, "coordinador_activo", False)
+            doble(P, "datos_repo", dict(alertas={}, ci={}, secreto=True))
+            for nombre in ("cacheado", "prs_registro", "progreso_tareas"):
+                doble(P, nombre, {})
+            t = doble(T, "Tablero", Mock()).return_value
+            t.items.return_value = [it]
+            t.item_de_issue.return_value = it
+            t.mover.side_effect = lambda id, estado: it.update(estado=estado)
+            cola = C.ColaTablero(cfg, github)
+            motor.procesar.side_effect = trabajar
+
+            def ciclo(esperado, estado):
+                with ExitStack() as cerrojo:
+                    C._procesar_cola(cfg, motor, cola, cerrojo)
+                self.assertEqual(motor.procesar.call_count, esperado)
+                self.assertEqual(github.crear_pr.call_count, esperado)
+                self.assertEqual(it["estado"], estado)
+
+            ficha = panel({})
+            self.assertEqual(ficha["bloqueo"], "Pruebas fallidas")
+            self.assertEqual(ficha["motivo"], "fallo_real")
+            self.assertIn("reanudar 1", ficha["siguiente"])
+            ciclo(0, T.TODO)
+            t.mover.assert_not_called()
+
+            it["bloqueo"] = ""
+            ciclo(1, T.REVIEW)
+            ciclo(1, T.REVIEW)
+            github.crear_pr.assert_called_once_with(1, 11)
+
+            it["bloqueo"] = "CI en rojo: test"
+            for resultados, motivo, paso in [
+                (("FAILURE",), "fallo_real", "reanudar 1 --desde agente"),
+                (("CANCELLED", "SUCCESS"), "pr_por_integrar", "integrar la PR #11"),
+            ]:
+                checks = [dict(name="test", conclusion=r, headSha="abc") for r in resultados]
+                ficha = panel({K: pr(T.estado_ci(checks, "abc")["estado"])})
+                self.assertEqual(ficha["motivo"], motivo)
+                self.assertIn(paso, ficha["siguiente"])
