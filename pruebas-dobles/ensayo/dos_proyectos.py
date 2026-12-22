@@ -52,17 +52,30 @@ def hijo(nombre: str, lab: Path, salida: Path, sin_cerrojo: bool) -> None:
     if sin_cerrojo:
         C.laboratorio = SimpleNamespace(turno=turno_por_proceso())
     esperas, hechas = [], []
-    C.progreso_motor = lambda n, motor, papel=None, esperando=False: esperas.append(n) if esperando else None
+
+    def progreso(n, motor, papel=None, esperando=False):
+        if esperando:
+            esperas.append(n)
+            (lab / f"espera-{motor}-{nombre}").touch()  # aviso al otro proyecto: ya estoy en cola
+    C.progreso_motor = progreso
     C.progreso_actividad = lambda *a, **k: None
     proc = SimpleNamespace(cfg={"agentes": AGENTES, "max_por_proveedor": 1})
+    otro = next(n for n in PROYECTOS if n != nombre)
 
     def tarea(numero: int, agente: str) -> None:
         with C.Procesador.turno(proc, numero, agente):
+            # Con el turno de codex, espera a que el otro proyecto haga cola (sin depender del reloj de la CI)
+            limite = time.time() + 20
+            while (agente == "codex" and not sin_cerrojo and time.time() < limite
+                   and not (lab / f"espera-codex-{otro}").exists()
+                   and not (lab / f"hecha-codex-{otro}").exists()):
+                time.sleep(0.01)
             ini = time.time()
             vistos = laboratorio.ocupantes(C.estado_lab_dir())
             time.sleep(TRABAJO_S)
             hechas.append(dict(proyecto=nombre, issue=numero, proveedor=AGENTES[agente]["proveedor"],
                                ini=ini, fin=time.time(), ocupantes=vistos))
+            (lab / f"hecha-{agente}-{nombre}").touch()
 
     with laboratorio.plaza(C.estado_lab_dir()):
         salida.with_suffix(".plaza").touch()
@@ -93,26 +106,38 @@ def ronda(sin_cerrojo: bool) -> tuple[dict, dict]:
 
     lab = Path(tempfile.mkdtemp(prefix="dos-proyectos-"))
     visto, procs = {}, {}
-    for nombre in PROYECTOS:
-        env = dict(os.environ, EQUIPO_IA_PROYECTO=nombre)
-        orden = [sys.executable, str(Path(__file__).resolve()), "--hijo", nombre, str(lab), str(lab / f"{nombre}.json")]
-        procs[nombre] = subprocess.Popen(orden + (["--sin-cerrojo"] if sin_cerrojo else []), env=env, cwd=RAIZ)
-    limite = time.time() + 60
-    while not all((lab / f"{n}.plaza").exists() for n in PROYECTOS) and time.time() < limite:
-        time.sleep(0.05)
-    try:  # M3: con los dos activos, un tercer proyecto no arranca
-        with laboratorio.plaza(lab / "estado"):
-            visto["tercero"] = "arrancó"
-    except SystemExit as e:
-        visto["tercero"] = str(e)
-    (lab / "arranque").touch()
-    codigos = {n: p.wait(timeout=60) for n, p in procs.items()}
-    visto["codigos"] = codigos
-    visto["ocupantes_al_final"] = laboratorio.ocupantes(lab / "estado")
-    resultados = {n: json.loads((lab / f"{n}.json").read_text(encoding="utf-8"))
-                  for n in PROYECTOS if (lab / f"{n}.json").exists()}
-    shutil.rmtree(lab, ignore_errors=True)
-    return resultados, visto
+    try:
+        for nombre in PROYECTOS:
+            env = dict(os.environ, EQUIPO_IA_PROYECTO=nombre)
+            orden = [sys.executable, str(Path(__file__).resolve()), "--hijo", nombre, str(lab),
+                     str(lab / f"{nombre}.json")]
+            procs[nombre] = subprocess.Popen(orden + (["--sin-cerrojo"] if sin_cerrojo else []), env=env, cwd=RAIZ)
+        limite = time.time() + 60
+        while not all((lab / f"{n}.plaza").exists() for n in PROYECTOS) and time.time() < limite:
+            time.sleep(0.05)
+        try:  # M3: con los dos activos, un tercer proyecto no arranca
+            with laboratorio.plaza(lab / "estado"):
+                visto["tercero"] = "arrancó"
+        except SystemExit as e:
+            visto["tercero"] = str(e)
+        (lab / "arranque").touch()
+        limite = time.time() + 60
+        visto["codigos"] = {}
+        for n, p in procs.items():
+            try:
+                visto["codigos"][n] = p.wait(timeout=max(0.1, limite - time.time()))
+            except subprocess.TimeoutExpired:
+                visto["codigos"][n] = "tiempo agotado"
+        visto["ocupantes_al_final"] = laboratorio.ocupantes(lab / "estado")
+        resultados = {n: json.loads((lab / f"{n}.json").read_text(encoding="utf-8"))
+                      for n in PROYECTOS if (lab / f"{n}.json").exists()}
+        return resultados, visto
+    finally:  # pase lo que pase, ningún hijo sigue vivo ni queda el laboratorio temporal
+        for p in procs.values():
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        shutil.rmtree(lab, ignore_errors=True)
 
 
 def comprobar(resultados: dict, visto: dict) -> list[tuple[bool, str]]:
