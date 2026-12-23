@@ -91,6 +91,8 @@ class VigilanteTest(unittest.TestCase):
             servicio.proceso.poll.return_value = 1
             lanzar.return_value = Mock(pid=11 + i)
             servicio.paso(self.estado)
+            if not i:
+                os.utime(self.estado / "coordinador.caida", (base + segundo - 1,) * 2)
             resultado = consultar(segundo)
             if not i:
                 primero = resultado
@@ -113,11 +115,90 @@ class VigilanteTest(unittest.TestCase):
         self.assertTrue(consultar(605)["caida"])
         self.assertEqual(avisar.call_count, 2)
 
+    def test_hueco_de_actualizacion_y_reinicio_fallido(self):
+        avisar = Mock()
+        reloj = self.enterContext(patch.object(V.time, "monotonic", return_value=0))
+
+        def consultar(pid):
+            return V.coordinador_panel(self.estado, pid, {}, avisar)
+
+        consultar(12)
+        self.assertFalse(consultar(None)["caida"])
+        log = self.estado / "vigilar.log"
+        log.write_text("Reiniciando el coordinador con el código nuevo…", encoding="utf-8")
+        reloj.return_value = V.CADUCIDAD - 1
+        self.assertFalse(consultar(None)["caida"])
+        self.assertEqual(consultar(13)["estado"], "esperando")
+        self.assertFalse(consultar(None)["caida"])
+        avisar.assert_not_called()
+        reloj.return_value += V.CADUCIDAD
+        resultado = consultar(None)
+        self.assertTrue(resultado["caida"])
+        self.assertIn("desde ", resultado["estado"])
+        self.assertEqual(consultar(None), resultado)
+        avisar.assert_called_once()
+
+    def test_recuperacion_manual_sin_tareas(self):
+        avisar = Mock()
+        base = 1_700_000_000
+        reloj = self.enterContext(patch.object(V.time, "monotonic"))
+        fecha = self.enterContext(patch.object(V.time, "time"))
+        caida = self.estado / "coordinador.caida"
+        caida.touch()
+        os.utime(caida, (base - 600,) * 2)
+        lock = self.estado / "coordinador.lock"
+        lock.write_text(f'{{"pid": {os.getpid()}}}', encoding="utf-8")
+        self.enterContext(patch.dict(os.environ, {V.GESTIONADO: "0"}))
+
+        def consultar(segundo, actividad=False):
+            reloj.return_value = segundo
+            fecha.return_value = base + segundo
+            if actividad:
+                V.latido_coordinador(self.estado)
+                os.utime(self.estado / "coordinador.latido", (base + segundo,) * 2)
+            return V.coordinador_panel(self.estado, os.getpid(), {}, avisar)
+
+        self.assertTrue(consultar(0)["caida"])
+        self.assertTrue(consultar(180, True)["caida"])
+        self.assertTrue(consultar(360)["caida"])
+        for segundo in range(390, 390 + V.ESTABILIDAD, 30):
+            self.assertTrue(consultar(segundo, True)["caida"])
+        self.assertEqual(consultar(390 + V.ESTABILIDAD, True)["estado"], "esperando")
+        self.assertFalse(caida.exists())
+        avisar.assert_not_called()
+        (self.estado / "vigilar.log").write_text("OSError: disco", encoding="utf-8")
+        for pid in (None, 42, None):
+            resultado = V.coordinador_panel(self.estado, pid, {}, avisar)
+            self.assertEqual(resultado["motivo"], "OSError: disco")
+            self.assertIn("desde ", resultado["estado"])
+        avisar.assert_called_once()
+
+    def test_caida_durante_recuperacion_de_marca_antigua(self):
+        avisar = Mock()
+        ahora = 1_700_000_000
+        self.enterContext(patch.object(V.time, "time", return_value=ahora))
+        marca = self.estado / "coordinador.caida"
+        marca.touch()
+        os.utime(marca, (ahora - 3600,) * 2)
+        log = self.estado / "vigilar.log"
+        log.write_text("Vigilando demo", encoding="utf-8")
+        os.utime(log, (ahora,) * 2)
+        self.assertTrue(V.coordinador_panel(self.estado, 21, {}, avisar)["caida"])
+        avisar.assert_not_called()
+        log.write_text("RuntimeError: fallo nuevo", encoding="utf-8")
+        hora = time.strftime("%H:%M", time.localtime(ahora))
+        for pid in (22, None, 23):
+            resultado = V.coordinador_panel(self.estado, pid, {}, avisar)
+            self.assertIn(f"desde {hora}", resultado["estado"])
+            self.assertEqual(resultado["motivo"], "RuntimeError: fallo nuevo")
+        avisar.assert_called_once()
+
     def test_reinicio_normal_y_detencion_voluntaria(self):
         for pid in (12, 13):
             self.assertFalse(V.coordinador_panel(self.estado, pid, {}, self.fail)["caida"])
         (self.estado / "DETENER").touch()
-        self.assertEqual(V.coordinador_panel(self.estado, None, {}, self.fail)["motivo"], V.NORMAL)
+        for pid in (13, None):
+            self.assertEqual(V.coordinador_panel(self.estado, pid, {}, self.fail)["motivo"], V.NORMAL)
 
     def test_parada_normal_no_avisa(self):
         self.assertEqual(V.estado_coordinador(self.estado, None, {}, self.fail)["estado"], "parado")
