@@ -22,9 +22,16 @@ body:
     id: rama_base
     attributes:
       label: Rama base
+      description: Rama desde la que se crea la rama de trabajo.
       placeholder: main
     validations:
       required: true
+  - type: input
+    id: rama_destino
+    attributes:
+      label: Rama destino
+      description: Opcional. Rama contra la que se revisan los cambios y se abre la PR. Si falta, se usa la rama base.
+      placeholder: main
   - type: input
     id: commit_base
     attributes:
