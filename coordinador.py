@@ -3560,6 +3560,7 @@ def papel_agente(cfg: dict, nombre: str) -> str:
 
 def prompt_planificador(cfg: dict, numero: int, titulo: str, datos: dict, autor: str) -> str:
     p = cfg["planificacion"]
+    base = datos.get("rama_base") or "rama por defecto del repositorio"
     m = secrets.token_hex(4)  # el contenido no puede cerrar su propio bloque
     agentes = "\n".join(f"- {n}: {papel_agente(cfg, n)}"
                         + (f" (solo si los archivos de la subtarea suman como mucho {max_kb_agente(cfg, n)} KB: no le "
@@ -3587,6 +3588,8 @@ Responde con un resumen breve y, al final, un bloque JSON exactamente con esta f
 
 [{m} TAREA: issue #{numero}]
 Título: {titulo}
+Rama base del worktree: {base}
+Rama destino de la PR: {datos.get('rama_destino') or base}
 
 Objetivo:
 {datos['objetivo'] or '(vacío)'}
@@ -3697,14 +3700,13 @@ def validar_plan(texto: str, datos: dict, activos: list[str], maximo: int, defec
 
 def cuerpo_subtarea(numero: int, titulo_madre: str, datos: dict, base: str, i: int, total: int, s: dict,
                     dep: int | None) -> str:
-    """Cuerpo de una hija con el formato de la plantilla: hereda la rama base y el comando de prueba de la madre y
-    depende de la hija anterior (cadena). Lo que viene del planificador no puede abrir secciones propias: el
-    objetivo va sin encabezados, título y criterios en una línea y las rutas sin saltos (ya filtradas al validar;
-    se repite aquí por si el plan guardado en el registro es anterior)."""
+    """Hereda las ramas y la prueba de la madre sin admitir encabezados del planificador."""
+    destino = datos.get("rama_destino") or "_No response_"
     archivos = [una_linea(a) for a in s["archivos"] if una_linea(a)]
     return (f"### Objetivo\n\n{sin_encabezados(s['objetivo'])}\n\n_Subtarea {i} de {total} de #{numero} "
             f"({_corto(publicable(una_linea(titulo_madre)), 120)})._\n\n### Agente\n\n{una_linea(s['agente'])}\n\n"
-            f"### Rama base\n\n{base}\n\n### Commit base\n\n_No response_\n\n### Archivos permitidos\n\n"
+            f"### Rama base\n\n{base}\n\n### Rama destino\n\n{destino}\n\n"
+            f"### Commit base\n\n_No response_\n\n### Archivos permitidos\n\n"
             + "\n".join(archivos) + "\n\n### Criterios de aceptación\n\n"
             + "\n".join(f"- {una_linea(c)}" for c in s["criterios"])
             + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n"

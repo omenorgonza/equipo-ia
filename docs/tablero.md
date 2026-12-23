@@ -12,6 +12,15 @@ Comandos: `python3 equipo.py <proyecto> tablero ver|nueva|verificar|siguiente|re
 Backlog → Planning → To Do → Doing → Testing / Review → Done → PRO. Solo las tarjetas de **To Do** entran en la
 cola del coordinador; cómo se ordenan está en [Guía de uso](guia-uso.md#cola-y-prioridades).
 
+## Ramas de la tarjeta
+
+**Rama base** indica de dónde parte el worktree. **Rama destino** indica contra qué rama se revisan
+los cambios y se abre la PR. Si se deja vacía o la tarjeta antigua no incluye el campo, se usa la rama base.
+
+Por ejemplo, para trabajar desde `feat/010-category-rules` y abrir la PR contra `main`, escribe la primera
+en **Rama base** y `main` en **Rama destino**. Al dividir la tarjeta, el planificador recibe ambas ramas
+y cada subtarea hereda la selección de la madre.
+
 ## Quién mueve cada tarjeta
 
 Un único sitio por transición:

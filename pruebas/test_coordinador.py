@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import sys
 import unittest
 from tempfile import TemporaryDirectory
@@ -42,16 +43,40 @@ class Reanudaciones(unittest.TestCase):
         self.comprobar_ramas("### Rama destino\n\n`main`", "main")
 
     def test_sin_rama_destino(self):
-        self.comprobar_ramas("", "feat/x")
+        self.comprobar_ramas("", "feat/010-category-rules")
+
+    def test_rama_destino_vacia(self):
+        self.comprobar_ramas("### Rama destino\n\n_No response_", "feat/010-category-rules")
 
     def comprobar_ramas(self, seccion, destino):
-        issue = {"number": 7, "title": "demo", "body": "### Rama base\n\nfeat/x\n\n" + seccion}
-        datos = C.parsear_issue(issue["body"])
+        base = "feat/010-category-rules"
+        madre = C.parsear_issue(f"### Rama base\n\n{base}\n\n{seccion}")
         p = object.__new__(C.Procesador)
-        p.cfg, p.repo, p.cola = {"revision": {"antes_de_pr": True}}, "org/repo", self.cola
+        p.cfg = {"revision": {"antes_de_pr": True}, "agentes": {"demo": {"etiqueta": "agente:demo"}},
+                 "planificacion": {"max_subtareas": 4, "max_archivos": 3}}
+        p.repo, p.cola = "org/repo", self.cola
         p.git, p.git_lock, p.gh = Mock(), contextlib.nullcontext(), Mock(repo=p.repo)
+        prompt = C.prompt_planificador(p.cfg, 6, "madre", madre, "demo")
+        self.assertIn(f"Rama base del worktree: {base}", prompt)
+        self.assertIn(f"Rama destino de la PR: {destino}", prompt)
+        plan = [{"titulo": nombre, "objetivo": nombre, "archivos": ["a.py"], "criterios": ["ok"],
+                 "agente": "demo"} for nombre in ("uno", "dos")]
+        C.reservar(self.con, p.repo, 6, "madre", "demo", False)
+        C.actualizar(self.con, p.repo, 6, tiempos=json.dumps({"plan": {"subtareas": plan}}))
+        p.gh.crear_issue.side_effect = [7, 8]
+        p.gh.run.return_value = '{"id":"nodo"}'
+        self.cola.t.items.return_value = []
+        with patch.object(C, "log"):
+            p._crear_subtareas(self.con, 6, "madre", madre)
+        cuerpos = [c.args[2] for c in p.gh.crear_issue.call_args_list]
+        self.assertEqual(len(cuerpos), 2)
+        for cuerpo in cuerpos:
+            hija = C.parsear_issue(cuerpo)
+            self.assertEqual((hija["rama_base"], hija["rama_destino"]), (base, madre["rama_destino"]))
+        issue = {"number": 7, "title": "demo", "body": cuerpos[0]}
+        datos = C.parsear_issue(issue["body"])
         p.git.run.side_effect = lambda *args, **kw: {
-            ("rev-parse", "--verify", "origin/feat/x^{commit}"): "abc",
+            ("rev-parse", "--verify", f"origin/{base}^{{commit}}"): "abc",
             ("rev-parse", "--verify", "abc^{commit}"): "abc",
         }.get(args, "")
         p.gh.pr_de_rama.side_effect = [None, {"url": "pr/8", "number": 8}]
