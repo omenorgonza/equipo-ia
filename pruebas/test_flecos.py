@@ -108,3 +108,38 @@ class TarjetaFlecos(unittest.TestCase):
             self.assertEqual(publicar(9), 11)
             self.assertEqual(len(tarjetas), 2)
             self.assertEqual([n for n, _ in comentarios], [10, 10, 11])
+
+    def test_rama_base_de_los_flecos(self):
+        import json
+
+        temporal = "feat/006-import-screen"
+        for base, destino, existe, enlaces, esperada in (
+            ("main", "", True, [], "main"),
+            (temporal, "release", True, [], "release"),
+            (temporal, "", True, [(temporal, "main")], temporal),
+            (temporal, "", True, [(temporal, "pila"), ("pila", "main")], temporal),
+            (temporal, "", True, [], "main"),
+            (temporal, "", True, [(temporal, "pila"), ("pila", temporal)], "main"),
+            (temporal, "", False, [(temporal, "main")], "main"),
+        ):
+            with self.subTest(base=base, destino=destino, existe=existe, enlaces=enlaces):
+                gh = Mock(repo="oscar/repo")
+
+                def consultar(*args, **kwargs):
+                    if args[0] == "api":
+                        return json.dumps({"name": base} if existe else {"message": "Not Found"})
+                    rama = args[args.index("--head") + 1]
+                    return json.dumps([{"baseRefName": b, "isCrossRepository": False}
+                                       for a, b in enlaces if a == rama])
+
+                gh.run.side_effect = consultar
+                datos = {"rama_destino": destino, "archivos": ["*.py"], "prueba": "ci"}
+                cuerpo = C.FLECOS.contenido(57, "Tarea", datos, {"pr_numero": 81, "rama_base": base},
+                                            "local", [], C.publicable, C._corto, gh)
+                self.assertEqual(C.parsear_issue(cuerpo)["rama_base"], esperada)
+                self.assertEqual(f"desde `{temporal}`" in cuerpo, base != esperada and not destino)
+                if destino or base == "main":
+                    gh.run.assert_not_called()
+                elif existe:
+                    args = gh.run.call_args.args
+                    self.assertEqual(args[args.index("--state") + 1], "open")

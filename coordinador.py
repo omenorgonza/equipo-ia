@@ -6418,7 +6418,7 @@ class Procesador:
         ag = self.cfg["agentes"].get(autor) or {}
         flecos = self.cfg.get("flecos")
         flecos = flecos if isinstance(flecos, dict) else {}
-        cuerpo = FLECOS.contenido(numero, titulo, datos, f, autor, menores, publicable, _corto)
+        cuerpo = FLECOS.contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, self.gh)
         try:
             hija, nueva = FLECOS.publicar(self.gh, flecos, numero,
                                           _corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
