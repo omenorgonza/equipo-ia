@@ -4,6 +4,7 @@
   python3 equipo.py proyectos                       Lista los proyectos y si su coordinador está en marcha
   python3 equipo.py panel [--puerto 8765]           Panel web local (http://127.0.0.1:8765)
   python3 equipo.py actualizar [modo avisar|pausar|automatica]  Actualiza el equipo o configura el modo de actualización
+  python3 equipo.py accesos instalar [--inicio] | quitar
   python3 equipo.py vigilante | autoarranque --activar/--desactivar
   python3 equipo.py <proyecto> vigilar|una-vez|estado|parar|reanudar N|agente N AGENTE|diagnostico|leccion|orden-integracion …
   python3 equipo.py <proyecto> tablero ver|nueva|verificar …
@@ -946,7 +947,6 @@ def migrar(nombre: str = "ensayo") -> None:
     print(f"Comprueba: python3 equipo.py {nombre} estado")
 
 
-# CLI
 COMANDOS_ENSAYO = {"ensayo": "ensayo.py", "ensayo-tablero": "ensayo_tablero.py"}
 
 
@@ -955,11 +955,12 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if not a or a[0] in ("-h", "--help", "ayuda"):
-        print(__doc__)
-        return
+        return print(__doc__)
+    if a[0] == "accesos":
+        from iateam import accesos
+        return accesos.comando(sys.modules[__name__], a[1:])
     if a[0] == "proyectos":
-        lista = proyectos()
-        if not lista:
+        if not (lista := proyectos()):
             print("No hay proyectos. Crea uno con `importar` o `nuevo`, o migra la v3 con `migrar`.")
         for p in lista:
             c = cfg_proyecto(p)
@@ -1004,8 +1005,7 @@ def main() -> None:
         sys.exit("Falta el comando: vigilar, una-vez, estado, parar, reanudar N, tablero ver…")
     if resto[0] == "evaluar-equipo":
         from iateam.historial import comando
-        comando(PROYECTOS / nombre / "estado", resto[1:])
-        return
+        return comando(PROYECTOS / nombre / "estado", resto[1:])
     if resto[0] == "preparar":
         try:
             preparar_proyecto(nombre)
