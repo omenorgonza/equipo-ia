@@ -17,6 +17,21 @@ los mismos con `python3`.
 - El panel (`python3 equipo.py panel`) se abre en tu navegador de Windows: ver [Panel](panel.md).
 - Para actualizar tras integrar una mejora del equipo: [Guía de uso](guia-uso.md#actualizar-el-equipo).
 
+## Abrir IA-Team desde Windows
+
+Desde Ubuntu en WSL, entra en la carpeta de la **versión instalada** y ejecuta
+`python3 equipo.py accesos instalar`. El escritorio de Windows tendrá dos accesos.
+
+- **Abrir IA-Team** inicia el vigilante si hace falta y abre [el panel](http://127.0.0.1:8765/).
+  Deja abierta la consola del vigilante. Puedes minimizarla o pulsar Ctrl+C para detenerlo.
+  El vigilante mantiene el panel y los coordinadores seleccionados (máximo dos).
+- **Estado IA-Team** muestra los proyectos y qué coordinadores están en marcha.
+
+Para iniciar el vigilante al entrar en Windows sin abrir el navegador, usa
+`python3 equipo.py accesos instalar --inicio`. Puedes repetir la instalación para actualizar las rutas.
+Para retirar los tres accesos ejecuta `python3 equipo.py accesos quitar`. Si quieres conservar solo
+los del escritorio, vuelve a instalar sin `--inicio`.
+
 ## Configuración inicial y diagnóstico
 
 ```powershell
