@@ -4,7 +4,9 @@ import datetime as dt
 import fnmatch
 import json
 from threading import Lock
+from urllib.parse import quote
 
+from .errores import Transitorio
 from .verificacion import ruta_hallazgo as _ruta_hallazgo
 
 _cerrojo = Lock()
@@ -38,8 +40,35 @@ def publicar(gh, config, numero, titulo, etiqueta, cuerpo):
         return hija, nueva
 
 
-def contenido(numero, titulo, datos, f, autor, menores, publicable, _corto):
+def _base_flecos(gh, base, destino):
+    """Respeta el destino explícito y sigue las PR abiertas de la pila hasta main."""
+    if destino or not base or base == "main":
+        return destino or "main", ""
+    try:
+        remoto = gh.run("api", f"repos/{gh.repo}/branches/{quote(base, safe='')}", comprobar=False)
+        if remoto and json.loads(remoto).get("name") == base:
+            pendientes, vistas = {base}, set()
+            while pendientes:
+                rama = pendientes.pop()
+                vistas.add(rama)
+                salida = gh.run("pr", "list", "--repo", gh.repo, "--head", rama, "--state", "open",
+                                "--json", "baseRefName,isCrossRepository")
+                for pr in json.loads(salida):
+                    if pr["isCrossRepository"]:
+                        continue
+                    siguiente = pr["baseRefName"]
+                    if siguiente == "main":
+                        return base, ""
+                    if siguiente not in vistas:
+                        pendientes.add(siguiente)
+    except (RuntimeError, ValueError, Transitorio):
+        pass
+    return "main", f"\n\nSe usa `main` porque no se confirmó una ruta de PR abiertas desde `{base}` hasta `main`."
+
+
+def contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, gh):
     """Prepara el cuerpo de la tarjeta individual o del comentario semanal."""
+    base, aviso = _base_flecos(gh, f["rama_base"], datos.get("rama_destino"))
     archivos = list(dict.fromkeys(_ruta_hallazgo(h["archivo"]) for h in menores
                                   if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
 
@@ -58,7 +87,7 @@ def contenido(numero, titulo, datos, f, autor, menores, publicable, _corto):
         return (f"### Objetivo\n\nFlecos de la revisión entre agentes de #{numero} ({_corto(publicable(titulo), 120)}): "
                 f"{len(menores)} hallazgo(s) menor(es) que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles "
                 "merecen arreglo (borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
-                + f"\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{f['rama_base']}\n\n### Commit base\n\n_No response_"
+                + f"{aviso}\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{base}\n\n### Commit base\n\n_No response_"
                 "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
                 + "\n\n### Criterios de aceptación\n\n" + criterios
                 + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
