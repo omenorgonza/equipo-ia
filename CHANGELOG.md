@@ -1,10 +1,10 @@
 # CHANGELOG
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
-Borrador de la v1.0 a partir del historial del tablero; los números (#NN) son tarjetas del
-tablero de IA-Team. La etiqueta se pondrá al terminar el rodaje con dos proyectos activos (previsto 25–26/12).
+Los números (#NN) son tarjetas del tablero de IA-Team. La v1.0 se cerró tras el rodaje con dos proyectos activos
+(equipo-ia y family-finance, del 21 al 26/12).
 
-## [1.0.0] - sin etiquetar (borrador)
+## [1.0.0] - 2026-12-26
 
 ### Añadido
 
@@ -38,6 +38,10 @@ tablero de IA-Team. La etiqueta se pondrá al terminar el rodaje con dos proyect
 - Sesión caducada de un agente: se detecta, no se repite en bucle, se usa el revisor de reserva y se avisa (#442).
 - Tarjetas con «Rama destino» distinta de la rama base de trabajo (#524).
 - Los hallazgos menores se agrupan en tarjetas de flecos (#417).
+- Accesos de Windows para la versión instalada: «Abrir IA-Team» arranca el vigilante (panel y coordinadores) en
+  segundo plano y abre el panel; «Estado IA-Team» lista los proyectos (#537, #543).
+- Autor sin cuota: si la cuota vuelve tarde, la tarea pasa al agente de reserva de `autores.reservas`, y se lee la
+  hora de renovación que da Codex en su aviso (#544).
 
 ### Cambiado
 
@@ -51,6 +55,8 @@ tablero de IA-Team. La etiqueta se pondrá al terminar el rodaje con dos proyect
 
 ### Corregido
 
+- Las tarjetas de flecos ya no heredan una rama base muerta de la tarea madre: si su rama no llega a la rama por
+  defecto, van contra ella (#539).
 - La CI de la PR ya no se marca como fallo cuando se cancela: la tarjeta queda en «CI pendiente» y se propone
   ejecutarla de nuevo (#259).
 - La revisión entre agentes no acepta una PR con hallazgos pendientes «tal cual» (#293).
