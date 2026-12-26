@@ -143,3 +143,19 @@ class TarjetaFlecos(unittest.TestCase):
                 elif existe:
                     args = gh.run.call_args.args
                     self.assertEqual(args[args.index("--state") + 1], "open")
+
+
+class PermisosFlecos(unittest.TestCase):
+    def test_patrones_de_pruebas(self):
+        ruta = "frontend/src/app.ts"
+        for madre, config, esperado in (
+            (["frontend/tests/*"], ["otras/*"], ["frontend/tests/*"]),
+            ([], ["qa/*", "qa/*"], ["qa/*"]),
+            ([], None, []),
+        ):
+            with self.subTest(madre=madre, config=config):
+                datos = {"archivos": ["frontend/src/*", *madre], "prueba": "ci"}
+                cuerpo = C.FLECOS.contenido(
+                    7, "Tarea", datos, {"rama_base": "main", "pr_numero": 8}, "local",
+                    [{"archivo": ruta, "detalle": "Aclarar"}], C.publicable, C._corto, Mock(), config)
+                self.assertEqual(C.parsear_issue(cuerpo)["archivos"], [ruta, *esperado])
