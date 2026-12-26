@@ -58,7 +58,7 @@ from iateam import sesion_agentes as S, cuotas  # noqa: E402
 from iateam import autonomo as A, ci as CI, desatascador as DS, niveles as NV  # noqa: E402  — #240; #259; #242; #224
 from iateam.motor_local import consejo_contexto, ollama_disponible, ollama_get, ollama_ps  # noqa: E402
 from iateam import motor_local as ML, vigilante as SV, ensayo_local, flecos as FLECOS  # noqa: E402
-from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio  # noqa: E402,F401
+from iateam.errores import Bloqueo, CerrojoGit, DetenerTrasPaso, SinCuota, Transitorio, aviso_prueba_ci  # noqa: E402,F401
 # El panel importa el coordinador mediante equipo y comparte esta plantilla.
 D.PLANTILLAS_AVISO["motor-local"] = (
     D.PLANTILLAS_AVISO["motor-local"][0],
@@ -5144,7 +5144,7 @@ class Procesador:
             t0 = time.time()
             self.traer_rama_remota(numero, wt, rama)
             self._subir(numero, wt, rama)  # una corrección confirmada y aún sin subir
-            self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, destino)
+            self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, destino, datos.get("archivos"))
             self._marcar(con, numero, "ci", t0)
 
         # 6 ter. revisión entre agentes sobre el commit que hay de verdad en la PR
@@ -5156,7 +5156,7 @@ class Procesador:
                 break
             if datos["prueba"] == "ci":  # commits ajenos durante la revisión: CI y revisión del código nuevo
                 self._paso(numero, "ci", self.cfg["ci"].get("timeout_s", 2400))
-                self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, destino)
+                self.esperar_ci(con, numero, f["pr_numero"], self._head(wt), wt, rama, destino, datos.get("archivos"))
         else:
             raise Bloqueo("La rama de la PR cambia mientras se revisa",
                           f"Cuando no haya más commits, ejecuta `reanudar {numero} --desde ci`.")
@@ -5483,7 +5483,7 @@ class Procesador:
         return [l.strip() for l in (r.stdout or "").splitlines()[1:] if l.strip()]
 
     def esperar_ci(self, con, numero: int, pr: int, head: str, wt: Path | None = None, rama: str = "",
-                   base: str = "") -> None:
+                   base: str = "", permitidos=None) -> None:
         """Espera los checks requeridos sobre el HEAD remoto de la PR; verde → revisión entre agentes.
         Si la PR tiene conflictos con la base, GitHub no lanza la CI: se bloquea enseguida."""
         ci = self.cfg["ci"]
@@ -5541,7 +5541,7 @@ class Procesador:
                 actualizar(con, self.repo, numero, tiempos=json.dumps(tiempos))
                 logp = self._log_archivo(numero, "ci", extracto)
                 raise Bloqueo(f"CI {resultado['motivo']} (PR #{pr}, ejecución {enlace})",
-                              "Para que el agente lo corrija con el log del CI: «Reintentar con el agente» en el panel "
+                              aviso_prueba_ci(extracto, permitidos) + "Para que el agente lo corrija con el log del CI: «Reintentar con el agente» en el panel "
                               f"o `reanudar {numero} --desde agente`.", f"Log: {logp}")
             if time.time() > limite:
                 raise Bloqueo(f"La CI no terminó a tiempo (PR #{pr})",
@@ -5726,7 +5726,7 @@ class Procesador:
             try:
                 self.git.run("push", "origin", f"{rama}:{rama}", cwd=wt)
                 self._paso(numero, "ci", self.cfg["ci"].get("timeout_s", 2400))
-                self.esperar_ci(con, numero, pr, nuevo, wt, rama, base)
+                self.esperar_ci(con, numero, pr, nuevo, wt, rama, base, datos.get("archivos"))
             except (Bloqueo, RuntimeError):
                 # la casilla solo vale con la CI en verde: retira el commit (local y, si llegó, en GitHub)
                 self.git.run("reset", "--hard", "-q", antes, cwd=wt, comprobar=False)
@@ -6335,7 +6335,7 @@ class Procesador:
             self.git.run("push", "origin", f"{rama}:{rama}", cwd=wt)
             if datos["prueba"] == "ci":
                 self._paso(numero, "ci", self.cfg["ci"].get("timeout_s", 2400))
-                self.esperar_ci(con, numero, obtener(con, self.repo, numero)["pr_numero"], self._head(wt), wt, rama, base)
+                self.esperar_ci(con, numero, obtener(con, self.repo, numero)["pr_numero"], self._head(wt), wt, rama, base, datos.get("archivos"))
         rev["correccion"] = None
         rev.pop("correccion_desde", None)
         self._guardar_revision(con, numero, rev, meta)
@@ -6417,7 +6417,7 @@ class Procesador:
         ag = self.cfg["agentes"].get(autor) or {}
         flecos = self.cfg.get("flecos")
         flecos = flecos if isinstance(flecos, dict) else {}
-        cuerpo = FLECOS.contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, self.gh)
+        cuerpo = FLECOS.contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, self.gh, flecos.get("pruebas_patrones"))
         try:
             hija, nueva = FLECOS.publicar(self.gh, flecos, numero,
                                           _corto(f"Flecos de #{numero}: {titulo}", 120), ag.get("etiqueta") or "", cuerpo)
@@ -7083,7 +7083,7 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         parado = None if huerfana else next(
             (m for m in dict.fromkeys((agente, pausa)) if isinstance(m, str) and CUOTAS.motor_sin_cuota(
                 ESTADO, m, reloj_ciclo)), None)
-        if parado and parado == agente and cuotas.autor_a_reserva(proc, con, n, agente, None, etq, pausa=False):
+        if parado and parado == agente and cuotas.autor_a_reserva(proc, con, n, agente, None, etq, pausa=False, C=sys.modules[__name__]):
             continue  # la recoge la vuelta siguiente, ya con la etiqueta de la reserva
         if parado:
             resumen.setdefault("sin_cuota", []).append(n)

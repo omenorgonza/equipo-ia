@@ -6,7 +6,7 @@ import json
 from threading import Lock
 from urllib.parse import quote
 
-from .errores import Transitorio
+from .errores import Transitorio, es_prueba
 from .verificacion import ruta_hallazgo as _ruta_hallazgo
 
 _cerrojo = Lock()
@@ -66,11 +66,16 @@ def _base_flecos(gh, base, destino):
     return "main", f"\n\nSe usa `main` porque no se confirmó una ruta de PR abiertas desde `{base}` hasta `main`."
 
 
-def contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, gh):
+def contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, gh, pruebas_patrones=()):
     """Prepara el cuerpo de la tarjeta individual o del comentario semanal."""
     base, aviso = _base_flecos(gh, f["rama_base"], datos.get("rama_destino"))
     archivos = list(dict.fromkeys(_ruta_hallazgo(h["archivo"]) for h in menores
                                   if any(fnmatch.fnmatchcase(_ruta_hallazgo(h["archivo"]), p) for p in datos["archivos"])))
+
+    pruebas = [p for p in datos["archivos"] if es_prueba(p)]
+    if not pruebas and isinstance(pruebas_patrones, list):
+        pruebas = [p.strip() for p in pruebas_patrones if isinstance(p, str) and p.strip()]
+    archivos = list(dict.fromkeys((archivos or datos["archivos"]) + pruebas))
 
     def armar(largo_detalle: int, largo_criterio: int, largo_ruta: int) -> str:
         """Incluye todos los menores. Con largo_criterio cero, un único criterio remite a la lista."""
@@ -88,7 +93,7 @@ def contenido(numero, titulo, datos, f, autor, menores, publicable, _corto, gh):
                 f"{len(menores)} hallazgo(s) menor(es) que no bloquearon la PR #{f['pr_numero']}. Óscar decide cuáles "
                 "merecen arreglo (borra los que no) antes de pasar la tarjeta a To Do.\n\n" + "\n".join(lista)
                 + f"{aviso}\n\n### Agente\n\n{autor}\n\n### Rama base\n\n{base}\n\n### Commit base\n\n_No response_"
-                "\n\n### Archivos permitidos\n\n" + "\n".join(archivos or datos["archivos"])
+                "\n\n### Archivos permitidos\n\n" + "\n".join(archivos)
                 + "\n\n### Criterios de aceptación\n\n" + criterios
                 + f"\n\n### Comando de prueba\n\n{datos['prueba']}\n\n### Dependencias\n\n#{numero}\n")
 

@@ -5,6 +5,9 @@ Movidas tal cual desde coordinador.py (#229, en la línea de la épica #198), qu
 """
 from __future__ import annotations
 
+import fnmatch
+import re
+
 
 class Bloqueo(Exception):
     """Fallo no recuperable automáticamente: la tarea pasa a `blocked`."""
@@ -41,3 +44,22 @@ class Transitorio(Exception):
 
 class DetenerTrasPaso(Exception):
     """Usado en el ensayo para simular una caída justo después de un paso."""
+
+
+def es_prueba(ruta):
+    """Reconoce directorios de pruebas y nombres habituales de archivos de test."""
+    partes = ruta.lower().split("/")
+    return (any(d in {"test", "tests", "__tests__", "pruebas", "spec", "specs", "e2e"} for d in partes[:-1])
+            or bool(re.search(r"^test_|[._](?:test|spec)\.|Test\.", ruta.split("/")[-1])))
+
+
+def aviso_prueba_ci(extracto, permitidos):
+    """Sugiere revisar el alcance sin conceder permisos a partir del log."""
+    if permitidos is None:
+        return ""
+    texto = re.sub(r"\x1b\[[0-9;]*m", "", extracto).replace("\\", "/")
+    for ruta in re.findall(r"(?<![\w/.-])(?:\./)?([\w@.-]+(?:/[\w@.-]+)*\.\w+)\b", texto):
+        if es_prueba(ruta) and not any(fnmatch.fnmatchcase(ruta, p) for p in permitidos):
+            return (f"La CI menciona una prueba fuera de los archivos permitidos (`{ruta}`). "
+                    "Si hay que modificarla, conviene ampliar la tarjeta antes de reintentar. ")
+    return ""
