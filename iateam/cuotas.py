@@ -1,6 +1,9 @@
 """Compatibilidad con versiones anteriores de diagnosticos."""
+import contextlib
 from pathlib import Path
 import re
+import sys
+import time
 from iateam.laboratorio import registros
 
 import diagnosticos as D
@@ -19,11 +22,7 @@ def _respaldo_cuotas():
             ts = float(m.group(1))
             if ahora_ < ts < ahora_ + 7 * 86400:
                 return ts + 60
-        m = D.PATRON_EN.search(texto or "")
-        if m:
-            n, u = int(m.group(1)), m.group(2).lower()
-            return ahora_ + n * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1) + 60
-        return None
+        return hora_en_texto(texto or "", ahora_)
 
     def servicio_de(agente: str, cfg: dict | None = None) -> str:
         ag = ((cfg or {}).get("agentes") or {}).get(agente)
@@ -97,3 +96,100 @@ def _respaldo_cuotas():
     return types.SimpleNamespace(**{f.__name__: f for f in (
         renovacion_cuota, servicio_de, espera_sin_hora, leer_cuotas, registrar_sin_cuota, motor_sin_cuota,
         marcar_avisado, marcar_disponible, texto_aviso_cuota)})
+
+
+# --------------------------------------------------------------------------- #544: hora de Codex y reserva de autores
+
+_EN = re.compile(r"(?:try again|retry|resets?|renew\w*)\s+in\s+(\d+\s*[a-z]+(?:[\s,]*(?:and\s+)?\d+\s*[a-z]+)*)", re.I)
+_A_LAS = re.compile(r"(?:try again|resets?|renew\w*)\s+at\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+"
+                    r"(?:(\d{4}),?\s+)?)?(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\b\.?)?", re.I)
+_MESES = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+_SEG = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def hora_en_texto(texto: str, ahora: float) -> float | None:
+    """Renovación (+1 min) de «try again in 1 day 2 hours» o «try again at Dec 26th, 2026 10:58 PM» (hora local)."""
+    m = _EN.search(texto)
+    if m:
+        seg = 0
+        for n, u in re.findall(r"(\d+)\s*([a-z]+)", m.group(1), re.I):
+            if u[0].lower() not in _SEG or u.lower().startswith(("mo", "ms")):
+                break
+            seg += int(n) * _SEG[u[0].lower()]
+        if seg:
+            return ahora + seg + 60
+    m = _A_LAS.search(texto)
+    if not m or (m.group(1) and m.group(1).lower() not in _MESES):
+        return None
+    mes, dia, anio, h, mi, ap = m.groups()
+    h = int(h) % 12 + (12 if ap and ap.lower() == "p" else 0) if ap else int(h)
+    hoy = time.localtime(ahora)
+    for extra in (0, 1):  # sin fecha (o sin año) y ya pasada: la de mañana (o la del año siguiente)
+        fecha = (int(anio) if anio else hoy.tm_year + extra, _MESES.index(mes.lower()) + 1, int(dia)) if mes \
+            else (hoy.tm_year, hoy.tm_mon, hoy.tm_mday + extra)
+        try:
+            ts = time.mktime((*fecha, h, int(mi), 0, 0, 0, -1))
+        except (OverflowError, ValueError):
+            return None
+        if ahora < ts < ahora + 7 * 86400:
+            return ts + 60
+        if anio:
+            break
+    return None
+
+
+def reserva_autor(cfg: dict, motor: str, entrada: dict, ahora: float, etiquetas, disponible) -> str | None:
+    """Agente de `autores.reservas` que hereda la tarea de un autor sin cuota para rato; None si toca esperar."""
+    autores = cfg.get("autores") if isinstance(cfg.get("autores"), dict) else {}
+    reservas = autores.get("reservas") or []
+    cadena = reservas.get(motor) if isinstance(reservas, dict) else reservas
+    cadena = [cadena] if isinstance(cadena, str) else list(cadena or [])
+    espera = max(0.0, float(autores.get("espera_max_min", 60))) * 60
+    corta = entrada.get("hora_conocida") and float(entrada.get("renueva") or 0) - ahora <= espera
+    if not cadena or corta or "agente-fijo" in set(etiquetas or ()):
+        return None
+    agentes = cfg.get("agentes") or {}
+    return next((a for a in dict.fromkeys(cadena) if a != motor and isinstance(agentes.get(a), dict)
+                 and agentes[a].get("activo", True) and disponible(a)), None)
+
+
+def autor_a_reserva(proc, con, numero: int, motor: str, entrada: dict | None, etiquetas=None, pausa: bool = True,
+                    C=None) -> str | None:
+    """Pasa la tarea del autor sin cuota a su reserva con un solo aviso; None si espera como hasta ahora (#176).
+    `pausa`: viene de `_pausar_por_cuota` (tarea en curso); si no, del reparto, que ya tiene el cerrojo de agentes."""
+    C = C or sys.modules[type(proc).__module__]
+    cfg, ahora = proc.cfg, C.reloj()
+    try:
+        entrada = entrada or C.CUOTAS.leer_cuotas(C.ESTADO).get(motor) or {}
+        if not reserva_autor(cfg, motor, entrada, ahora, (), lambda a: True):  # sin reserva posible: ni se consulta
+            return None
+        etq = {e["name"] for e in proc.gh.issue(numero).get("labels", [])} if etiquetas is None else set(etiquetas)
+        nuevo = reserva_autor(cfg, motor, entrada, ahora, etq, lambda a: not C.CUOTAS.motor_sin_cuota(
+            C.ESTADO, a, ahora) and not C.sin_sesion(cfg, a)) if C.agente_de_etiquetas(cfg, etq) == motor else None
+        if not nuevo:
+            return None
+        aviso = C.CUOTAS.texto_aviso_cuota(C.CUOTAS.servicio_de(motor, cfg), "autor", entrada.get("renueva"),
+                                           bool(entrada.get("hora_conocida")))
+        tablero = proc.cola.nombre == "tablero"
+        if pausa:
+            proc.cola.desbloquear(numero)  # el agente solo se cambia fuera de Doing
+        with C.cerrojo_agentes(C.ESTADO, espera=60) if tablero and pausa else contextlib.nullcontext():
+            proc._cambiar_agente(numero, nuevo, f"la reserva de autores ({aviso})")
+    except Exception as ex:  # noqa: BLE001 — sin reserva, la tarea espera su cuota como antes
+        C.log(f"#{numero}: no pude pasar la tarea a la reserva de `{motor}` ({str(ex)[:160]})")
+        return None
+    try:
+        if not tablero:  # en el tablero, el aviso es el comentario del cambio de agente
+            proc.gh.comentar(numero, f"**🔀 {aviso}: la tarea pasa a `{nuevo}`**\n\n`{motor}` no tiene cuota para "
+                                     f"rato y su reserva (`autores.reservas`) sigue con la tarea, sin Bloqueo. Para "
+                                     f"esperar a `{motor}`, devuélvesela con la etiqueta `agente-fijo`. No se activa "
+                                     "uso de pago.\n")
+    except Exception as ex:  # noqa: BLE001 — el cambio ya está hecho: solo falta el aviso
+        C.log(f"#{numero}: no pude publicar el aviso de la reserva ({str(ex)[:160]})")
+    if C.obtener(con, proc.repo, numero):
+        t = proc._tiempos(con, numero)
+        t.pop("sin_cuota", None)  # ya no espera al motor sin cuota
+        campos = dict(estado="pendiente", causa=None, recuperacion=None, pid=0) if pausa else {}
+        C.actualizar(con, proc.repo, numero, agente=nuevo, tiempos=C.json.dumps(t), **campos)
+    C.log(f"#{numero}: {aviso}; pasa a su reserva `{nuevo}`")
+    return nuevo

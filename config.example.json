@@ -176,6 +176,12 @@
     "_columna": "Las tarjetas de flecos se crean en Backlog. En modo tarea, usa Planning para que entren en la gestión automática.",
     "columna": "Backlog"
   },
+  "autores": {
+    "_reservas": "Autor sin cuota (#544): su tarea pasa al primer agente de la lista que esté activo, con cuota y con sesión. Sin la clave (o vacía), la tarea espera en To Do a que se renueve. Una lista suelta vale para todos los autores. La etiqueta agente-fijo hace que la tarea espere siempre a su agente. Ejemplo: {\"codex\": [\"local-plus\", \"claude\"]}.",
+    "reservas": {},
+    "_espera_max_min": "Si la cuota vuelve en estos minutos o menos (hora conocida), la tarea espera en vez de cambiar de agente.",
+    "espera_max_min": 60
+  },
   "revision": {
     "rondas_minimas": 2,
     "rondas_maximas": 3,
