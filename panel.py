@@ -20,7 +20,7 @@ from pathlib import Path
 
 import diagnosticos as D
 import equipo as E
-from iateam import historial, motor_local, panel_ajustes, panel_motores
+from iateam import historial, motor_local, panel_ajustes, panel_motores, panel_teletipo
 
 T, C = E.T, E.C
 TOKEN = secrets.token_urlsafe(24)
@@ -915,7 +915,8 @@ def estado_proyecto(nombre: str, forzar=False) -> dict:
         for g in grupos.values():
             g.sort(key=lambda x: (x.get("orden_integracion") or float("inf"),
                                   T.rango_prioridad(x["prioridad"]), x["numero"]))
-        salida["tarjetas"] = grupos
+        cola = D._leer(directorio_proyecto / "estado" / "cola-solapes.json")
+        salida["tarjetas"] = panel_teletipo.con_solapes(grupos, T.TODO, repo_cola, cola)
         en_todo = [x["numero"] for x in grupos.get(T.TODO, []) if not x["bloqueo"]
                    and (not repo_cola or (x["repo"] or "").lower() == repo_cola)]
         if not salida["activo"] and cfg.get("fuente_cola") == "tablero":  # #58: nadie recoge las tareas de To Do
@@ -989,7 +990,7 @@ def estado_general(forzar=False) -> dict:
     with ThreadPoolExecutor(max_workers=4) as ex:
         datos = list(ex.map(lambda p: estado_proyecto(p, forzar), lista))
     return {"proyectos": datos, "generado": C.ahora(), "nombre_equipo": nombre_equipo(), "instancia": INSTANCIA,
-            "actualizacion": estado_actualizacion(), "trabajos": [
+            "teletipo": panel_teletipo.mensajes(datos, VIVAS), "actualizacion": estado_actualizacion(), "trabajos": [
                 {"id": k, "titulo": v["titulo"], "estado": v["estado"]} for k, v in TRABAJOS.items()]}
 
 
@@ -1472,5 +1473,5 @@ def servir(puerto: int = 8765, abrir: bool = True) -> None:
         relanzar_panel(puerto)
 
 
-PAGINA = (Path(__file__).resolve().parent / "panel.html").read_text(encoding="utf-8") \
-    if (Path(__file__).resolve().parent / "panel.html").exists() else "<p>Falta panel.html</p>"
+_plantilla = Path(__file__).with_name("panel.html")
+PAGINA = panel_teletipo.insertar(_plantilla.read_text(encoding="utf-8")) if _plantilla.exists() else "<p>Falta panel.html</p>"
