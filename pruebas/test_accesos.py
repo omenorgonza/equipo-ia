@@ -37,7 +37,10 @@ class Accesos(unittest.TestCase):
             abrir = (self.escritorio / A.ABRIR).read_text(encoding="utf-8")
             self.assertIn(f'-d "Ubuntu" --cd "{self.equipo.LAB}"', abrir)
             self.assertIn("equipo.py accesos abrir", abrir)
-            self.assertIn("equipo.py vigilante", (self.inicio / A.INICIO).read_text(encoding="utf-8"))
+            self.assertIn("&& exit 42", abrir)
+            self.assertIn("if errorlevel 42 if not errorlevel 43 exit /b 0\npause", abrir)
+            inicio = (self.inicio / A.INICIO).read_text(encoding="utf-8")
+            self.assertIn("equipo.py accesos abrir --sin-navegador", inicio)
             ajeno = self.escritorio / A.ESTADO
             ajeno.write_bytes(b"personal")
             with self.assertRaises(FileExistsError):
@@ -81,6 +84,13 @@ class Accesos(unittest.TestCase):
                 self.assertTrue(libre)
                 A.abrir(self.equipo)
             lanzar.assert_called_once_with(["explorer.exe", A.URL])
+
+    def test_inicio_sin_navegador(self):
+        with patch.object(A.socket, "create_connection") as conectar, patch.object(A.subprocess, "Popen") as lanzar:
+            A.comando(self.equipo, ["abrir", "--sin-navegador"])
+            conectar.assert_called_once()
+            lanzar.assert_called_once()
+            self.assertTrue(lanzar.call_args.kwargs["start_new_session"])
 
     def test_fuera_de_wsl(self):
         del os.environ["WSL_DISTRO_NAME"]

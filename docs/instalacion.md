@@ -29,7 +29,11 @@ Desde Ubuntu en WSL, entra en la carpeta de la **versión instalada** y ejecuta
 
 Para iniciar el vigilante al entrar en Windows sin abrir el navegador, usa
 `python3 equipo.py accesos instalar --inicio`. Puedes repetir la instalación para actualizar las rutas.
-Si cambias la distribución predeterminada de WSL, vuelve a instalar los accesos desde Ubuntu.
+El inicio automático también deja el vigilante en segundo plano. Si el arranque falla, la consola
+queda abierta para leer el error. Consulta también `estado/vigilante.log` y `estado/panel.log`.
+
+Los accesos omiten `-d` cuando Ubuntu es la distribución predeterminada de WSL. Si cambias la
+predeterminada, repite la instalación con las mismas opciones desde la distribución de IA-Team.
 Para retirar los tres accesos ejecuta `python3 equipo.py accesos quitar`. Si quieres conservar solo
 los del escritorio, vuelve a instalar sin `--inicio`.
 

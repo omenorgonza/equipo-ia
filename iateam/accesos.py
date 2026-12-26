@@ -31,7 +31,7 @@ def carpetas():
 
 def _destino(distro):
     listado = subprocess.check_output(["wsl.exe", "-l", "-v"]).decode("utf-16-le")
-    for linea in listado.lstrip("﻿").splitlines():
+    for linea in listado.lstrip("\ufeff").splitlines():
         fila = linea.strip()
         predeterminada = fila.startswith("*")
         columnas = fila.removeprefix("*").rsplit(None, 2)
@@ -47,8 +47,13 @@ def _cmd(lab, distro, orden):
         return '"' + valor.replace("%", "%%") + '"'
 
     destino = f" -d {citar(distro)}" if distro else ""
-    base = f'wsl.exe{destino} --cd {citar(str(lab))} --exec python3 equipo.py'
-    pausa = "pause" if orden == "proyectos" else "if errorlevel 1 pause"
+    base = f'wsl.exe{destino} --cd {citar(str(lab))} --exec'
+    orden = f"python3 equipo.py {orden}"
+    pausa = "pause"
+    if orden != "python3 equipo.py proyectos":
+        # WSL puede devolver cero sin ejecutar la orden. Solo el shell de Linux confirma el éxito.
+        orden = f'sh -c "{orden} && exit 42 || exit 1"'
+        pausa = "if errorlevel 42 if not errorlevel 43 exit /b 0\r\npause\r\nexit /b 1"
     return MARCA + (f"@echo off\r\nsetlocal DisableDelayedExpansion\r\nchcp 65001 >nul\r\n"
                     f"{base} {orden}\r\n{pausa}\r\n").encode("utf-8")
 
@@ -63,7 +68,7 @@ def _propio(ruta):
 def instalar(lab, distro, escritorio, inicio, con_inicio=False):
     archivos = {escritorio / ABRIR: "accesos abrir", escritorio / ESTADO: "proyectos"}
     if con_inicio:
-        archivos[inicio / INICIO] = "vigilante"
+        archivos[inicio / INICIO] = "accesos abrir --sin-navegador"
     for ruta in archivos:
         if (ruta.exists() or ruta.is_symlink()) and not _propio(ruta):
             raise FileExistsError(f"Ya existe un archivo ajeno en {ruta}")
@@ -80,7 +85,7 @@ def quitar(escritorio, inicio):
             ruta.unlink()
 
 
-def _navegador():
+def _esperar_panel():
     for _ in range(100):
         try:
             with socket.create_connection(("127.0.0.1", 8765), timeout=0.2):
@@ -89,10 +94,9 @@ def _navegador():
             sleep(0.2)
     else:
         raise TimeoutError("El panel aún no responde. Comprueba estado/panel.log.")
-    subprocess.Popen(["explorer.exe", URL])
 
 
-def abrir(equipo):
+def abrir(equipo, sin_navegador=False):
     estado = equipo.LAB / "estado"
     with vigilante.cerrojo(estado) as libre:
         pass
@@ -101,7 +105,9 @@ def abrir(equipo):
             subprocess.Popen(
                 [sys.executable, "-u", "equipo.py", "vigilante"], cwd=equipo.LAB,
                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-    _navegador()
+    _esperar_panel()
+    if not sin_navegador:
+        subprocess.Popen(["explorer.exe", URL])
 
 
 def comando(equipo, args):
@@ -109,14 +115,14 @@ def comando(equipo, args):
     acciones = parser.add_subparsers(dest="accion", required=True)
     acciones.add_parser("instalar").add_argument("--inicio", action="store_true")
     acciones.add_parser("quitar")
-    acciones.add_parser("abrir")
+    acciones.add_parser("abrir").add_argument("--sin-navegador", action="store_true")
     opciones = parser.parse_args(args)
     distro = os.environ.get("WSL_DISTRO_NAME")
     if not distro:
         parser.error("Ejecuta esta orden desde Ubuntu en WSL.")
     try:
         if opciones.accion == "abrir":
-            return abrir(equipo)
+            return abrir(equipo, opciones.sin_navegador)
         escritorio, inicio = carpetas()
         if opciones.accion == "quitar":
             quitar(escritorio, inicio)
