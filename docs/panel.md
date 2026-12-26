@@ -287,3 +287,12 @@ tocan los mismos archivos, el panel indica el solape y da preferencia a la issue
 antigua. Para las demás, desempata por prioridad y antigüedad. Las PR con conflictos
 quedan al final con una nota para resolverlos. Las PR con CI roja o pendiente y los
 borradores quedan fuera del orden.
+
+## Actividad del equipo
+
+El rótulo inferior se actualiza con el panel. Muestra el proyecto y el número de cada tarjeta viva,
+el paso en curso o el motivo de espera. Por ejemplo, «App #99 · 🟡 en cola tras #98: comparte backend.py».
+El orden de integración indica el próximo paso previsto. Cuando no hay tareas vivas aparece «Equipo en espera».
+
+Para detener el movimiento, coloca el puntero sobre el rótulo o selecciónalo con Tab.
+Si tienes activada la reducción de movimiento, puedes recorrer los mensajes con desplazamiento horizontal.
