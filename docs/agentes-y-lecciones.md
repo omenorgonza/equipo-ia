@@ -256,8 +256,10 @@ Para que el trabajo de Claude lo mire otro modelo (y repartir la cuota), en `rev
   Si el **sustituto también se queda sin cuota**, vale su propia reserva o, si no tiene, la del revisor original, y
   se siguen las mismas reglas sin repetir a nadie en esa ronda (p. ej. `codex` y `local` sin cuota: revisa
   `local-plus`; si no queda nadie, el autor con la nota de autorrevisión). Solo se bloquea si no queda ninguno.
-- Codex **sin cuota como autor**: Bloqueo «Cuota agotada» sin culpa del agente (ni reintento ni escalado), como
-  con Claude. `reanudar N` cuando se renueve.
+- Un **autor sin cuota** (Codex o Claude) no es culpa del agente: la tarea espera en To Do a que se renueve, o pasa
+  a su reserva de `autores.reservas` (p. ej. `{"codex": ["local-plus", "claude"]}`) si la cuota no vuelve en
+  `autores.espera_max_min` (60) minutos. La etiqueta `agente-fijo` la hace esperar siempre
+  ([Cuando se acaba la cuota](guia-uso.md#cuando-se-acaba-la-cuota)).
 
 ### Añadir un segundo agente local
 

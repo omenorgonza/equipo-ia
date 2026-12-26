@@ -1152,19 +1152,14 @@ PATRON_EN = re.compile(r"(?:try again|retry|resets?|renew\w*)\s+in\s+(\d+)\s*(s|
 
 
 def renovacion_cuota(texto: str, ahora: float) -> float | None:
-    """Momento (epoch, con un minuto de margen) en que se renueva la cuota según el aviso del CLI: «…|1700000000»
-    de Claude (si es futuro y en menos de una semana) o «try again in 2 hours»/«resets in 30 min»…; None si el
-    aviso no trae hora («Try again later.»)."""
+    """Renovación (epoch, +1 min) según el aviso del CLI: «…|1700000000» de Claude (futuro y en menos de una semana),
+    «try again in 2 hours» o «try again at Dec 26th, 2026 10:58 PM» (Codex, #544); None si no trae hora."""
     for m in reversed(list(PATRON_EPOCH.finditer(texto or ""))):
         ts = float(m.group(1))
         if ahora < ts < ahora + 7 * 86400:
             return ts + 60  # un minuto de margen
-    m = PATRON_EN.search(texto or "")
-    if m:
-        n, u = int(m.group(1)), m.group(2).lower()
-        seg = n * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1)
-        return ahora + seg + 60
-    return None
+    from iateam.cuotas import hora_en_texto  # aquí: iateam.cuotas importa este módulo
+    return hora_en_texto(texto or "", ahora)
 
 
 def hora_cuota(texto: str, ahora_ts: float, espera_min: int) -> float:

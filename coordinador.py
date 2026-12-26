@@ -4184,9 +4184,10 @@ class Procesador:
             ya_avisado = bool(previa and previa.get("avisado_sin_cuota"))
             if ya_avisado:
                 CUOTAS.marcar_avisado(ESTADO, motor)  # misma pausa: el aviso ya está publicado
+        if cuotas.autor_a_reserva(self, con, numero, motor, e):  # #544: sin cuota para rato → su reserva
+            return
         aviso = CUOTAS.texto_aviso_cuota(servicio, "autor", e["renueva"], e["hora_conocida"])
-        # ¿esta tarea ya tiene publicado el aviso de esta pausa? (un reintento suyo que vuelve a fallar)
-        propia = self._tiempos(con, numero).get("sin_cuota") or {}
+        propia = self._tiempos(con, numero).get("sin_cuota") or {}  # ¿ya avisada de esta pausa? (un reintento)
         avisada = bool(propia.get("avisada")) and propia.get("motor") == motor and propia.get("desde") == e["desde"]
         if not ya_avisado:
             cuando = ("cuando se renueve la cuota" if e["hora_conocida"]
@@ -4203,8 +4204,7 @@ class Procesador:
                     except Exception as ex:  # noqa: BLE001 — lo publica la próxima tarea del motor sin cuota
                         log(f"#{numero}: no pude publicar el aviso de cuota ({_corto(str(ex), 160)})")
         self._guardar_pausa_cuota(con, numero, motor, aviso, e, s, avisada)
-        if not avisada:
-            # otra tarea del mismo motor ya publicó el aviso de esta pausa: esta lleva su propio motivo de espera
+        if not avisada:  # otra tarea del mismo motor ya publicó el aviso: esta lleva su propio motivo de espera
             self.motivo_sin_cuota(numero, motor, None)
 
     def _pausar_revisor_por_cuota(self, numero: int, motor: str, texto: str) -> None:
@@ -4229,8 +4229,7 @@ class Procesador:
         t = self._tiempos(con, numero)
         t["sin_cuota"] = {"motor": motor, "aviso": aviso, "renueva": e["renueva"], "desde": e["desde"],
                           "avisada": avisada}
-        # pendiente: el reparto la vuelve a coger (To Do en el tablero, `ready` con etiquetas) cuando el motor tenga
-        # cuota. Los intentos del junior y el worktree se conservan: no ha sido un fallo del agente.
+        # pendiente: vuelve a To Do (o `ready`) hasta que haya cuota; intentos y worktree se conservan (no es un fallo)
         actualizar(con, self.repo, numero, estado="pendiente", causa=None, recuperacion=None, pid=0,
                    tiempos=json.dumps(t))
         log(f"#{numero}: {aviso}; vuelve a To Do (sin Bloqueo) y se reintenta sola"
@@ -4466,7 +4465,7 @@ class Procesador:
         return (f"{cab}\n\n✅ Aplicada la opción {nombre_op}. La tarea se reanuda{desde} (paso completado: "
                 f"{paso or 'ninguno'}) y el equipo la recoge en esta misma vuelta.", True)
 
-    def _cambiar_agente(self, n: int, nombre: str) -> str:
+    def _cambiar_agente(self, n: int, nombre: str, origen: str = "el móvil (`/agente` en la issue)") -> str:
         """Cambia el agente y devuelve el anterior. En modo tablero el ciclo ya tiene el cerrojo de agentes."""
         agentes = self.cfg["agentes"]
         etiqueta_de = {a: c["etiqueta"] for a, c in agentes.items() if isinstance(c, dict) and c.get("etiqueta")}
@@ -4480,7 +4479,7 @@ class Procesador:
                 return previo
             t.asegurar_opciones(T.CAMPO_AGENTE, agentes_activos(agentes))
             recuerdo = ESTADO / RECUERDO_AGENTES
-            aplicar_agente(t, it, nombre, agentes, self.cfg["gh_bin"], "el móvil (`/agente` en la issue)", recuerdo)
+            aplicar_agente(t, it, nombre, agentes, self.cfg["gh_bin"], origen, recuerdo)
             _anotar_recuerdo(recuerdo, {T.clave_tarjeta(it): it.get("agente_campo") or ""})
             return previo
         issue = self.gh.issue(n)
@@ -7079,12 +7078,13 @@ def _procesar_cola(cfg: dict, proc: "Procesador", cola, cerrojo: contextlib.Exit
         if ag is not None and not ag.get("activo", True):
             resumen.setdefault("agente_no_disponible", []).append(n)
             continue
-        # #176: su motor (el de la etiqueta o el que se quedó sin cuota en esta tarea, p. ej. el senior al corregir)
-        # sigue sin cuota: espera en To Do (sin Bloqueo) y el reparto sigue con los demás agentes
+        # #176: su motor (etiqueta o senior que corregía) sigue sin cuota: espera en To Do; #544: o pasa a su reserva
         pausa = (json.loads((f["tiempos"] if f else None) or "{}").get("sin_cuota") or {}).get("motor")
         parado = None if huerfana else next(
             (m for m in dict.fromkeys((agente, pausa)) if isinstance(m, str) and CUOTAS.motor_sin_cuota(
                 ESTADO, m, reloj_ciclo)), None)
+        if parado and parado == agente and cuotas.autor_a_reserva(proc, con, n, agente, None, etq, pausa=False):
+            continue  # la recoge la vuelta siguiente, ya con la etiqueta de la reserva
         if parado:
             resumen.setdefault("sin_cuota", []).append(n)
             proc.motivo_sin_cuota(n, parado, f)

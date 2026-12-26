@@ -436,8 +436,9 @@ nada. Cuando llega la hora, el reparto las vuelve a coger solas.
 
 **Cómo se reintenta:**
 
-- Si el CLI dijo la hora (Claude la da en el aviso; «try again in 2 hours»…), se reintenta a **esa hora del servicio**
-  (con un minuto de margen).
+- Si el CLI dijo la hora (Claude la da en el aviso; «try again in 2 hours», «try again in 1 day 3 hours» o la de
+  Codex, «try again at Dec 26th, 2026 10:58 PM», en hora local), se reintenta a **esa hora del servicio** (con un
+  minuto de margen).
 - Si no la dijo, se prueba con **esperas crecientes: 30 min, 1 h, 2 h y 4 h**, y a partir de ahí cada 4 h. Cada
   reintento que vuelve a encontrar la cuota agotada alarga la espera, sin repetir el aviso.
 - El primer trabajo que el motor hace sin quejarse de la cuota lo da por disponible: sale de `cuotas.json`, se avisa
@@ -446,6 +447,14 @@ nada. Cuando llega la hora, el reparto las vuelve a coger solas.
 **La revisión pasa a la reserva.** Si el que se queda sin cuota es un **revisor** (p. ej. Codex), revisa en esa
 ronda su reserva de `revision.reservas` (p. ej. `{"codex": "claude"}`) y la PR lleva una nota que lo dice; la
 tarea no se para. Reglas completas en [Agentes y lecciones](agentes-y-lecciones.md).
+
+**La tarea del autor pasa a su reserva (#544).** Con `autores.reservas` (p. ej.
+`"autores": {"reservas": {"codex": ["local-plus", "claude"]}}`), si el **autor** se queda sin cuota para más de
+`autores.espera_max_min` minutos (60 por defecto) o sin hora conocida, la tarea pasa al primer agente de la lista que
+esté activo, con cuota y con sesión: cambia la etiqueta y el campo Agente, vuelve a To Do y lleva **un solo aviso**
+(«🔀 Sin cuota: … la tarea pasa a `local-plus`» o, en el tablero, el «Agente cambiado»). Las demás tareas de ese
+autor que esperan en To Do pasan igual. Si la cuota vuelve antes, si nadie de la lista está libre, sin
+`autores.reservas` o con la etiqueta **`agente-fijo`** en la tarjeta, la tarea espera como siempre.
 
 **Forzar el reintento (`reanudar`):**
 
