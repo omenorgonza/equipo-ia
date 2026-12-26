@@ -23,12 +23,17 @@ Desde Ubuntu en WSL, entra en la carpeta de la **versión instalada** y ejecuta
 `python3 equipo.py accesos instalar`. El escritorio de Windows tendrá dos accesos.
 
 - **Abrir IA-Team** inicia el vigilante si hace falta y abre [el panel](http://127.0.0.1:8765/).
-  Deja abierta la consola del vigilante. Puedes minimizarla o pulsar Ctrl+C para detenerlo.
+  Cuando el panel responde, la consola se cierra y el vigilante sigue en segundo plano.
   El vigilante mantiene el panel y los coordinadores seleccionados (máximo dos).
 - **Estado IA-Team** muestra los proyectos y qué coordinadores están en marcha.
 
 Para iniciar el vigilante al entrar en Windows sin abrir el navegador, usa
 `python3 equipo.py accesos instalar --inicio`. Puedes repetir la instalación para actualizar las rutas.
+El inicio automático también deja el vigilante en segundo plano. Si el arranque falla, la consola
+queda abierta para leer el error. Consulta también `estado/vigilante.log` y `estado/panel.log`.
+
+Los accesos omiten `-d` cuando Ubuntu es la distribución predeterminada de WSL. Si cambias la
+predeterminada, repite la instalación con las mismas opciones desde la distribución de IA-Team.
 Para retirar los tres accesos ejecuta `python3 equipo.py accesos quitar`. Si quieres conservar solo
 los del escritorio, vuelve a instalar sin `--inicio`.
 
