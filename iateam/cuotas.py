@@ -157,7 +157,8 @@ def autor_a_reserva(proc, con, numero: int, motor: str, entrada: dict | None, et
                     C=None) -> str | None:
     """Pasa la tarea del autor sin cuota a su reserva con un solo aviso; None si espera como hasta ahora (#176).
     `pausa`: viene de `_pausar_por_cuota` (tarea en curso); si no, del reparto, que ya tiene el cerrojo de agentes."""
-    C = C or sys.modules[type(proc).__module__]
+    C = C or sys.modules.get(type(proc).__module__)
+    C = C if hasattr(C, "reloj") else sys.modules.get("coordinador") or sys.modules["__main__"]
     cfg, ahora = proc.cfg, C.reloj()
     try:
         entrada = entrada or C.CUOTAS.leer_cuotas(C.ESTADO).get(motor) or {}
